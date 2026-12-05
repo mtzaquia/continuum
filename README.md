@@ -47,7 +47,7 @@ func showPostTitles() async {
 }
 ```
 
-Call `load()` to start work. Read `latest` under Swift Observation or iterate the bucket or composition with `for await`. A failed refresh can leave a usable snapshot in `latest` and report the failure through `error`. Retain the bucket in your repository and the composition for as long as its derived value is needed.
+Call `load()` to start work. Read `latest` under Swift Observation or iterate the bucket or composition with `for await`. A failed refresh can leave a usable value in `titles.latest` and report the failure in `titles.error`. Retain the bucket in your repository and the composition for as long as its derived value is needed. [Loading state](docs/loading.md#read-loading-state)
 
 ## Documentation
 

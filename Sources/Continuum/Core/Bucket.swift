@@ -306,10 +306,10 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         snapshot != nil
     }
 
-    /// The latest collection or entry load failure, including persistence during a load.
+    /// The latest full snapshot load failure, including persistence during a load.
     ///
-    /// A collection load retains the previous error until it settles. A cached
-    /// memory hit preserves it. A new entry fetch or reset clears it.
+    /// A full snapshot load retains the previous error until it settles.
+    /// Cached memory hits and entry loads preserve it. Reset clears it.
     /// Continuation failures appear in ``nextPageError``.
     public private(set) var loadError: (any Error)?
 
@@ -372,8 +372,8 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
 
     /// The current observable result or reset, initially `.reset`.
     ///
-    /// An established snapshot remains a success when an operation fails. Read
-    /// ``loadError`` for the load failure. A collection load can publish a
+    /// An established snapshot remains a success when a full load fails. Read
+    /// ``loadError`` for the failure. A full snapshot load can publish a
     /// failure when no snapshot is available. Starting a retry preserves that
     /// outcome until the load publishes a new result or the partition is reset.
     public var latest: Update<Space.Snapshot> { latestUpdate }
@@ -1385,7 +1385,8 @@ public extension Bucket {
     /// for the same ID share work except `.remote`, which replaces earlier work.
     /// Missing entries are returned without insertion
     /// or persistence. Ordering, pagination, and the collection's availability are
-    /// preserved. Entry failures are reported through ``loadError`` and thrown to the caller.
+    /// preserved. Entry failures throw to the caller. Entry loads preserve
+    /// the current full snapshot ``loadError``.
     /// Resets and superseding collection operations cancel pending entry loads.
     ///
     /// - Parameters:
@@ -1412,33 +1413,25 @@ public extension Bucket {
                 try Task.checkCancellation()
                 if policy == .cached, let value = self[id] { return value }
                 let generation = generation
-                if loadError != nil { loadError = nil }
-                do {
-                    guard let loader = remoteSource?.loadEntry else {
-                        throw ContinuumError.missingEntrySource(namespace: keySpace.namespace)
-                    }
-                    let wasMember = self[id] != nil
-                    let value = try await loader(id)
-                    try Task.checkCancellation()
-                    guard self.generation == generation else { throw CancellationError() }
-                    guard keySpace.input(for: value) == id else {
-                        throw ContinuumError.mismatchedEntryIdentity(namespace: keySpace.namespace)
-                    }
-                    if wasMember {
-                        let queued = enqueue(kind: .loadEntry) { [self] epoch in
-                            try await replaceEntry(value, ownership: .init(epoch: epoch, generation: generation))
-                        }
-                        try await finish(queued)
-                    }
-                    try Task.checkCancellation()
-                    guard self.generation == generation else { throw CancellationError() }
-                    return value
-                } catch {
-                    if self.generation == generation, !Task.isCancelled, !(error is CancellationError) {
-                        loadError = error
-                    }
-                    throw error
+                guard let loader = remoteSource?.loadEntry else {
+                    throw ContinuumError.missingEntrySource(namespace: keySpace.namespace)
                 }
+                let wasMember = self[id] != nil
+                let value = try await loader(id)
+                try Task.checkCancellation()
+                guard self.generation == generation else { throw CancellationError() }
+                guard keySpace.input(for: value) == id else {
+                    throw ContinuumError.mismatchedEntryIdentity(namespace: keySpace.namespace)
+                }
+                if wasMember {
+                    let queued = enqueue(kind: .loadEntry) { [self] epoch in
+                        try await replaceEntry(value, ownership: .init(epoch: epoch, generation: generation))
+                    }
+                    try await finish(queued)
+                }
+                try Task.checkCancellation()
+                guard self.generation == generation else { throw CancellationError() }
+                return value
             }
             entryTasks[id] = task
         }

@@ -34,13 +34,13 @@ struct LoadEntryTests {
         #expect(await service.writes.isEmpty)
     }
 
-    @Test("A failed entry lookup without a list reports an error and leaves the list unavailable")
+    @Test("A failed entry lookup leaves the list unavailable and throws to the caller")
     func failedLookupWithoutList() async throws {
         let service = Service()
         let bucket = makeBucket(service)
         await service.failFetch(true)
         await #expect(throws: Failure.self) { try await bucket.load(id: 1) }
-        #expect(bucket.loadError is Failure)
+        #expect(bucket.loadError == nil)
         #expect(isReset(bucket.latest))
         await service.failFetch(false)
         #expect(try await bucket.load(id: 1) == Entry(1, "new"))
@@ -64,32 +64,37 @@ struct LoadEntryTests {
         try await invalid.load()
         await #expect(throws: ContinuumError.self) { try await invalid.load(id: 1, using: .remote) }
         #expect(invalid.values == [Entry(1, "old")])
-        #expect(invalid.loadError is ContinuumError)
+        #expect(invalid.loadError == nil)
         #expect(value(invalid.latest) == invalid.values)
     }
 
-    @Test("Fetch and persistence errors preserve the list and its successful outcome")
+    @Test("Entry fetches preserve the collection load error through failure and success")
     func failures() async throws {
         let service = Service()
-        let bucket = makeBucket(service)
+        let bucket = Bucket(IndexedKey<Int, Entry>("entries")) {
+            LocalSource { [Entry(1, "old")] } persist: { try await service.persist($0) }
+            RemoteSource { throw Failure.refresh } loadEntry: { try await service.fetch($0) }
+        }
         try await bucket.load()
+        await #expect(throws: Failure.refresh) { try await bucket.load(using: .remote) }
         let old = bucket.values
         await service.failFetch(true)
-        await #expect(throws: Failure.self) { try await bucket.load(id: 1, using: .remote) }
-        #expect(bucket.loadError is Failure)
+        await #expect(throws: Failure.failed) { try await bucket.load(id: 1, using: .remote) }
+        #expect(bucket.loadError as? Failure == .refresh)
         #expect(value(bucket.latest) == old)
         await service.failFetch(false)
         await service.failWrite(true)
-        await #expect(throws: Failure.self) { try await bucket.load(id: 1, using: .remote) }
+        await #expect(throws: Failure.failed) { try await bucket.load(id: 1, using: .remote) }
         #expect(bucket.values == old)
-        #expect(bucket.state.loadError is Failure)
+        #expect(bucket.state.loadError as? Failure == .refresh)
         #expect(value(bucket.latest) == old)
         #expect(await service.writes.last! == old)
         #expect(try await bucket.load(id: 1) == Entry(1, "old"))
-        #expect(bucket.loadError is Failure)
+        #expect(bucket.loadError as? Failure == .refresh)
         await service.failWrite(false)
         #expect(try await bucket.load(id: 1, using: .remote) == Entry(1, "new"))
-        #expect(bucket.loadError == nil)
+        #expect(bucket.loadError as? Failure == .refresh)
+        #expect(value(bucket.latest) == [Entry(1, "new")])
     }
 
     @Test("Duplicate ID requests share work; different IDs reconcile without losing changes")
@@ -278,7 +283,7 @@ private nonisolated struct Entry: Identifiable, Sendable, Equatable {
     let name: String
     init(_ id: Int, _ name: String) { self.id = id; self.name = name }
 }
-private enum Failure: Error { case failed }
+private enum Failure: Error { case failed, refresh }
 private actor Service {
     var calls: [Int] = []
     var writes: [[Entry]?] = []

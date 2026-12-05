@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Use `Bucket.loadError` and `LoadState.loadError` for load failures. The previous `error` properties remain available as deprecated aliases.
+- Use `Bucket.loadError` and `LoadState.loadError` for full snapshot load failures. The previous `error` properties remain available as deprecated aliases.
+- Entry loads throw to the caller and preserve the collection load error. Relationship inputs still report failed lookups through their composition.
 - Mutations throw to the caller, roll back failed optimistic edits, and preserve any previous load error. A failed reset restores the previous load error and throws. Invalidation failures are reported through diagnostics.
 
 ## 2.0.0

@@ -918,19 +918,18 @@ struct CompositionTests {
         } else { Issue.record("Expected required failures in latest") }
     }
 
-    @Test("A new operation error updates the shared failure while an input is blocked")
-    func failureMappingAfterOperationError() async throws {
-        let bucket = Bucket(IndexedKey<Int, Favorite>("composition.shared-error", indexedBy: \.id)) { LocalSource { [Favorite(id: 1)] } }
-        try await bucket.load()
+    @Test("A new source error updates the shared failure while an input is blocked")
+    func failureMappingAfterSourceError() async throws {
+        let retained = Source<Int>(.result(.success(1)))
         let required = Source<Int>(.result(.failure(NumberedError(number: 1))))
         let composition = Composition {
             Input(required)
-            Input(bucket)
-        } transform: { $0 + $1.count }
+            Input(retained)
+        } transform: { $0 + $1 }
         var updates = composition.makeAsyncIterator()
         #expect(isFailure(await updates.next()))
 
-        await #expect(throws: ContinuumError.self) { try await bucket.load(id: 1, using: .remote) }
+        retained.error = NumberedError(number: 2)
         guard case .result(.failure(let published as CompositionError))? = await updates.next() else {
             Issue.record("Expected the updated aggregate failure")
             return
@@ -939,7 +938,7 @@ struct CompositionTests {
         for error in [published, current] {
             #expect(error.errors.count == 2)
             #expect((error.errors.first as? NumberedError)?.number == 1)
-            #expect(error.errors.last is ContinuumError)
+            #expect((error.errors.last as? NumberedError)?.number == 2)
         }
     }
 
@@ -962,28 +961,28 @@ struct CompositionTests {
         #expect(aggregate?.errors.compactMap { ($0 as? NumberedError)?.number } == [1, 2, 3])
     }
 
-    @Test("An externally failed entry load updates observable composition error without transforming")
-    func observesOperationErrors() async throws {
-        let bucket = Bucket(IndexedKey<Int, Favorite>("composition.entry-error", indexedBy: \.id)) { LocalSource { [Favorite(id: 1)] } }
-        try await bucket.load()
+    @Test("A source error updates observable composition error without transforming")
+    func observesSourceErrors() async {
+        let source = Source<Int>(.result(.success(1)))
         var transforms = 0
-        let composition = Composition { Input(bucket) } transform: { favorites in
+        let composition = Composition { Input(source) } transform: { count in
             transforms += 1
-            return favorites.count
+            return count
         }
         let (changes, changed) = AsyncStream<Void>.makeStream()
         var observed = changes.makeAsyncIterator()
         withObservationTracking { _ = composition.error } onChange: { changed.yield(()) }
 
-        await #expect(throws: ContinuumError.self) { try await bucket.load(id: 1, using: .remote) }
+        source.error = TestError.failed
         _ = await observed.next()
-        #expect((composition.error as? CompositionError)?.errors.first is ContinuumError)
+        #expect((composition.error as? CompositionError)?.errors.first is TestError)
         #expect(success(composition.latest) == 1)
         #expect(transforms == 1)
 
         var updates = composition.makeAsyncIterator()
         #expect(success(await updates.next()) == 1)
-        try await bucket.reset()
+        source.error = nil
+        source.update = .reset
         #expect(isReset(await updates.next()))
         #expect(composition.error == nil)
     }
@@ -1067,6 +1066,7 @@ private final class RepositoryState<Value: Sendable>: UpdateSource {
 @MainActor @Observable
 private final class Source<T: Sendable>: UpdateSource {
     var update: Update<T>
+    var error: (any Error)?
     var latest: Update<T> { update }
     init(_ update: Update<T> = .reset) { self.update = update }
 }

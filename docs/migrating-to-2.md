@@ -30,7 +30,9 @@ Use `MutationAction<Space>` as the operation type for a closure-based bucket. Th
 | `bucketUpdates(observing:transform:)` | Declare one `Input` per source in a `Composition`. |
 | Synchronous `reset()`, `reset(including:)`, `ResetScope` | `try await bucket.reset()` clears memory and writable local snapshots. |
 
-A failed refresh keeps a usable snapshot as `.result(.success(snapshot))`. Use `bucket.error` or `composition.error` for refresh feedback. A collection load with no usable snapshot can still publish a failure. Composed failures default to `CompositionError`, even for a single error. `mapFailures:` receives current input errors, including optional and nested inputs, followed by any transform error. [Composition errors](composition.md#observe-composition-errors)
+A failed refresh keeps a usable snapshot as `.result(.success(snapshot))`. A collection load with no usable snapshot can still publish a failure. In 2.0.0, use `bucket.error` or `composition.error` for refresh feedback. For the unreleased `bucket.loadError` API and entry error behavior, see the [changelog](../CHANGELOG.md#unreleased).
+
+Composed failures default to `CompositionError`, even for a single error. `mapFailures:` receives current input errors, including optional and nested inputs, followed by any transform error. [Composition errors](composition.md#observe-composition-errors)
 
 ## Update composition inputs
 

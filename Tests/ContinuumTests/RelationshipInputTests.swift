@@ -131,6 +131,8 @@ struct RelationshipInputTests {
         await lookups.finish(3, with: .failure(.offline))
         await waitUntil { screen.error != nil }
         #expect(snapshot(screen.latest) == 1)
+        #expect((screen.error as? CompositionError)?.errors.first as? LookupFailure == .offline)
+        #expect(authors.loadError == nil)
         #expect(!posts.hasNextPage)
 
         try await authors.mutate { mutation in

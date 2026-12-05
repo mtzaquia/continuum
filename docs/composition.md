@@ -82,7 +82,7 @@ The input reuses matching entries already loaded in the related bucket, includin
 
 - Call `posts.loadNext()` to advance the cursor. The complete pair updates as related lookups finish. A failed page is retried on `posts`.
 - Call `rows.load()` to load the root and settle or retry missing entries. The root applies its own load policy, including freshness for `.cached`. Related lookups reuse available entries for every policy. Use `Input(root, loads: false)` to observe the root and resolve related entries while managing the root's loads separately. If another page arrives during lookup, the load waits for the current pair to settle.
-- A lookup failure leaves the prior complete pair visible and appears in `rows.error`. Without a complete pair, a required input fails the composition. Use `.optional()` if the transform can accept a missing pair. Reset either bucket to invalidate the pair. After a related-bucket reset, call `rows.load()` to resolve the current root again.
+- A lookup failure leaves the prior complete pair visible and appears in `rows.error`. The related bucket's `loadError` continues to reflect its full snapshot loads. Without a complete pair, a required input fails the composition. Use `.optional()` if the transform can accept a missing pair. Reset either bucket to invalidate the pair. After a related-bucket reset, call `rows.load()` to resolve the current root again.
 
 ## Observe an external source
 
