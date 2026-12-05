@@ -374,8 +374,8 @@ struct CompositionTests {
         #expect(success(await current.next()) == 11)
 
         await composition.load(using: .remote)
-        #expect(partition.error is TestError)
-        #expect(sibling.error == nil)
+        #expect(partition.loadError is TestError)
+        #expect(sibling.loadError == nil)
         #expect((composition.error as? CompositionError)?.errors.count == 1)
         #expect((composition.error as? CompositionError)?.errors.first is TestError)
         #expect(success(composition.latest) == 11)
@@ -848,14 +848,14 @@ struct CompositionTests {
         await #expect(throws: TestError.self) { try await bucket.load(using: .remote) }
         #expect(success(await iterator.next()) == 1)
         #expect(success(bucket.latest) == 1)
-        #expect(bucket.state.error is TestError)
+        #expect(bucket.state.loadError is TestError)
         #expect(try await bucket.load(using: .cached) == 1)
-        #expect(bucket.error is TestError)
+        #expect(bucket.loadError is TestError)
         #expect(success(try await firstUpdate(bucket)) == 1)
         try await bucket.put(2)
         #expect(success(await iterator.next()) == 2)
         #expect(success(bucket.latest) == 2)
-        #expect(bucket.error == nil)
+        #expect(bucket.loadError is TestError)
     }
 
     @Test("Direct bucket subscribers cancel independently")

@@ -52,3 +52,5 @@ try await favorites.mutate { mutation in
 ```
 
 Return `nil` from the snapshot edit to clear availability. Return `[]` to keep an established empty collection. If the handler throws or is cancelled, Continuum rolls back the snapshot and attempts to restore persistence while the handler still owns it. A server side effect may outlive that rollback. Use the mutation handle only during its invocation and await edits sequentially. [Operation ordering](operation-ordering.md) · [Persistence](persistence.md)
+
+Handle mutation failures at the `try await bucket.mutate(...)` call. The bucket's `loadError` retains any previous load failure through the edit and rollback.

@@ -102,7 +102,6 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     public let keySpace: Space
 
     private var loading = false
-    private var operationError: (any Error)?
     private var pageError: (any Error)?
 
     private var latestUpdate: Update<Space.Snapshot> = .reset
@@ -270,7 +269,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
                         await self?.invalidate()
                     },
                     { error in
-                        self?.recordInvalidationError(error)
+                        self?.logInvalidationFailure(error)
                     }
                 )
             }
@@ -292,7 +291,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
 
     /// The bucket's complete loading state.
     public var state: LoadState {
-        LoadState(isLoading: loading, isLoaded: isLoaded, error: operationError)
+        LoadState(isLoading: loading, isLoaded: isLoaded, loadError: loadError)
     }
 
     /// Whether a full snapshot load is active for this bucket.
@@ -307,13 +306,17 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         snapshot != nil
     }
 
-    /// The latest collection load, entry load, mutation, persistence, or invalidation error.
+    /// The latest collection or entry load failure, including persistence during a load.
     ///
     /// A collection load retains the previous error until it settles. A cached
-    /// memory hit preserves it. An entry fetch, mutation, or reset clears it.
+    /// memory hit preserves it. A new entry fetch or reset clears it.
     /// Continuation failures appear in ``nextPageError``.
+    public private(set) var loadError: (any Error)?
+
+    /// The bucket's loading error as an update source.
+    @available(*, deprecated, renamed: "loadError")
     public var error: (any Error)? {
-        operationError
+        loadError
     }
 
     /// Returns the current value for one input without starting a load.
@@ -370,7 +373,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     /// The current observable result or reset, initially `.reset`.
     ///
     /// An established snapshot remains a success when an operation fails. Read
-    /// ``error`` for the operation failure. A collection load can publish a
+    /// ``loadError`` for the load failure. A collection load can publish a
     /// failure when no snapshot is available. Starting a retry preserves that
     /// outcome until the load publishes a new result or the partition is reset.
     public var latest: Update<Space.Snapshot> { latestUpdate }
@@ -439,6 +442,9 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     /// a service. A failure rolls back owned edits. Reset cancels queued
     /// mutations and revokes ownership from a running handler, which can
     /// finish its request without publishing to the bucket.
+    ///
+    /// - Throws: An error raised by the mutation handler, a writable
+    ///   ``LocalSource``, or the mutation lifecycle.
     public func mutate(_ operation: Operation) async throws {
         let action: MutationAction<Space>
         if let handler = mutationHandler?.operation {
@@ -454,16 +460,16 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         try await finish(queued)
     }
 
-    /// Clears the snapshot, error, freshness, pagination, and writable local data.
+    /// Clears the snapshot, load error, freshness, pagination, and writable local data.
     ///
     /// Reset differs from an established empty indexed snapshot: reset makes
     /// ``isLoaded`` false, while a loaded `[]` is a known successful snapshot.
     /// Reset revokes ownership from earlier work and clears observable memory
     /// before suspending. Writable local sources receive `nil` in
     /// declaration order, after already executing local writes finish. A
-    /// failure restores the previous observable state, attempts to restore
-    /// local persistence, and becomes ``error``. Caller cancellation restores
-    /// state only while this reset still owns it and does not become ``error``.
+    /// failure or caller cancellation restores the previous snapshot and load
+    /// error and attempts to restore local persistence while the reset still
+    /// owns that state.
     ///
     /// - Throws: An error raised by a writable ``LocalSource``. Cancellation
     ///   and source-generation checks prevent superseded work from publishing.
@@ -471,6 +477,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         try Task.checkCancellation()
         let queued = ContinuumLogContext.withOperation {
             let previousUpdate = latestUpdate
+            let previousLoadError = loadError
             let previousRemoteLoad = lastRemoteLoad
             let previousPagination = paginationCheckpoint
 
@@ -478,6 +485,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
             supersedeMutations()
             supersedeSourceWork()
             let ownership = MutationOwnership(epoch: mutationEpoch, generation: generation)
+            loadError = nil
             publishMutation(nil)
             clearPagination()
 
@@ -489,9 +497,9 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
                 } catch {
                     guard ownsState(ownership) else { throw CancellationError() }
                     let failure: any Error = Task.isCancelled ? CancellationError() : error
+                    loadError = previousLoadError
                     await rollback(
                         to: previousUpdate,
-                        after: failure,
                         ownership: ownership,
                         lastRemoteLoad: previousRemoteLoad,
                         restoring: previousPagination
@@ -569,7 +577,7 @@ private extension Bucket {
 
     private func publishFailure(_ error: any Error) {
         loading = false
-        operationError = error
+        loadError = error
         latestUpdate = snapshot.map { .result(.success($0)) } ?? .result(.failure(error))
     }
 
@@ -733,7 +741,6 @@ private extension Bucket {
         logSupersededWork(replacement: BucketMutationKind.mutate.rawValue)
         supersedeSourceWork()
         loading = false
-        operationError = nil
         let ownership = MutationOwnership(epoch: epoch, generation: generation)
         let previousUpdate = latestUpdate
         let previousRemoteLoad = lastRemoteLoad
@@ -767,13 +774,10 @@ private extension Bucket {
             if published {
                 await rollback(
                     to: previousUpdate,
-                    after: failure,
                     ownership: ownership,
                     lastRemoteLoad: previousRemoteLoad,
                     restoring: nil
                 )
-            } else if !(failure is CancellationError) {
-                operationError = failure
             }
             throw failure
         }
@@ -800,7 +804,6 @@ private extension Bucket {
 
     private func publishMutation(_ snapshot: Space.Snapshot?) {
         loading = false
-        operationError = nil
         if let snapshot {
             latestUpdate = .result(.success(snapshot))
         } else {
@@ -813,7 +816,6 @@ private extension Bucket {
 
     private func rollback(
         to previousUpdate: Update<Space.Snapshot>,
-        after error: any Error,
         ownership: MutationOwnership,
         lastRemoteLoad: ContinuousClock.Instant?,
         restoring paginationCheckpoint: PaginationCheckpoint?
@@ -822,7 +824,6 @@ private extension Bucket {
 
         self.lastRemoteLoad = lastRemoteLoad
         loading = false
-        operationError = error is CancellationError ? nil : error
         if let paginationCheckpoint {
             self.paginationCheckpoint = paginationCheckpoint
             pageError = nil
@@ -834,18 +835,12 @@ private extension Bucket {
     func invalidate() async {
         await ContinuumLogContext.withOperation {
             continuumDebug(.invalidationReceived(logIdentity))
-            do {
-                try await reset()
-            } catch is CancellationError {
-                return
-            } catch {
-                // The failed reset records its error in observable state. Keep
-                // the event sequence alive so a later invalidation can retry.
-            }
+            // Reset logs the failure. Keep the sequence alive for later events.
+            try? await reset()
         }
     }
 
-    func recordInvalidationError(_ error: any Error) {
+    func logInvalidationFailure(_ error: any Error) {
         guard (error is CancellationError) == false else { return }
         ContinuumLogContext.withOperation {
             continuumDebug(
@@ -854,7 +849,6 @@ private extension Bucket {
                     error: error
                 )
             )
-            operationError = error
         }
     }
 
@@ -1147,7 +1141,7 @@ private extension Bucket {
                     pageError = nil
                 }
                 loading = false
-                operationError = nil
+                loadError = nil
                 latestUpdate = .result(.success(outcome.snapshot))
                 continuumDebug(.loadCompleted(
                     logIdentity,
@@ -1391,7 +1385,7 @@ public extension Bucket {
     /// for the same ID share work except `.remote`, which replaces earlier work.
     /// Missing entries are returned without insertion
     /// or persistence. Ordering, pagination, and the collection's availability are
-    /// preserved. Entry failures are reported through ``error`` and thrown to the caller.
+    /// preserved. Entry failures are reported through ``loadError`` and thrown to the caller.
     /// Resets and superseding collection operations cancel pending entry loads.
     ///
     /// - Parameters:
@@ -1418,7 +1412,7 @@ public extension Bucket {
                 try Task.checkCancellation()
                 if policy == .cached, let value = self[id] { return value }
                 let generation = generation
-                if operationError != nil { operationError = nil }
+                if loadError != nil { loadError = nil }
                 do {
                     guard let loader = remoteSource?.loadEntry else {
                         throw ContinuumError.missingEntrySource(namespace: keySpace.namespace)
@@ -1441,7 +1435,7 @@ public extension Bucket {
                     return value
                 } catch {
                     if self.generation == generation, !Task.isCancelled, !(error is CancellationError) {
-                        operationError = error
+                        loadError = error
                     }
                     throw error
                 }

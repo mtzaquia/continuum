@@ -28,7 +28,7 @@ struct RelationshipInputTests {
         await screen.load(using: .remote)
         #expect(snapshot(screen.latest) == "Local")
         #expect(screen.error == nil)
-        #expect(posts.error == nil)
+        #expect(posts.loadError == nil)
     }
 
     @Test("A missing related entry requires an entry loader")

@@ -190,13 +190,13 @@ struct FreshnessTests {
         #expect(bucket.value == 1)
         #expect(bucket.isLoaded)
         #expect(!bucket.isLoading)
-        #expect(bucket.error is Failure)
+        #expect(bucket.loadError is Failure)
         if case .result(.success(1)) = bucket.latest {} else {
             Issue.record("Expected the retained snapshot as the latest outcome")
         }
         service.failLoad = false
         #expect(try await bucket.load() == 3)
-        #expect(bucket.error == nil)
+        #expect(bucket.loadError == nil)
     }
 
     @Test("Persistence must succeed before freshness restarts")
@@ -265,7 +265,7 @@ struct FreshnessTests {
         service.failLoad = true
         await #expect(throws: Failure.self) { try await bucket.load(using: .remote) }
         #expect(try await bucket.load() == 1)
-        #expect(bucket.error is Failure)
+        #expect(bucket.loadError is Failure)
         service.failLoad = false
         time.advance(by: .seconds(5))
         #expect(try await bucket.load() == 3)

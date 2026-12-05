@@ -75,6 +75,37 @@ struct MutationTests {
         }
     }
 
+    @Test("Mutations keep a prior load failure visible")
+    func preservesLoadError() async throws {
+        let bucket = Bucket(Key<Int>("mutation-load-error")) {
+            LocalSource { 1 }
+            RemoteSource { throw Failure.refresh }
+        }
+        try await bucket.load()
+        await #expect(throws: Failure.refresh) { try await bucket.load(using: .remote) }
+        let composition = Composition { Input(bucket) } transform: { $0 }
+
+        try await bucket.mutate { mutation in
+            try await mutation.update { _ in 2 }
+        }
+        #expect(bucket.loadError as? Failure == .refresh)
+        #expect(bucket.value == 2)
+
+        await #expect(throws: Failure.edit) {
+            try await bucket.mutate { mutation in
+                try await mutation.update { _ in 3 } remote: {
+                    #expect(bucket.value == 3)
+                    #expect(bucket.loadError as? Failure == .refresh)
+                    throw Failure.edit
+                }
+            }
+        }
+
+        #expect(bucket.value == 2)
+        #expect(bucket.state.loadError as? Failure == .refresh)
+        #expect((composition.error as? CompositionError)?.errors.first as? Failure == .refresh)
+    }
+
     @Test("Each selected partition owns the handler and its snapshot")
     func partitionedHandler() async throws {
         let bucket = PartitionedBucket(Key<String>("labels"), partitionedBy: String.self) { partition in
@@ -92,6 +123,11 @@ struct MutationTests {
         try await bucket["first"].mutate(.append("!"))
         #expect(bucket["first"].value == "first!")
         #expect(bucket["second"].value == "second")
+    }
+
+    private enum Failure: Error {
+        case refresh
+        case edit
     }
 }
 

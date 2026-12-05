@@ -534,7 +534,7 @@ struct BucketTests {
         )
         #expect(labels.isLoaded == false)
         #expect(labels.isEmpty)
-        #expect(labels.error == nil)
+        #expect(labels.loadError == nil)
     }
 
     @Test("An authoritative remote identifier replaces the submitted entry")
@@ -636,13 +636,13 @@ struct BucketTests {
         )
         #expect(labels.values == [existing])
         #expect(labels.isLoaded)
-        #expect(labels.error is TestError)
+        #expect(labels.loadError == nil)
         if case .result(.success(let snapshot)) = labels.latest {
             #expect(snapshot == [existing])
         } else { Issue.record("Expected the snapshot restored by rollback") }
     }
 
-    @Test("A failed remote mutation while unloaded exposes its error without persisting")
+    @Test("A failed remote mutation while unloaded only throws to the caller")
     func unloadedMutationFailure() async {
         let writes = SnapshotRecorder<Int>()
         let count = Bucket(TestData.count) {
@@ -659,7 +659,7 @@ struct BucketTests {
         }
         #expect(await writes.snapshots.isEmpty)
         #expect(count.value == nil)
-        #expect(count.error is TestError)
+        #expect(count.loadError == nil)
         if case .reset = count.latest {} else { Issue.record("Expected the original unavailable outcome") }
     }
 
@@ -699,7 +699,7 @@ struct BucketTests {
 
         #expect(await writes.snapshots == [[], [existing]])
         #expect(labels.values == [existing])
-        #expect(labels.error is TestError)
+        #expect(labels.loadError == nil)
     }
 
     @Test("A local failure rolls back before requesting the remote store")
@@ -732,7 +732,7 @@ struct BucketTests {
         #expect(await remoteStores.value == 0)
         #expect(await localWrites.value == 2)
         #expect(labels.values == [existing])
-        #expect(labels.error is TestError)
+        #expect(labels.loadError == nil)
     }
 
     @Test("Removing a singleton persists an absent snapshot")
@@ -867,7 +867,7 @@ struct BucketTests {
 
         #expect(labels.isLoaded == false)
         #expect(labels.isEmpty)
-        #expect(labels.error is TestError)
+        #expect(labels.loadError is TestError)
         if case .result(.failure(let error)) = labels.latest {
             #expect(error is TestError)
         } else { Issue.record("Expected failure before any snapshot is established") }
@@ -882,7 +882,7 @@ struct BucketTests {
         #expect(try await labels.load().isEmpty)
         await #expect(throws: TestError.self) { try await labels.load(using: .remote) }
         #expect(labels.isLoaded)
-        #expect(labels.error is TestError)
+        #expect(labels.loadError is TestError)
         if case .result(.success(let snapshot)) = labels.latest {
             #expect(snapshot.isEmpty)
         } else { Issue.record("Expected the empty local snapshot") }
@@ -950,7 +950,7 @@ struct BucketTests {
         #expect(labels.isEmpty)
         #expect(labels.isLoaded)
         #expect(labels.isLoading == false)
-        #expect(labels.error == nil)
+        #expect(labels.loadError == nil)
     }
 
     @Test("A cached empty snapshot resolves from memory")
@@ -992,7 +992,7 @@ struct BucketTests {
 
         #expect(labels.isLoaded == false)
         #expect(labels.isLoading == false)
-        #expect(labels.error is ContinuumError)
+        #expect(labels.loadError is ContinuumError)
     }
 
     @Test("A remote load skips established memory and local snapshots")
@@ -1179,7 +1179,7 @@ struct BucketTests {
         #expect(snapshots.0.map(\.text) == ["remote"])
         #expect(labels.keys == [2])
         #expect(labels.isLoading == false)
-        #expect(labels.error == nil)
+        #expect(labels.loadError == nil)
         #expect(await local.value == 1)
         #expect(await remote.loadCount == 1)
     }
@@ -1266,7 +1266,7 @@ struct BucketTests {
         #expect(labels[1]?.text == "memory")
         #expect(labels.isLoaded)
         #expect(labels.isLoading == false)
-        #expect(labels.error is ContinuumError)
+        #expect(labels.loadError is ContinuumError)
     }
 
     @Test("A failed remote phase preserves the published cached phase")
@@ -1287,7 +1287,7 @@ struct BucketTests {
         #expect(labels[1]?.text == "cached")
         #expect(labels.isLoaded)
         #expect(labels.isLoading == false)
-        #expect(labels.error is TestError)
+        #expect(labels.loadError is TestError)
     }
 
     @Test("A failed refresh preserves the established snapshot")
@@ -1307,7 +1307,7 @@ struct BucketTests {
         #expect(labels.isLoaded)
         #expect(labels.isLoading == false)
         #expect(labels[1]?.text == "existing")
-        #expect(labels.error != nil)
+        #expect(labels.loadError != nil)
     }
 
     @Test("Paginated remote pages append in order and replace duplicates")
@@ -1521,7 +1521,7 @@ struct BucketTests {
         #expect(snapshots[2] == [existing])
         #expect(labels.values == [existing])
         #expect(labels.hasNextPage)
-        #expect(labels.error is TestError)
+        #expect(labels.loadError == nil)
     }
 
     @Test("A remote initial page prevents an obsolete next page from publishing")
@@ -1770,10 +1770,10 @@ struct BucketTests {
 
         #expect(labels.isLoaded == false)
         #expect(labels.isEmpty)
-        #expect(labels.error == nil)
+        #expect(labels.loadError == nil)
     }
 
-    @Test("A failed reset preserves memory")
+    @Test("A failed reset restores the snapshot and its prior load error")
     func localInclusiveResetFailure() async throws {
         let existing = Label(id: 1, text: "existing")
         let labels = Bucket(TestData.labels) {
@@ -1784,8 +1784,10 @@ struct BucketTests {
                     throw TestError.failed
                 }
             }
+            RemoteSource { throw TestError.refresh }
         }
         try await labels.load()
+        await #expect(throws: TestError.refresh) { try await labels.load(using: .remote) }
         var updates = labels.makeAsyncIterator()
         _ = await updates.next()
 
@@ -1795,7 +1797,7 @@ struct BucketTests {
 
         #expect(labels.values == [existing])
         #expect(labels.isLoaded)
-        #expect(labels.error is TestError)
+        #expect(labels.loadError as? TestError == .refresh)
         var update = await updates.next()
         if case .reset = update { update = await updates.next() }
         guard case .result(.success(let snapshot))? = update else {
@@ -1855,12 +1857,12 @@ struct BucketTests {
 
         continuation.yield()
         await persistence.waitForResetAttempts(1)
-        while labels.error == nil {
+        while !labels.isLoaded {
             await Task.yield()
         }
 
         #expect(labels.values == [existing])
-        #expect(labels.error is TestError)
+        #expect(labels.loadError == nil)
 
         continuation.yield()
         await persistence.waitForResetAttempts(2)
@@ -1870,25 +1872,7 @@ struct BucketTests {
         continuation.finish()
 
         #expect(labels.isEmpty)
-        #expect(labels.error == nil)
-    }
-
-    @Test("Invalidation stream errors leave snapshot availability unchanged", arguments: [false, true])
-    func invalidationStreamError(loaded: Bool) async throws {
-        let (events, continuation) = AsyncThrowingStream<Void, any Error>.makeStream()
-        let count = Bucket(TestData.count) {
-            LocalSource { 1 }
-            InvalidationSignal { events }
-        }
-        if loaded { try await count.load() }
-        continuation.finish(throwing: TestError.failed)
-        while count.error == nil { await Task.yield() }
-
-        #expect(count.error is TestError)
-        switch (loaded, count.latest) {
-        case (true, .result(.success(1))), (false, .reset): break
-        default: Issue.record("Expected the prior availability after the invalidation stream failed")
-        }
+        #expect(labels.loadError == nil)
     }
 
     @Test("NotificationCenter can provide invalidation events")
@@ -1922,6 +1906,7 @@ struct BucketTests {
 
 private enum TestError: Error {
     case failed
+    case refresh
 }
 
 private actor Counter {

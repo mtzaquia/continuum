@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Use `Bucket.loadError` and `LoadState.loadError` for load failures. The previous `error` properties remain available as deprecated aliases.
+- Mutations throw to the caller, roll back failed optimistic edits, and preserve any previous load error. A failed reset restores the previous load error and throws. Invalidation failures are reported through diagnostics.
+
 ## 2.0.0
 
 - `Bucket<Space, Operation>` owns one snapshot. `PartitionedBucket` selects the same bucket type by key. `ValueBucket` replaces `DataBucket`, and indexed collections have `IdentifiedBucket` aliases for `Identifiable` models.

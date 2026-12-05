@@ -144,7 +144,7 @@ struct ContentView: View {
                 }
             }
 
-            if let error = catalog.products.error {
+            if let error = catalog.products.loadError {
                 ErrorBanner(
                     title: "Snapshot preserved",
                     message: error.localizedDescription
@@ -317,14 +317,14 @@ private struct HeroCard: View {
 
     private var heroIcon: String {
         if catalog.products.isLoading { return "arrow.trianglehead.2.clockwise.rotate.90" }
-        if catalog.products.error != nil { return "exclamationmark.triangle.fill" }
+        if catalog.products.loadError != nil { return "exclamationmark.triangle.fill" }
         if catalog.products.isLoaded { return "checkmark.seal.fill" }
         return "circle.dashed"
     }
 
     private var heroStatus: String {
         if catalog.products.isLoading { return "Resolving the latest snapshot" }
-        if catalog.products.error != nil { return "Cached snapshot preserved after failure" }
+        if catalog.products.loadError != nil { return "Cached snapshot preserved after failure" }
         if catalog.products.isLoaded { return "\(catalog.products.count) values established in memory" }
         return "No snapshot established yet"
     }

@@ -27,10 +27,10 @@
 /// ``LocalSource``. This prevents a later cached load from restoring a
 /// snapshot that the event declared stale.
 ///
-/// A persistence failure restores the previous snapshot and becomes the
-/// bucket's error. The bucket owns the observation task for its lifetime. A
-/// partitioned bucket starts one observation when each accessed partition is
-/// created.
+/// A persistence failure restores the previous snapshot and load error and
+/// is reported through Continuum diagnostics. The bucket owns the observation
+/// task for its lifetime. A partitioned bucket starts one observation when each
+/// accessed partition is created.
 /// Await ``Bucket/reset()`` before exposing a new session when the
 /// session transition needs to wait for invalidation.
 ///
@@ -53,7 +53,7 @@ public struct InvalidationSignal: Sendable {
     /// - Parameter events: A sendable operation creating a sendable event
     ///   sequence when the bucket starts observing it. Each event clears
     ///   observable memory and writable local snapshots. A sequence failure
-    ///   becomes the bucket's observable error and ends this observation.
+    ///   is reported through Continuum diagnostics and ends this observation.
     public init<
         Events: AsyncSequence & Sendable
     >(

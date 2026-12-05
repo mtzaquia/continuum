@@ -9,7 +9,7 @@ final class Source: UpdateSource {
     var latest: Update<Int> { update }
 }
 
-enum Failure: Error { case test }
+enum Failure: Error { case test, edit }
 
 @Suite(.timeLimit(.minutes(1)))
 struct IntegrationTests {
@@ -34,10 +34,31 @@ struct IntegrationTests {
         if case .result(.success(7))? = await received.next() {} else {
             Issue.record("A failed refresh must deliver the retained value to Ensemble")
         }
-        #expect(bucket.error is Failure)
+        #expect(bucket.loadError is Failure)
         if case .success = data.phase {} else { Issue.record("The refresh must leave ViewData successful") }
         #expect(try await bucket.load() == 7)
-        #expect(bucket.error is Failure)
+        #expect(bucket.loadError is Failure)
+
+        let (failureGate, allowFailure) = AsyncStream<Void>.makeStream()
+        let edit = Task {
+            try await bucket.mutate { mutation in
+                try await mutation.update { _ in 8 } remote: {
+                    for await _ in failureGate {}
+                    throw Failure.edit
+                }
+            }
+        }
+        if case .result(.success(8))? = await received.next() {} else {
+            Issue.record("Expected Ensemble to receive the optimistic value")
+        }
+        allowFailure.finish()
+        await #expect(throws: Failure.edit) { try await edit.value }
+        if case .result(.success(7))? = await received.next() {} else {
+            Issue.record("Expected Ensemble to receive the restored value")
+        }
+        if case .available(7) = data.latestValue {} else { Issue.record("Expected the restored presentation") }
+        if case .success = data.phase {} else { Issue.record("Expected the binding to remain successful") }
+        #expect(bucket.loadError as? Failure == .test)
 
         let lateModel = Consumer(bucket)
         let lateData = lateModel.data
@@ -79,7 +100,7 @@ struct IntegrationTests {
         data.connect()
         _ = await received.next()
         await data.reload()
-        #expect(bucket.error is Failure)
+        #expect(bucket.loadError is Failure)
         let aggregate = composition.error as? CompositionError
         #expect(aggregate?.errors.count == 1)
         #expect(aggregate?.errors.first is Failure)

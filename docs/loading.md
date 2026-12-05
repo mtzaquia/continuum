@@ -34,7 +34,7 @@ let author = try await authors.load(id: authorID)
 
 `.cached` accepts an existing entry. On a miss, it uses `loadEntry` directly. `.cachedThenRemote` and `.remote` fetch remotely. Different IDs can load concurrently. Fetches for the same ID share work until a `.remote` request replaces them.
 
-A fetched entry must match its requested ID. If it is already in the collection, Continuum updates it in place and persists the complete list. An absent entry is returned to the caller only. An entry failure throws and sets `error` while preserving `latest`.
+A fetched entry must match its requested ID. If it is already in the collection, Continuum updates it in place and persists the complete list. An absent entry is returned to the caller only. An entry failure throws and sets `loadError` while preserving `latest`.
 
 ## Read loading state
 
@@ -43,7 +43,7 @@ A fetched entry must match its requested ID. If it is already in the collection,
 | `latest` | Render a success, handle a failure when no snapshot is available, or clear on `.reset`. |
 | `isLoaded` | Tell an established snapshot, including an empty array, from an unavailable one. |
 | `isLoading` | Track full snapshot loading, including refreshes. |
-| `error` or `state.error` | Observe collection, entry, mutation, persistence, or invalidation errors. |
+| `loadError` or `state.loadError` | Observe collection or entry load failures, including persistence during a load. |
 | `pagination` | Track continuation progress and page errors. |
 
 A failed refresh throws and keeps any established snapshot as a success in `latest`. During a collection retry, the prior error stays visible until the load settles, even if an intermediate cache hit publishes a snapshot. A cached memory hit that starts no load preserves the error. Use `.remote` to explicitly refresh established data. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)

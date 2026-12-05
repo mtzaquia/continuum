@@ -1,6 +1,6 @@
 # Invalidate a snapshot
 
-Call `try await bucket.reset()` when a snapshot should be discarded. Reset clears the snapshot, error, freshness, and cursor before suspending, then sends `nil` to writable local sources. It supersedes older reads and edits. A failed write throws, restores previous availability, and attempts to restore persistence. [Operation ordering](operation-ordering.md)
+Call `try await bucket.reset()` when a snapshot should be discarded. Reset clears the snapshot, load error, freshness, and cursor before suspending, then sends `nil` to writable local sources. It supersedes older reads and edits. A failed write throws, restores the previous snapshot and load error, and attempts to restore persistence. [Operation ordering](operation-ordering.md)
 
 ## Observe application events
 
@@ -18,7 +18,7 @@ let posts = Bucket(IndexedKey<Post.ID, Post>("posts")) {
 }
 ```
 
-The async sequence must be sendable. Each element triggers a reset. A failed reset leaves the subscription available for the next event. Sequence completion ends the subscription. If iteration throws, the bucket records `error`, preserves availability, and ends that subscription. Each bucket subscribes for its lifetime, so a partitioned container starts a subscription per accessed partition.
+The async sequence must be sendable. Each element triggers a reset. A failed reset is logged and leaves the subscription available for the next event. Sequence completion ends the subscription. If iteration throws, the bucket logs the failure, preserves availability, and ends that subscription. Each bucket subscribes for its lifetime, so a partitioned container starts a subscription per accessed partition. [Diagnostics](diagnostics.md)
 
 For a session change that reuses a bucket, stop submitting old-session work and await `reset()` before exposing the next session. Event delivery is asynchronous.
 
