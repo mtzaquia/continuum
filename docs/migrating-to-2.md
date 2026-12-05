@@ -19,7 +19,7 @@ Use `MutationAction<Space>` as the operation type for a closure-based bucket. Th
 ## Update remote loading and mutation configuration
 
 - Keep `RemoteSource { … }` for a snapshot. Give `RemoteSource` the snapshot or first-page loader first, followed by the labeled trailing closures `loadEntry:` and `nextPage:` as needed. Move nested pagination's `accumulating:` and `indexedBy:` arguments onto `RemoteSource`. [Loading](loading.md) · [Pagination](pagination.md)
-- Replace `Store`, `Remove`, `store(_:)`, and `remove` with `Mutate` and `mutate(_:)`. Establish the initial snapshot with `load()`. Edit it with `mutation.update` or `mutation.update(id:)`. The `remote:` closure returns `.acknowledged` to keep the edit or `.updated(value)` to apply the server value. This also replaces prerelease `remotely:` and `mutation.replace(with:)`. [Mutations](remote-mutations.md)
+- Replace `Store`, `Remove`, `store(_:)`, and `remove` with `Mutate` and `mutate(_:)`. Establish the initial snapshot with `load()`. In 2.0.0, edit it with `mutation.update` or `mutation.update(id:)`. The `remote:` closure returns `.acknowledged` to keep the edit or `.updated(value)` to apply the server value. This also replaces prerelease `remotely:` and `mutation.replace(with:)`. See the unreleased changelog for the new handler and result types. [Mutations](remote-mutations.md) · [Unreleased changes](../CHANGELOG.md#unreleased)
 
 ## Update observation and reset
 

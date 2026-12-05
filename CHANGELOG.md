@@ -6,6 +6,7 @@
 - Entry loads throw to the caller and preserve the collection load error. Relationship inputs still report failed lookups through their composition.
 - Mutations throw to the caller, roll back failed optimistic edits, and preserve any previous load error. A failed reset restores the previous load error and throws. Invalidation failures are reported through diagnostics.
 - Typed `Mutate` handlers can return one `MutationPlan` to execute. The initializer that supplies a live mutation handle is deprecated. [Mutation guide](docs/remote-mutations.md)
+- `mutate(_:)` returns a discardable `MutationResult`. A failed local write after server confirmation returns `.completedWithPersistenceFailure(error)` and keeps the confirmed snapshot visible.
 
 ## 2.0.0
 

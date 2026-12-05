@@ -71,7 +71,7 @@ struct OperationOrderingTests {
         _ = await requests.next()
         #expect(bucket.value == 4)
         await gate.finish(2)
-        try await mutation.value
+        _ = try await mutation.value
         #expect(try await refresh.value == 2)
         #expect(bucket.value == 2)
         #expect(bucket.loadError == nil)
@@ -120,7 +120,7 @@ struct OperationOrderingTests {
 
         try await bucket.reset()
         await endpoint.finish(())
-        try await running.value
+        _ = try await running.value
         await #expect(throws: CancellationError.self) { try await pending.value }
         #expect(!startedQueuedMutation)
     }
@@ -178,7 +178,7 @@ struct OperationOrderingTests {
         await Task.yield()
         #expect(await pageEntered.isFinished == false)
         await gate.finish(20)
-        try await mutation.value
+        _ = try await mutation.value
         #expect(try await page.value == [1, 20, 3])
         #expect(bucket.values == [1, 20, 3])
         #expect(bucket.hasNextPage == false)
@@ -213,7 +213,7 @@ struct OperationOrderingTests {
         first.cancel()
         await gate.finish(())
         await #expect(throws: CancellationError.self) { try await first.value }
-        try await second.value
+        _ = try await second.value
         #expect(bucket.value == 5)
         #expect(await disk.writes == [9, 4, 9, 5, 5])
     }
@@ -259,7 +259,7 @@ struct OperationOrderingTests {
         let refresh = Task { try await bucket.load(using: .cachedThenRemote) }
         await Task.yield()
         await gate.finish(2)
-        try await mutation.value
+        _ = try await mutation.value
         #expect(try await refresh.value == 9)
         #expect(bucket.value == 9)
     }

@@ -92,10 +92,10 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         let result: Result<Space.Snapshot, any Error>
     }
 
-    private struct QueuedMutation {
+    private struct QueuedMutation<Value: Sendable> {
         let kind: BucketMutationKind
         let operationID: String
-        let task: Task<Void, any Error>
+        let task: Task<Value, any Error>
     }
 
     /// The key that establishes this bucket's identity and snapshot behavior.
@@ -158,10 +158,10 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     private var mutationEpoch: UInt = 0
 
     @ObservationIgnored
-    private var mutationTail: Task<Void, any Error>?
+    private var mutationTail: (@Sendable () async -> Void)?
 
     @ObservationIgnored
-    private var mutationTasks: [UInt: Task<Void, any Error>] = [:]
+    private var mutationCancellations: [UInt: @Sendable () -> Void] = [:]
 
     @ObservationIgnored
     private var runningMutation: UInt?
@@ -281,8 +281,8 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         for task in entryTasks.values { task.cancel() }
         inFlight?.task.cancel()
         nextPageInFlight?.task.cancel()
-        for task in mutationTasks.values {
-            task.cancel()
+        for cancel in mutationCancellations.values {
+            cancel()
         }
         for task in invalidationTasks {
             task.cancel()
@@ -439,13 +439,18 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     /// Runs an operation in this bucket's mutation queue.
     ///
     /// The handler can publish and persist an optimistic edit before calling
-    /// a service. A failure rolls back owned edits. Reset cancels queued
-    /// mutations and revokes ownership from a running handler, which can
-    /// finish its request without publishing to the bucket.
+    /// a service. A failure rolls back unconfirmed edits while the operation
+    /// still owns the snapshot. Reset cancels queued mutations and revokes
+    /// ownership from a running handler, which can finish its request without
+    /// publishing to the bucket.
     ///
-    /// - Throws: An error raised by the mutation handler, a writable
-    ///   ``LocalSource``, or the mutation lifecycle.
-    public func mutate(_ operation: Operation) async throws {
+    /// - Returns: The completion result. If the server confirmed the edit and
+    ///   writing its response failed, the confirmed snapshot remains visible
+    ///   while this operation owns it and the result carries the storage error.
+    /// - Throws: A handler error, a persistence failure before confirmation,
+    ///   or a mutation lifecycle error.
+    @discardableResult
+    public func mutate(_ operation: Operation) async throws -> MutationResult {
         let action: MutationAction<Space>
         if let handler = mutationHandler?.operation {
             action = { mutation in try await handler(operation, mutation) }
@@ -457,7 +462,13 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         let queued = enqueue(kind: .mutate) { [self] epoch in
             try await performMutation(epoch: epoch, action)
         }
-        try await finish(queued)
+        return try await finish(queued)
+    }
+
+    /// Runs a mutation for callers that require a `Void` return type.
+    @_disfavoredOverload
+    public func mutate(_ operation: Operation) async throws {
+        let _: MutationResult = try await mutate(operation)
     }
 
     /// Clears the snapshot, load error, freshness, pagination, and writable local data.
@@ -634,16 +645,16 @@ private extension Bucket {
 
     private func supersedeMutations() {
         mutationEpoch &+= 1
-        for (identifier, task) in mutationTasks where identifier != runningMutation {
-            task.cancel()
+        for (identifier, cancel) in mutationCancellations where identifier != runningMutation {
+            cancel()
         }
-        mutationTasks.removeAll()
+        mutationCancellations.removeAll()
         mutationTail = nil
         runningMutation = nil
     }
 
     private func finishMutation(_ identifier: UInt) {
-        mutationTasks[identifier] = nil
+        mutationCancellations[identifier] = nil
         if runningMutation == identifier { runningMutation = nil }
         if mutationIdentifier == identifier { mutationTail = nil }
     }
@@ -652,16 +663,16 @@ private extension Bucket {
         let epoch = mutationEpoch
         try Task.checkCancellation()
         while let pending = mutationTail {
-            _ = await pending.result
+            await pending()
             try Task.checkCancellation()
             guard mutationEpoch == epoch else { throw CancellationError() }
         }
     }
 
-    private func enqueue(
+    private func enqueue<Value: Sendable>(
         kind: BucketMutationKind,
-        operation: @escaping @MainActor (UInt) async throws -> Void
-    ) -> QueuedMutation {
+        operation: @escaping @MainActor (UInt) async throws -> Value
+    ) -> QueuedMutation<Value> {
         ContinuumLogContext.withOperation {
             let epoch = mutationEpoch
             let predecessor = mutationTail
@@ -675,10 +686,10 @@ private extension Bucket {
 
             mutationIdentifier &+= 1
             let identifier = mutationIdentifier
-            let task = Task<Void, any Error> { @MainActor [weak self] in
+            let task = Task<Value, any Error> { @MainActor [weak self] in
                 defer { self?.finishMutation(identifier) }
                 if let predecessor {
-                    _ = await predecessor.result
+                    await predecessor()
                 }
                 guard let self, mutationEpoch == epoch else {
                     throw CancellationError()
@@ -687,20 +698,20 @@ private extension Bucket {
                 // Reset has already cleared memory and owns its cancellation rollback.
                 if kind != .resetLocal { try Task.checkCancellation() }
                 if kind == .mutate { runningMutation = identifier }
-                try await operation(epoch)
+                return try await operation(epoch)
             }
-            mutationTail = task
-            mutationTasks[identifier] = task
+            mutationTail = { _ = await task.result }
+            mutationCancellations[identifier] = { task.cancel() }
             return QueuedMutation(kind: kind, operationID: currentOperationID, task: task)
         }
     }
 
-    private func finish(_ queued: QueuedMutation) async throws {
+    private func finish<Value: Sendable>(_ queued: QueuedMutation<Value>) async throws -> Value {
         try await ContinuumLogContext.withOperationID(queued.operationID) {
             let task = queued.task
             let kind = queued.kind
             do {
-                try await withTaskCancellationHandler {
+                let result = try await withTaskCancellationHandler {
                     try await task.value
                 } onCancel: {
                     task.cancel()
@@ -713,6 +724,7 @@ private extension Bucket {
                         established: isLoaded
                     )
                 )
+                return result
             } catch is CancellationError {
                 continuumDebug(
                     .operationCancelled(
@@ -737,25 +749,41 @@ private extension Bucket {
     private func performMutation(
         epoch: UInt,
         _ operation: (Mutation<Space>) async throws -> Void
-    ) async throws {
+    ) async throws -> MutationResult {
         logSupersededWork(replacement: BucketMutationKind.mutate.rawValue)
         supersedeSourceWork()
         loading = false
         let ownership = MutationOwnership(epoch: epoch, generation: generation)
-        let previousUpdate = latestUpdate
-        let previousRemoteLoad = lastRemoteLoad
-        var published = false
+        var rollbackPoint = (update: latestUpdate, lastRemoteLoad: lastRemoteLoad)
+        var hasUnconfirmedEdit = false
 
         let mutation = Mutation(
             keySpace: keySpace,
             read: { [weak self] in self?.snapshot },
             ownsState: { [weak self] in self?.ownsState(ownership) == true },
-            publish: { [weak self] snapshot in
-                guard let self else { throw CancellationError() }
-                try requireCurrent(ownership)
-                published = true
+            publish: { [weak self] publication in
+                guard let self, ownsState(ownership) else { throw CancellationError() }
+
+                let snapshot: Space.Snapshot?
+                switch publication {
+                case .acknowledged:
+                    rollbackPoint = (latestUpdate, lastRemoteLoad)
+                    hasUnconfirmedEdit = false
+                    return
+                case .optimistic(let optimistic):
+                    try Task.checkCancellation()
+                    snapshot = optimistic
+                    hasUnconfirmedEdit = true
+                case .confirmed(let confirmed):
+                    snapshot = confirmed
+                    hasUnconfirmedEdit = false
+                }
+
                 let normalized = snapshot.map(keySpace.normalized)
                 publishMutation(normalized)
+                if !hasUnconfirmedEdit {
+                    rollbackPoint = (latestUpdate, lastRemoteLoad)
+                }
                 try await persistence.persist(normalized)
             },
             remoteStarted: { [logIdentity] in
@@ -767,15 +795,16 @@ private extension Bucket {
             try await operation(mutation)
             try mutation.finish()
             try Task.checkCancellation()
+            return mutation.result
         } catch {
             mutation.invalidate()
             let failure: any Error = Task.isCancelled ? CancellationError() : error
             guard ownsState(ownership) else { throw failure }
-            if published {
+            if hasUnconfirmedEdit {
                 await rollback(
-                    to: previousUpdate,
+                    to: rollbackPoint.update,
                     ownership: ownership,
-                    lastRemoteLoad: previousRemoteLoad,
+                    lastRemoteLoad: rollbackPoint.lastRemoteLoad,
                     restoring: nil
                 )
             }

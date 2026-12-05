@@ -1,4 +1,5 @@
 import Continuum
+import Observation
 import Testing
 
 @Suite("Bucket mutations", .timeLimit(.minutes(1)))
@@ -106,6 +107,73 @@ struct MutationTests {
         #expect((composition.error as? CompositionError)?.errors.first as? Failure == .refresh)
     }
 
+    @Test("The confirmed value stays visible when its local write settles", arguments: [false, true])
+    func confirmedWrite(fails: Bool) async throws {
+        let (writing, didStartWrite) = AsyncStream<Void>.makeStream()
+        let (resume, allowWriteToFinish) = AsyncStream<Void>.makeStream()
+        let (writes, recordedWrite) = AsyncStream<Int?>.makeStream()
+        let bucket = Bucket(Key<Int>("confirmed-write")) {
+            LocalSource { 1 } persist: { value in
+                recordedWrite.yield(value)
+                guard value == 3 else { return }
+                didStartWrite.finish()
+                for await _ in resume {}
+                if fails { throw Failure.persistence }
+            }
+            RemoteSource { throw Failure.refresh }
+            Mutate { (_: CardOperation) in
+                .update { _ in 2 } remote: { .updated(3) }
+            }
+        }
+        try await bucket.load()
+        await #expect(throws: Failure.refresh) { try await bucket.load(using: .remote) }
+
+        let mutation = Task { try await bucket.mutate(.request) }
+        for await _ in writing {}
+        #expect(bucket.value == 3)
+        let (updates, observedUpdate) = AsyncStream<Void>.makeStream()
+        withObservationTracking {
+            _ = bucket.latest
+        } onChange: {
+            observedUpdate.yield(())
+        }
+
+        allowWriteToFinish.finish()
+        switch (try await mutation.value, fails) {
+        case (.completed, false):
+            break
+        case (.completedWithPersistenceFailure(let error), true):
+            #expect(error as? Failure == .persistence)
+        default:
+            Issue.record("Expected the persistence outcome to match the confirmed write")
+        }
+        #expect(bucket.value == 3)
+        #expect(bucket.loadError as? Failure == .refresh)
+        observedUpdate.finish()
+        var updatesIterator = updates.makeAsyncIterator()
+        #expect(await updatesIterator.next() == nil)
+
+        recordedWrite.finish()
+        var snapshots: [Int?] = []
+        for await snapshot in writes { snapshots.append(snapshot) }
+        #expect(snapshots == [2, 3])
+    }
+
+    @Test("A later failure rolls back only unconfirmed edits in a live handler")
+    func rollbackKeepsAcknowledgedEdit() async throws {
+        let bucket = Bucket(Key<Int>("confirmed-checkpoint")) { LocalSource { 1 } }
+        try await bucket.load()
+
+        let mutate: @MainActor (@escaping MutationAction<Key<Int>>) async throws -> Void = bucket.mutate
+        await #expect(throws: Failure.edit) {
+            try await mutate { mutation in
+                try await mutation.update { _ in 2 } remote: { .acknowledged }
+                try await mutation.update { _ in 3 } remote: { throw Failure.edit }
+            }
+        }
+        #expect(bucket.value == 2)
+    }
+
     @Test("Each selected partition owns the handler and its snapshot")
     func partitionedHandler() async throws {
         let bucket = PartitionedBucket(Key<String>("labels"), partitionedBy: String.self) { partition in
@@ -153,6 +221,7 @@ struct MutationTests {
     private enum Failure: Error {
         case refresh
         case edit
+        case persistence
     }
 }
 

@@ -21,6 +21,6 @@ A writable source can finish a write after cancellation. The bucket waits for it
 
 A caller cancelling its wait leaves a shared snapshot or page flight running. Reset, mutation, or forced remote loading supersedes reads as described above. After reset, callers awaiting the earlier load receive `CancellationError`.
 
-Cancelling a mutation or reset restores the previous state and attempts to restore storage while the operation still owns that state. Cleanup can finish after cancellation. The call throws `CancellationError`. An endpoint already in progress can still produce a server side effect.
+Cancelling a mutation rolls back unconfirmed edits while the mutation owns the snapshot. Cancelling a reset restores its previous state while it still owns it. Both calls throw `CancellationError` and may finish restoring storage after cancellation. An endpoint already in progress can still produce a server side effect.
 
 [Loading snapshots](loading.md) · [Remote mutations](remote-mutations.md)

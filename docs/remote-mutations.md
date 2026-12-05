@@ -25,7 +25,9 @@ try await posts.load()
 try await posts.mutate(.rename(postID, title: "Draft"))
 ```
 
-`.update(id:)` edits an indexed entry. `.update` edits the complete snapshot and can change several entries together. The bucket publishes the edit, persists it to writable local sources, then runs `remote:`. Return `.acknowledged` to keep the edit or `.updated(value)` to publish and persist the server's entry or snapshot. Omit `remote:` for a local edit. A server entry can change the edited entry's ID.
+`.update(id:)` edits an indexed entry. `.update` edits the complete snapshot and can change several entries together. The bucket publishes the optimistic edit and writes it to writable local sources before starting `remote:`. If that write fails, the mutation throws, rolls back the edit, and skips the endpoint.
+
+Return `.acknowledged` to keep the already-written optimistic snapshot without a second write. Return `.updated(value)` to publish the server's entry or snapshot and attempt a second write. A server entry can change the edited entry's ID. Omit `remote:` for a local edit.
 
 An edit requires an established snapshot, including a loaded empty collection. An entry edit also requires that ID to be present. On a miss, the paired endpoint can still run, while publication and persistence for that edit are skipped. Return `.remote { … }` for a service action that only runs the endpoint.
 
@@ -53,6 +55,17 @@ try await favorites.mutate { mutation in
 }
 ```
 
-Return `nil` from the snapshot edit to clear availability. Return `[]` to keep an established empty collection. If the handler throws or is cancelled, Continuum rolls back the snapshot and attempts to restore persistence while the handler still owns it. A server side effect may outlive that rollback. Use the mutation handle only during its invocation and await edits sequentially. [Operation ordering](operation-ordering.md) · [Persistence](persistence.md)
+Return `nil` from the snapshot edit to clear availability. Return `[]` to keep an established empty collection. Use the mutation handle only during its invocation and await edits sequentially. If a later edit fails, rollback preserves the most recent snapshot that the server acknowledged or confirmed.
 
-Handle mutation failures at the `try await bucket.mutate(...)` call. The bucket's `loadError` retains any previous load failure through the edit and rollback.
+## Handle mutation results
+
+`mutate(_:)` returns `MutationResult`. Most operations return `.completed`, including endpoint-only actions. When the server returns `.updated(value)`, the bucket publishes that response once, before writing it locally. If the second write fails while the mutation owns the snapshot, the confirmed value stays visible and the call returns `.completedWithPersistenceFailure(error)` with the original storage error.
+
+```swift
+let result = try await posts.mutate(.rename(postID, title: "Draft"))
+if case .completedWithPersistenceFailure(let error) = result {
+  showLocalSaveWarning(error)
+}
+```
+
+The result is discardable. Handle failures before confirmation at the throwing call. Continuum restores unconfirmed edits in memory and attempts to restore persistence while the mutation owns the snapshot. A server request can have side effects even if its outcome is unknown. The bucket's `loadError` retains any previous load failure. [Operation ordering](operation-ordering.md) · [Persistence](persistence.md)

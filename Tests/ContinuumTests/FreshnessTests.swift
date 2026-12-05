@@ -382,7 +382,7 @@ struct FreshnessTests {
         let cached = Task { try await bucket.load() }
         #expect(bucket.value == 7)
         gate.finish(with: .success(8))
-        try await mutation.value
+        _ = try await mutation.value
         #expect(try await cached.value == 2)
         #expect(bucket.value == 2)
     }

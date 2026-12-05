@@ -20,6 +20,16 @@
 //  SOFTWARE.
 //
 
+/// The outcome of a mutation that returned successfully.
+public enum MutationResult: Sendable {
+    /// The operation completed normally, including any required local writes.
+    case completed
+
+    /// The server confirmed the edit, and writing the confirmed snapshot locally failed.
+    /// The associated error is the error thrown by the writable local source.
+    case completedWithPersistenceFailure(any Error)
+}
+
 /// Handles the typed operations submitted to a bucket's `mutate(_:)` method.
 public struct Mutate<Operation: Sendable, Space: ContinuumKeySpace>: Sendable {
     let operation: @MainActor @Sendable (Operation, Mutation<Space>) async throws -> Void
@@ -40,7 +50,8 @@ public struct Mutate<Operation: Sendable, Space: ContinuumKeySpace>: Sendable {
 
     /// Creates a handler for one bucket or selected partition.
     /// The handler runs in the mutation queue and can edit the snapshot, call a
-    /// service, or do both. A thrown error rolls back edits made by the handler.
+    /// service, or do both. A thrown error rolls back unconfirmed edits while
+    /// the handler still owns the snapshot.
     @available(*, deprecated, message: "Use a Mutate handler that returns a MutationPlan.")
     public init(
         _ operation: @escaping @MainActor @Sendable (Operation, Mutation<Space>) async throws -> Void
@@ -104,11 +115,17 @@ public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
 public final class Mutation<Space: ContinuumKeySpace> {
     /// The successful outcome of the remote step paired with an optimistic edit.
     public enum RemoteOutcome<Value: Sendable>: Sendable {
-        /// Keeps the optimistic edit.
+        /// Confirms the optimistic edit that the bucket already persisted.
         case acknowledged
 
-        /// Applies the returned entry or snapshot and persists the resulting snapshot.
+        /// Publishes the returned entry or snapshot and attempts to persist it.
         case updated(Value)
+    }
+
+    enum Publication {
+        case optimistic(Space.Snapshot?)
+        case confirmed(Space.Snapshot?)
+        case acknowledged
     }
 
     private struct Edit<Response> {
@@ -119,16 +136,17 @@ public final class Mutation<Space: ContinuumKeySpace> {
     private let keySpace: Space
     private let read: () -> Space.Snapshot?
     private let ownsState: () -> Bool
-    private let publish: (Space.Snapshot?) async throws -> Void
+    private let publish: (Publication) async throws -> Void
     private let remoteStarted: () -> Void
     private var isActive = true
     private var isUpdating = false
+    private(set) var result: MutationResult = .completed
 
     init(
         keySpace: Space,
         read: @escaping () -> Space.Snapshot?,
         ownsState: @escaping () -> Bool,
-        publish: @escaping (Space.Snapshot?) async throws -> Void,
+        publish: @escaping (Publication) async throws -> Void,
         remoteStarted: @escaping () -> Void
     ) {
         self.keySpace = keySpace
@@ -197,27 +215,37 @@ public final class Mutation<Space: ContinuumKeySpace> {
 
         let edit = try prepare(read())
         if let edit {
-            try await publish(edit.snapshot)
+            try await publish(.optimistic(edit.snapshot))
+            result = .completed
             try requireActive()
         }
         guard let remote else { return }
         let outcome = try await runRemote(remote)
         // Reset revokes the snapshot edit while the endpoint's outcome still belongs to its caller.
-        guard isActive, ownsState(), let edit, case let .updated(response) = outcome else { return }
+        guard isActive, ownsState(), let edit else {
+            try Task.checkCancellation()
+            return
+        }
         do {
-            try await publish(edit.confirmed(response))
+            switch outcome {
+            case .acknowledged:
+                try await publish(.acknowledged)
+            case .updated(let response):
+                try await publish(.confirmed(edit.confirmed(response)))
+            }
         } catch {
             try Task.checkCancellation()
-            if ownsState() { throw error }
+            if ownsState() {
+                if error is CancellationError { throw error }
+                result = .completedWithPersistenceFailure(error)
+            }
         }
     }
 
     fileprivate func runRemote<Response>(_ remote: @MainActor () async throws -> Response) async throws -> Response {
         try requireActive()
         remoteStarted()
-        let outcome = try await remote()
-        try Task.checkCancellation()
-        return outcome
+        return try await remote()
     }
 
     private func requireActive() throws {

@@ -526,7 +526,7 @@ struct BucketTests {
         if fails {
             await #expect(throws: TestError.self) { try await mutation.value }
         } else {
-            try await mutation.value
+            _ = try await mutation.value
         }
         #expect(
             await writes.snapshots
