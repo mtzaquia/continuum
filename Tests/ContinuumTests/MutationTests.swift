@@ -11,22 +11,22 @@ struct MutationTests {
                 await service.persist($0)
             }
             RemoteSource { [Card]() }
-            Mutate { (operation: CardOperation, mutation) in
+            Mutate { (operation: CardOperation) in
                 switch operation {
                 case let .rename(id, name):
-                    try await mutation.update(id: id) { card in
+                    return .update(id: id) { card in
                         Card(id: card.id, name: name)
                     } remote: {
                         .updated(await service.rename(id, to: name))
                     }
                 case let .terminate(id):
-                    try await mutation.update { $0.filter { $0.id != id } } remote: {
+                    return .update { $0.filter { $0.id != id } } remote: {
                         try Task.checkCancellation()
                         await service.terminate(id)
                         return .acknowledged
                     }
                 case .request:
-                    await service.request()
+                    return .remote { await service.request() }
                 }
             }
         }
@@ -110,10 +110,10 @@ struct MutationTests {
     func partitionedHandler() async throws {
         let bucket = PartitionedBucket(Key<String>("labels"), partitionedBy: String.self) { partition in
             RemoteSource { partition }
-            Mutate { (operation: LabelOperation, mutation) in
+            Mutate { (operation: LabelOperation) in
                 switch operation {
                 case let .append(suffix):
-                    try await mutation.update { $0 + suffix }
+                    return .update { $0 + suffix }
                 }
             }
         }
@@ -123,6 +123,31 @@ struct MutationTests {
         try await bucket["first"].mutate(.append("!"))
         #expect(bucket["first"].value == "first!")
         #expect(bucket["second"].value == "second")
+    }
+
+    @Test("Reset prevents a suspended handler from executing its plan")
+    func resetWhilePlanning() async throws {
+        let service = CardService()
+        let (planning, didStartPlanning) = AsyncStream<Void>.makeStream()
+        let (resume, allowPlanningToFinish) = AsyncStream<Void>.makeStream()
+        let bucket = Bucket(Key<Int>("suspended-handler")) {
+            LocalSource { 1 }
+            Mutate { (_: CardOperation) in
+                didStartPlanning.finish()
+                for await _ in resume {}
+                return .remote { await service.request() }
+            }
+        }
+        try await bucket.load()
+
+        let mutation = Task { try await bucket.mutate(.request) }
+        for await _ in planning {}
+        try await bucket.reset()
+        allowPlanningToFinish.finish()
+        await #expect(throws: CancellationError.self) { try await mutation.value }
+
+        #expect(!bucket.isLoaded)
+        #expect(await service.events.isEmpty)
     }
 
     private enum Failure: Error {

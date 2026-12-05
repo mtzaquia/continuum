@@ -81,17 +81,17 @@ final class DemoCatalog {
                 let page = try await remote.products(after: cursor)
                 return Page(values: page.values, next: page.next)
             }
-            Mutate { (operation: CatalogMutation, mutation) in
+            Mutate { (operation: CatalogMutation) in
                 switch operation {
                 case .store(let product):
-                    try await mutation.update { snapshot in
+                    return .update { snapshot in
                         CatalogData.products.storing(product, in: snapshot)
                     } remote: {
                         _ = try await remote.store(product)
                         return .acknowledged
                     }
                 case .remove(let id):
-                    try await mutation.update { snapshot in
+                    return .update { snapshot in
                         CatalogData.products.removing(id, from: snapshot)
                     } remote: {
                         try await remote.remove(id: id)

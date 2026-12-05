@@ -24,9 +24,24 @@
 public struct Mutate<Operation: Sendable, Space: ContinuumKeySpace>: Sendable {
     let operation: @MainActor @Sendable (Operation, Mutation<Space>) async throws -> Void
 
+    /// Creates a handler that returns one mutation for the bucket to execute.
+    ///
+    /// The handler runs in the mutation queue. Put the snapshot edit and any
+    /// service work in the returned plan so the bucket can order their execution.
+    /// - Parameter plan: A closure that maps the submitted operation to a mutation plan.
+    public init(
+        _ plan: @escaping @MainActor @Sendable (Operation) async throws -> MutationPlan<Space>
+    ) {
+        operation = { request, mutation in
+            let mutationPlan = try await plan(request)
+            try await mutationPlan.execute(mutation)
+        }
+    }
+
     /// Creates a handler for one bucket or selected partition.
     /// The handler runs in the mutation queue and can edit the snapshot, call a
     /// service, or do both. A thrown error rolls back edits made by the handler.
+    @available(*, deprecated, message: "Use a Mutate handler that returns a MutationPlan.")
     public init(
         _ operation: @escaping @MainActor @Sendable (Operation, Mutation<Space>) async throws -> Void
     ) {
@@ -37,6 +52,52 @@ public struct Mutate<Operation: Sendable, Space: ContinuumKeySpace>: Sendable {
 /// A mutation closure accepted by a bucket without a custom operation type.
 public typealias MutationAction<Space: ContinuumKeySpace> =
     @MainActor @Sendable (Mutation<Space>) async throws -> Void
+
+/// One snapshot edit or remote action for the bucket to execute.
+///
+/// Return a plan from a ``Mutate`` handler. The bucket executes it in the
+/// mutation queue after the handler returns.
+public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
+    fileprivate let execute: MutationAction<Space>
+
+    private init(_ execute: @escaping MutationAction<Space>) {
+        self.execute = execute
+    }
+
+    /// Plans an edit to the complete snapshot with an optional remote step.
+    /// - Parameters:
+    ///   - edit: Transforms an established snapshot. Return `nil` to clear it.
+    ///   - remote: Runs after the optimistic write, or directly when the
+    ///     snapshot is unavailable. The outcome keeps or replaces the edit.
+    public static func update(
+        _ edit: @escaping @MainActor @Sendable (Space.Snapshot) throws -> Space.Snapshot?,
+        remote: (@MainActor @Sendable () async throws -> Mutation<Space>.RemoteOutcome<Space.Snapshot>)? = nil
+    ) -> Self {
+        Self { mutation in try await mutation.update(edit, remote: remote) }
+    }
+
+    /// Plans an edit to one indexed entry with an optional remote step.
+    /// - Parameters:
+    ///   - id: The index of the entry to edit.
+    ///   - edit: Transforms the entry when it exists in the snapshot.
+    ///   - remote: Runs after the optimistic write, or directly when the
+    ///     entry is unavailable. The outcome keeps or replaces the edit.
+    public static func update<ID, Value>(
+        id: ID,
+        _ edit: @escaping @MainActor @Sendable (Value) throws -> Value,
+        remote: (@MainActor @Sendable () async throws -> Mutation<Space>.RemoteOutcome<Value>)? = nil
+    ) -> Self where Space == IndexedKey<ID, Value> {
+        Self { mutation in try await mutation.update(id: id, edit, remote: remote) }
+    }
+
+    /// Plans a remote action that leaves the snapshot and local storage untouched.
+    /// - Parameter operation: The service work to run when the bucket executes the plan.
+    public static func remote(
+        _ operation: @escaping @MainActor @Sendable () async throws -> Void
+    ) -> Self {
+        Self { mutation in try await mutation.runRemote(operation) }
+    }
+}
 
 /// Edits the snapshot owned by a running bucket mutation.
 @MainActor
@@ -140,11 +201,7 @@ public final class Mutation<Space: ContinuumKeySpace> {
             try requireActive()
         }
         guard let remote else { return }
-        try requireActive()
-        remoteStarted()
-
-        let outcome = try await remote()
-        try Task.checkCancellation()
+        let outcome = try await runRemote(remote)
         // Reset revokes the snapshot edit while the endpoint's outcome still belongs to its caller.
         guard isActive, ownsState(), let edit, case let .updated(response) = outcome else { return }
         do {
@@ -153,6 +210,14 @@ public final class Mutation<Space: ContinuumKeySpace> {
             try Task.checkCancellation()
             if ownsState() { throw error }
         }
+    }
+
+    fileprivate func runRemote<Response>(_ remote: @MainActor () async throws -> Response) async throws -> Response {
+        try requireActive()
+        remoteStarted()
+        let outcome = try await remote()
+        try Task.checkCancellation()
+        return outcome
     }
 
     private func requireActive() throws {

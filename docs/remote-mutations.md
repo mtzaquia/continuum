@@ -1,6 +1,6 @@
 # Mutate a bucket snapshot
 
-Declare a `Mutate` handler beside the bucket's sources. Its first parameter is the operation accepted by `mutate(_:)`. The handler runs at the front of that bucket's mutation queue.
+Declare a `Mutate` handler beside the bucket's sources. It receives the operation accepted by `mutate(_:)` and returns one `MutationPlan`. The bucket runs the handler and executes the returned plan at the front of its mutation queue.
 
 ```swift
 enum PostEdit: Sendable {
@@ -9,10 +9,10 @@ enum PostEdit: Sendable {
 
 let posts = Bucket(IndexedKey<Post.ID, Post>("posts")) {
   RemoteSource { try await client.posts() }
-  Mutate { (edit: PostEdit, mutation) in
+  Mutate { (edit: PostEdit) in
     switch edit {
     case let .rename(id, title):
-      try await mutation.update(id: id) { post in
+      return .update(id: id) { post in
         post.renamed(to: title)
       } remote: {
         .updated(try await client.renamePost(id: id, title: title))
@@ -25,9 +25,11 @@ try await posts.load()
 try await posts.mutate(.rename(postID, title: "Draft"))
 ```
 
-`update(id:)` edits an indexed entry. `update` edits the complete snapshot. The bucket publishes the edit, persists it to writable local sources, then runs `remote:`. Return `.acknowledged` to keep the edit or `.updated(value)` to publish and persist the server's entry or snapshot. Omit `remote:` for a local edit. A server entry can change the edited entry's ID.
+`.update(id:)` edits an indexed entry. `.update` edits the complete snapshot and can change several entries together. The bucket publishes the edit, persists it to writable local sources, then runs `remote:`. Return `.acknowledged` to keep the edit or `.updated(value)` to publish and persist the server's entry or snapshot. Omit `remote:` for a local edit. A server entry can change the edited entry's ID.
 
-An edit requires an established snapshot, including a loaded empty collection. An entry edit also requires that ID to be present. On a miss, the paired endpoint can still run, while publication and persistence for that edit are skipped. A handler can also call a remote endpoint directly without editing the snapshot.
+An edit requires an established snapshot, including a loaded empty collection. An entry edit also requires that ID to be present. On a miss, the paired endpoint can still run, while publication and persistence for that edit are skipped. Return `.remote { … }` for a service action that only runs the endpoint.
+
+The two-argument `Mutate` initializer that passes a live `Mutation` handle is deprecated. To migrate a typed handler, remove the handle parameter and return `.update`, `.update(id:)`, or `.remote` for each operation. The `bucket.mutate(operation)` call stays the same.
 
 ## Annotate a typed bucket
 

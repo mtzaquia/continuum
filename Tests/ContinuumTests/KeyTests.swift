@@ -146,19 +146,19 @@ private protocol MutableBucketRepository {
 private struct MutableAliasRepository: MutableBucketRepository {
     let cards: MutableIdentifiedBucket<Card, CardOperation> = Bucket(IndexedKey("cards")) {
         RemoteSource { [Card(id: 1, code: "standard")] }
-        Mutate { (_: CardOperation, mutation) in try await mutation.update { _ in [] } }
+        Mutate { (_: CardOperation) in .update { _ in [] } }
     }
     let cardsByRegion: PartitionedMutableIdentifiedBucket<String, Card, CardOperation> = PartitionedBucket(
         IndexedKey("cards-by-region"), partitionedBy: String.self
     ) { region in
         RemoteSource { [Card(id: 1, code: region)] }
-        Mutate { (_: CardOperation, mutation) in try await mutation.update { _ in [] } }
+        Mutate { (_: CardOperation) in .update { _ in [] } }
     }
     let option: MutableValueBucket<Bool, OptionOperation> = Bucket(Key("option")) {
         RemoteSource { false }
-        Mutate { (operation: OptionOperation, mutation) in
+        Mutate { (operation: OptionOperation) in
             switch operation {
-            case let .set(value): try await mutation.update { _ in value }
+            case let .set(value): return .update { _ in value }
             }
         }
     }
@@ -166,9 +166,9 @@ private struct MutableAliasRepository: MutableBucketRepository {
         Key("options-by-region"), partitionedBy: String.self
     ) { _ in
         RemoteSource { false }
-        Mutate { (operation: OptionOperation, mutation) in
+        Mutate { (operation: OptionOperation) in
             switch operation {
-            case let .set(value): try await mutation.update { _ in value }
+            case let .set(value): return .update { _ in value }
             }
         }
     }

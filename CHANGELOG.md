@@ -5,6 +5,7 @@
 - Use `Bucket.loadError` and `LoadState.loadError` for full snapshot load failures. The previous `error` properties remain available as deprecated aliases.
 - Entry loads throw to the caller and preserve the collection load error. Relationship inputs still report failed lookups through their composition.
 - Mutations throw to the caller, roll back failed optimistic edits, and preserve any previous load error. A failed reset restores the previous load error and throws. Invalidation failures are reported through diagnostics.
+- Typed `Mutate` handlers can return one `MutationPlan` to execute. The initializer that supplies a live mutation handle is deprecated. [Mutation guide](docs/remote-mutations.md)
 
 ## 2.0.0
 
