@@ -29,7 +29,7 @@ try await posts.mutate(.rename(postID, title: "Draft"))
 
 Return `.acknowledged` to keep the already-written optimistic snapshot without a second write. Return `.updated(value)` to publish the server's entry or snapshot and attempt a second write. A server entry can change the edited entry's ID. Omit `remote:` for a local edit.
 
-An edit requires an established snapshot, including a loaded empty collection. An entry edit also requires that ID to be present. On a miss, the paired endpoint can still run, while publication and persistence for that edit are skipped. Return `.remote { … }` for a service action that only runs the endpoint.
+An edit requires an established snapshot, including a loaded empty collection. An entry edit also requires that ID to be present. On a miss, the paired endpoint can still run, while publication and persistence for that edit are skipped. Return `.remote { … }` for a service action that only runs the endpoint. Return `.noChange` to complete the operation without calling an endpoint, changing the snapshot, writing to storage, or superseding active reads.
 
 ## Apply a remote response
 
@@ -42,15 +42,17 @@ Mutate { (edit: PostEdit) in
     return .remote(id: id) {
       try await client.renamePost(id: id, title: title)
     } apply: { _, confirmedPost in
-      confirmedPost
+      .update(confirmedPost)
     }
   }
 }
 ```
 
-`apply:` receives the current snapshot or indexed entry first and the server response second. It runs synchronously after a successful response while the mutation owns the snapshot. An unavailable snapshot or missing entry skips the local edit. A remote error throws to the caller before any local edit. If writing the confirmed value fails, the call returns the persistence failure with the confirmed value still visible. [Mutation results](#handle-mutation-results)
+`apply:` receives the current snapshot or indexed entry first and the server response second. It runs synchronously after a successful response while the mutation owns the snapshot. Return `.update(value)` to publish and persist an edit or `.noChange` to keep the current value without publishing or writing it. A whole-snapshot edit can return `.update(nil)` to clear availability and storage.
 
-The remote closure can return a response type that differs from the local model. For an endpoint returning `Void`, use the original request in the local transform, such as `apply: { post, _ in post.renamed(to: title) }`.
+An unavailable snapshot or missing entry skips the local edit. A remote error throws to the caller before any local edit. If writing the confirmed value fails, the call returns the persistence failure with the confirmed value still visible. [Mutation results](#handle-mutation-results)
+
+The remote closure can return a response type that differs from the local model. For an endpoint returning `Void`, use the original request in the local transform, such as `apply: { post, _ in .update(post.renamed(to: title)) }`.
 
 ## Annotate a typed bucket
 

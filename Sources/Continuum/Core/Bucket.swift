@@ -443,6 +443,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     /// still owns the snapshot. Reset cancels queued mutations and revokes
     /// ownership from a running handler, which can finish its request without
     /// publishing to the bucket.
+    /// A ``MutationPlan/noChange`` plan completes while active reads continue.
     ///
     /// - Returns: The completion result. If the server confirmed the edit and
     ///   writing its response failed, the confirmed snapshot remains visible
@@ -451,16 +452,20 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     ///   or a mutation lifecycle error.
     @discardableResult
     public func mutate(_ operation: Operation) async throws -> MutationResult {
-        let action: MutationAction<Space>
-        if let handler = mutationHandler?.operation {
-            action = { mutation in try await handler(operation, mutation) }
+        let prepare: @MainActor () -> MutationAction<Space>?
+        if let handler = mutationHandler?.plan {
+            prepare = { handler(operation).execute }
         } else if let direct = operation as? MutationAction<Space> {
-            action = direct
+            prepare = { direct }
         } else {
             throw ContinuumError.missingMutationHandler(namespace: keySpace.namespace)
         }
         let queued = enqueue(kind: .mutate) { [self] epoch in
-            try await performMutation(epoch: epoch, action)
+            guard let action = prepare() else {
+                try Task.checkCancellation()
+                return MutationResult.completed
+            }
+            return try await performMutation(epoch: epoch, action)
         }
         return try await finish(queued)
     }

@@ -30,9 +30,18 @@ public enum MutationResult: Sendable {
     case completedWithPersistenceFailure(any Error)
 }
 
+/// The local edit to apply after a successful remote step.
+public enum MutationApplication<Value: Sendable>: Sendable {
+    /// Keep the current value without publishing or writing it.
+    case noChange
+
+    /// Apply the supplied value. For a whole snapshot, `.update(nil)` clears it.
+    case update(Value)
+}
+
 /// Handles the typed operations submitted to a bucket's `mutate(_:)` method.
 public struct Mutate<Operation: Sendable, Space: ContinuumKeySpace>: Sendable {
-    let operation: @MainActor @Sendable (Operation, Mutation<Space>) async throws -> Void
+    let plan: @MainActor @Sendable (Operation) -> MutationPlan<Space>
 
     /// Creates a handler that returns one mutation for the bucket to execute.
     ///
@@ -42,10 +51,7 @@ public struct Mutate<Operation: Sendable, Space: ContinuumKeySpace>: Sendable {
     public init(
         _ plan: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Space>
     ) {
-        operation = { request, mutation in
-            let mutationPlan = plan(request)
-            try await mutationPlan.execute(mutation)
-        }
+        self.plan = plan
     }
 
     /// Creates a handler for one bucket or selected partition.
@@ -56,7 +62,9 @@ public struct Mutate<Operation: Sendable, Space: ContinuumKeySpace>: Sendable {
     public init(
         _ operation: @escaping @MainActor @Sendable (Operation, Mutation<Space>) async throws -> Void
     ) {
-        self.operation = operation
+        plan = { request in
+            MutationPlan { mutation in try await operation(request, mutation) }
+        }
     }
 }
 
@@ -64,16 +72,20 @@ public struct Mutate<Operation: Sendable, Space: ContinuumKeySpace>: Sendable {
 public typealias MutationAction<Space: ContinuumKeySpace> =
     @MainActor @Sendable (Mutation<Space>) async throws -> Void
 
-/// One snapshot edit or remote action for the bucket to execute.
+/// A snapshot edit, remote action, or decision to skip the mutation.
 ///
 /// Return a plan from a ``Mutate`` handler. The bucket executes it in the
 /// mutation queue after the handler returns.
 public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
-    fileprivate let execute: MutationAction<Space>
+    let execute: MutationAction<Space>?
 
-    private init(_ execute: @escaping MutationAction<Space>) {
+    fileprivate init(_ execute: MutationAction<Space>?) {
         self.execute = execute
     }
+
+    /// Completes without calling a remote endpoint, publishing, writing, or
+    /// superseding active reads.
+    public static var noChange: Self { Self(nil) }
 
     /// Plans an edit to the complete snapshot with an optional remote step.
     /// - Parameters:
@@ -113,28 +125,26 @@ public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
     /// - Parameters:
     ///   - operation: The service work that produces the response.
     ///   - apply: Combines the current snapshot with the response. Return
-    ///     `nil` to clear the snapshot. An unavailable snapshot skips this step.
+    ///     `.noChange` to skip the edit or `.update(nil)` to clear the snapshot.
+    ///     An unavailable snapshot skips this step.
     public static func remote<Response>(
         _ operation: @escaping @MainActor @Sendable () async throws -> Response,
-        apply: @escaping @MainActor @Sendable (Space.Snapshot, Response) -> Space.Snapshot?
+        apply: @escaping @MainActor @Sendable (Space.Snapshot, Response) -> MutationApplication<Space.Snapshot?>
     ) -> Self {
-        Self { mutation in
-            try await mutation.applyRemote(operation) { snapshot, response in
-                .confirmed(apply(snapshot, response))
-            }
-        }
+        Self { mutation in try await mutation.applyRemote(operation, apply: apply) }
     }
 
     /// Plans a remote action that updates one indexed entry after success.
     /// - Parameters:
     ///   - id: The index of the entry to edit.
     ///   - operation: The service work that produces the response.
-    ///   - apply: Combines the current entry with the response. An unavailable
-    ///     entry skips this step. The resulting entry can have a different index.
+    ///   - apply: Combines the current entry with the response. Return
+    ///     `.noChange` to skip the edit. An unavailable entry skips this step.
+    ///     An updated entry can have a different index.
     public static func remote<ID, Value, Response>(
         id: ID,
         _ operation: @escaping @MainActor @Sendable () async throws -> Response,
-        apply: @escaping @MainActor @Sendable (Value, Response) -> Value
+        apply: @escaping @MainActor @Sendable (Value, Response) -> MutationApplication<Value>
     ) -> Self where Space == IndexedKey<ID, Value> {
         Self { mutation in
             try await mutation.applyRemote(id: id, operation, apply: apply)
@@ -268,22 +278,23 @@ public final class Mutation<Space: ContinuumKeySpace> {
 
     fileprivate func applyRemote<Response>(
         _ remote: @MainActor () async throws -> Response,
-        update: (Space.Snapshot, Response) -> Publication?
+        apply: (Space.Snapshot, Response) -> MutationApplication<Space.Snapshot?>
     ) async throws {
         let response = try await runRemote(remote)
         guard isActive, ownsState(), let snapshot = read(),
-              let publication = update(snapshot, response) else { return }
-        try await publishConfirmation(publication)
+              case .update(let updated) = apply(snapshot, response) else { return }
+        try await publishConfirmation(.confirmed(updated))
     }
 
     fileprivate func applyRemote<ID, Value, Response>(
         id: ID,
         _ remote: @MainActor () async throws -> Response,
-        apply: (Value, Response) -> Value
+        apply: (Value, Response) -> MutationApplication<Value>
     ) async throws where Space == IndexedKey<ID, Value> {
         try await applyRemote(remote) { snapshot, response in
-            guard let value = keySpace.value(for: id, in: snapshot) else { return nil }
-            return .confirmed(replacing(id, with: apply(value, response), in: snapshot))
+            guard let value = keySpace.value(for: id, in: snapshot),
+                  case .update(let updated) = apply(value, response) else { return .noChange }
+            return .update(replacing(id, with: updated, in: snapshot))
         }
     }
 

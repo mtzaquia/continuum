@@ -125,7 +125,7 @@ struct MutationTests {
                 if optimistic {
                     return .update { _ in 2 } remote: { .updated(3) }
                 }
-                return .remote { 3 } apply: { _, response in response }
+                return .remote { 3 } apply: { _, response in .update(response) }
             }
         }
         try await bucket.load()
@@ -177,6 +177,76 @@ struct MutationTests {
         #expect(bucket.value == 2)
     }
 
+    @Test("A no-change plan lets an active load publish and persist its result")
+    func noChangeKeepsActiveLoad() async throws {
+        let (loading, didStartLoad) = AsyncStream<Void>.makeStream()
+        let (resume, allowLoadToFinish) = AsyncStream<Void>.makeStream()
+        let (writes, recordedWrite) = AsyncStream<Int?>.makeStream()
+        defer { allowLoadToFinish.finish() }
+
+        let bucket = Bucket(Key<Int>("no-change-plan")) {
+            LocalSource { 1 } persist: { recordedWrite.yield($0) }
+            RemoteSource {
+                didStartLoad.finish()
+                for await _ in resume {}
+                return 2
+            }
+            Mutate { (_: CardOperation) in .noChange }
+        }
+        try await bucket.load()
+        let load = Task { try await bucket.load(using: .remote) }
+        for await _ in loading {}
+
+        guard case .completed = try await bucket.mutate(.request) else {
+            Issue.record("Expected a no-change plan to complete normally")
+            return
+        }
+        #expect(bucket.isLoading)
+        #expect(bucket.value == 1)
+
+        allowLoadToFinish.finish()
+        #expect(try await load.value == 2)
+        recordedWrite.finish()
+        var snapshots: [Int?] = []
+        for await snapshot in writes { snapshots.append(snapshot) }
+        #expect(snapshots == [2])
+    }
+
+    @Test("A remote response can skip a snapshot edit or explicitly clear it")
+    func skipOrClearSnapshot() async throws {
+        let service = CardService()
+        let original = Card(id: 1, name: "Original")
+        let bucket = Bucket(Key<[Card]>("skip-or-clear")) {
+            LocalSource { [original] } persist: { await service.persist($0) }
+            Mutate { (clear: Bool) in
+                .remote { await service.request() } apply: { _, _ in
+                    clear ? .update(nil) : .noChange
+                }
+            }
+        }
+        try await bucket.load()
+        let (updates, observedUpdate) = AsyncStream<Void>.makeStream()
+        withObservationTracking {
+            _ = bucket.latest
+        } onChange: {
+            observedUpdate.yield(())
+        }
+
+        guard case .completed = try await bucket.mutate(false) else {
+            Issue.record("Expected the remote request to complete without a local edit")
+            return
+        }
+        #expect(bucket.value == [original])
+        #expect(await service.events == [.request])
+        observedUpdate.finish()
+        var iterator = updates.makeAsyncIterator()
+        #expect(await iterator.next() == nil)
+
+        try await bucket.mutate(true)
+        #expect(!bucket.isLoaded)
+        #expect(await service.events == [.request, .request, .persist(nil)])
+    }
+
     @Test("Each selected partition owns the handler and its snapshot")
     func partitionedHandler() async throws {
         let bucket = PartitionedBucket(Key<String>("labels"), partitionedBy: String.self) { partition in
@@ -213,7 +283,8 @@ struct MutationTests {
                     }
                     return "Confirmed"
                 } apply: { card, name in
-                    Card(id: card.id, name: name)
+                    if operation.skip { return .noChange }
+                    return .update(Card(id: card.id, name: name))
                 }
             }
         }
@@ -226,6 +297,10 @@ struct MutationTests {
         #expect(await service.events.isEmpty)
 
         try await bucket.mutate(ConfirmedRename(id: 2))
+        #expect(bucket.values == [original])
+        #expect(await service.events.isEmpty)
+
+        try await bucket.mutate(ConfirmedRename(id: 1, skip: true))
         #expect(bucket.values == [original])
         #expect(await service.events.isEmpty)
 
@@ -275,6 +350,7 @@ private nonisolated struct ConfirmedRename: Sendable {
     let id: Int
     var reject = false
     var wait = false
+    var skip = false
 }
 
 private actor CardService {

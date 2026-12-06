@@ -6,6 +6,7 @@
 - Entry loads throw to the caller and preserve the collection load error. Relationship inputs still report failed lookups through their composition.
 - Mutations throw to the caller, roll back failed optimistic edits, and preserve any previous load error. A failed reset restores the previous load error and throws. Invalidation failures are reported through diagnostics.
 - A typed `Mutate` handler can synchronously return one `MutationPlan`. Use `.remote { … } apply: { … }` to apply a successful remote response to a snapshot or indexed entry. [Mutation guide](docs/remote-mutations.md)
+- Return `.noChange` to skip a mutation plan or to keep local data after a successful remote action without publishing or persisting it. Return `.update(value)` from `apply:` to apply a local edit.
 - `mutate(_:)` returns a discardable `MutationResult`. A failed local write after server confirmation returns `.completedWithPersistenceFailure(error)` and keeps the confirmed snapshot visible.
 
 ### Migration notes
