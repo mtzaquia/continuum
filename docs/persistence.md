@@ -23,7 +23,7 @@ The read returns `nil` on a cache miss. The write receives `nil` to delete the s
 | Entry load for an existing member | Persist the complete list with the replaced entry, then publish it. |
 | Optimistic edit | Publish and persist before calling the endpoint. A failed write throws before the endpoint starts. |
 | Mutation acknowledgment | Keep the optimistic snapshot and its existing write. |
-| Authoritative mutation response | Publish the confirmed snapshot, then persist it. If that write fails while the mutation owns the snapshot, return `.completedWithPersistenceFailure(error)`. |
+| Confirmed mutation edit | Publish the confirmed snapshot, then persist it. A remote-first edit reaches this step after the endpoint succeeds. If the write fails while the mutation owns the snapshot, return `.completedWithPersistenceFailure(error)`. |
 | `reset()` | Clear memory and pagination, then persist `nil`. |
 
 ## Use several writable destinations

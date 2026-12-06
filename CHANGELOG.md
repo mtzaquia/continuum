@@ -2,11 +2,17 @@
 
 ## Unreleased
 
-- Use `Bucket.loadError` and `LoadState.loadError` for full snapshot load failures. The previous `error` properties remain available as deprecated aliases.
+- `Bucket.loadError` and `LoadState.loadError` report full snapshot load failures.
 - Entry loads throw to the caller and preserve the collection load error. Relationship inputs still report failed lookups through their composition.
 - Mutations throw to the caller, roll back failed optimistic edits, and preserve any previous load error. A failed reset restores the previous load error and throws. Invalidation failures are reported through diagnostics.
-- Typed `Mutate` handlers can return one `MutationPlan` to execute. The initializer that supplies a live mutation handle is deprecated. [Mutation guide](docs/remote-mutations.md)
+- A typed `Mutate` handler can synchronously return one `MutationPlan`. Use `.remote { … } apply: { … }` to apply a successful remote response to a snapshot or indexed entry. [Mutation guide](docs/remote-mutations.md)
 - `mutate(_:)` returns a discardable `MutationResult`. A failed local write after server confirmation returns `.completedWithPersistenceFailure(error)` and keeps the confirmed snapshot visible.
+
+### Migration notes
+
+- Replace reads of `Bucket.error` and `LoadState.error` with `loadError`. Both older properties are deprecated aliases.
+- Catch entry-load failures at the `load(id:using:)` call. Present failed relationship lookups through the composition's `error`.
+- The two-argument `Mutate` initializer that supplies a live `Mutation` handle is deprecated. Remove the handle parameter and return one `.update`, `.update(id:)`, or `.remote` plan per operation. Move asynchronous or throwing work from the handler into the plan's closures. Call the typed operation with `bucket.mutate(operation)`.
 
 ## 2.0.0
 
@@ -19,4 +25,4 @@
 - Declare relationships with `Input(root).resolving(_:from:)`. The transform receives one `ResolvedSnapshot`. The input reuses matching entries and fetches distinct missing IDs concurrently. Buckets own entry loading and pagination, and the root bucket applies its own freshness policy.
 - Iterate sources directly and call `try await reset()` on buckets. Deprecated iteration helpers, type aliases, and reset overloads were removed.
 
-[Migrate to 2.0](docs/migrating-to-2.md) · [Published releases](https://github.com/mtzaquia/continuum/releases)
+[v2.0.0 release notes and migration](https://github.com/mtzaquia/continuum/releases/tag/v2.0.0)

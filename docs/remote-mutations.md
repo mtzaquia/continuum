@@ -1,6 +1,6 @@
 # Mutate a bucket snapshot
 
-Declare a `Mutate` handler beside the bucket's sources. It receives the operation accepted by `mutate(_:)` and returns one `MutationPlan`. The bucket runs the handler and executes the returned plan at the front of its mutation queue.
+Declare a `Mutate` handler beside the bucket's sources. It receives the operation accepted by `mutate(_:)` and returns one `MutationPlan`. The handler is synchronous and nonthrowing. Put asynchronous or throwing work in the plan's closures. The bucket creates and executes the plan at the front of its mutation queue.
 
 ```swift
 enum PostEdit: Sendable {
@@ -31,7 +31,26 @@ Return `.acknowledged` to keep the already-written optimistic snapshot without a
 
 An edit requires an established snapshot, including a loaded empty collection. An entry edit also requires that ID to be present. On a miss, the paired endpoint can still run, while publication and persistence for that edit are skipped. Return `.remote { … }` for a service action that only runs the endpoint.
 
-The two-argument `Mutate` initializer that passes a live `Mutation` handle is deprecated. To migrate a typed handler, remove the handle parameter and return `.update`, `.update(id:)`, or `.remote` for each operation. The `bucket.mutate(operation)` call stays the same.
+## Apply a remote response
+
+Use `.remote { … } apply: { … }` to run a service action first and edit the snapshot after it succeeds. For an indexed edit, pass the target ID to `.remote(id:)`.
+
+```swift
+Mutate { (edit: PostEdit) in
+  switch edit {
+  case let .rename(id, title):
+    return .remote(id: id) {
+      try await client.renamePost(id: id, title: title)
+    } apply: { _, confirmedPost in
+      confirmedPost
+    }
+  }
+}
+```
+
+`apply:` receives the current snapshot or indexed entry first and the server response second. It runs synchronously after a successful response while the mutation owns the snapshot. An unavailable snapshot or missing entry skips the local edit. A remote error throws to the caller before any local edit. If writing the confirmed value fails, the call returns the persistence failure with the confirmed value still visible. [Mutation results](#handle-mutation-results)
+
+The remote closure can return a response type that differs from the local model. For an endpoint returning `Void`, use the original request in the local transform, such as `apply: { post, _ in post.renamed(to: title) }`.
 
 ## Annotate a typed bucket
 
@@ -59,7 +78,7 @@ Return `nil` from the snapshot edit to clear availability. Return `[]` to keep a
 
 ## Handle mutation results
 
-`mutate(_:)` returns `MutationResult`. Most operations return `.completed`, including endpoint-only actions. When the server returns `.updated(value)`, the bucket publishes that response once, before writing it locally. If the second write fails while the mutation owns the snapshot, the confirmed value stays visible and the call returns `.completedWithPersistenceFailure(error)` with the original storage error.
+`mutate(_:)` returns `MutationResult`. Most operations return `.completed`, including endpoint-only actions. The bucket publishes a confirmed edit once, before writing it locally. This applies to `.updated(value)` and to remote-first plans with an `apply:` closure. If the confirmed write fails while the mutation owns the snapshot, the value stays visible and the call returns `.completedWithPersistenceFailure(error)` with the original storage error.
 
 ```swift
 let result = try await posts.mutate(.rename(postID, title: "Draft"))

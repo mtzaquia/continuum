@@ -36,14 +36,14 @@ public struct Mutate<Operation: Sendable, Space: ContinuumKeySpace>: Sendable {
 
     /// Creates a handler that returns one mutation for the bucket to execute.
     ///
-    /// The handler runs in the mutation queue. Put the snapshot edit and any
-    /// service work in the returned plan so the bucket can order their execution.
+    /// The handler runs synchronously in the mutation queue. Put asynchronous
+    /// or throwing work in the returned plan's closures.
     /// - Parameter plan: A closure that maps the submitted operation to a mutation plan.
     public init(
-        _ plan: @escaping @MainActor @Sendable (Operation) async throws -> MutationPlan<Space>
+        _ plan: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Space>
     ) {
         operation = { request, mutation in
-            let mutationPlan = try await plan(request)
+            let mutationPlan = plan(request)
             try await mutationPlan.execute(mutation)
         }
     }
@@ -107,6 +107,38 @@ public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
         _ operation: @escaping @MainActor @Sendable () async throws -> Void
     ) -> Self {
         Self { mutation in try await mutation.runRemote(operation) }
+    }
+
+    /// Plans a remote action that updates the complete snapshot after success.
+    /// - Parameters:
+    ///   - operation: The service work that produces the response.
+    ///   - apply: Combines the current snapshot with the response. Return
+    ///     `nil` to clear the snapshot. An unavailable snapshot skips this step.
+    public static func remote<Response>(
+        _ operation: @escaping @MainActor @Sendable () async throws -> Response,
+        apply: @escaping @MainActor @Sendable (Space.Snapshot, Response) -> Space.Snapshot?
+    ) -> Self {
+        Self { mutation in
+            try await mutation.applyRemote(operation) { snapshot, response in
+                .confirmed(apply(snapshot, response))
+            }
+        }
+    }
+
+    /// Plans a remote action that updates one indexed entry after success.
+    /// - Parameters:
+    ///   - id: The index of the entry to edit.
+    ///   - operation: The service work that produces the response.
+    ///   - apply: Combines the current entry with the response. An unavailable
+    ///     entry skips this step. The resulting entry can have a different index.
+    public static func remote<ID, Value, Response>(
+        id: ID,
+        _ operation: @escaping @MainActor @Sendable () async throws -> Response,
+        apply: @escaping @MainActor @Sendable (Value, Response) -> Value
+    ) -> Self where Space == IndexedKey<ID, Value> {
+        Self { mutation in
+            try await mutation.applyRemote(id: id, operation, apply: apply)
+        }
     }
 }
 
@@ -226,13 +258,38 @@ public final class Mutation<Space: ContinuumKeySpace> {
             try Task.checkCancellation()
             return
         }
+        switch outcome {
+        case .acknowledged:
+            try await publishConfirmation(.acknowledged)
+        case .updated(let response):
+            try await publishConfirmation(.confirmed(edit.confirmed(response)))
+        }
+    }
+
+    fileprivate func applyRemote<Response>(
+        _ remote: @MainActor () async throws -> Response,
+        update: (Space.Snapshot, Response) -> Publication?
+    ) async throws {
+        let response = try await runRemote(remote)
+        guard isActive, ownsState(), let snapshot = read(),
+              let publication = update(snapshot, response) else { return }
+        try await publishConfirmation(publication)
+    }
+
+    fileprivate func applyRemote<ID, Value, Response>(
+        id: ID,
+        _ remote: @MainActor () async throws -> Response,
+        apply: (Value, Response) -> Value
+    ) async throws where Space == IndexedKey<ID, Value> {
+        try await applyRemote(remote) { snapshot, response in
+            guard let value = keySpace.value(for: id, in: snapshot) else { return nil }
+            return .confirmed(replacing(id, with: apply(value, response), in: snapshot))
+        }
+    }
+
+    private func publishConfirmation(_ publication: Publication) async throws {
         do {
-            switch outcome {
-            case .acknowledged:
-                try await publish(.acknowledged)
-            case .updated(let response):
-                try await publish(.confirmed(edit.confirmed(response)))
-            }
+            try await publish(publication)
         } catch {
             try Task.checkCancellation()
             if ownsState() {

@@ -107,8 +107,8 @@ struct MutationTests {
         #expect((composition.error as? CompositionError)?.errors.first as? Failure == .refresh)
     }
 
-    @Test("The confirmed value stays visible when its local write settles", arguments: [false, true])
-    func confirmedWrite(fails: Bool) async throws {
+    @Test("The confirmed value stays visible when its local write settles", arguments: [false, true], [false, true])
+    func confirmedWrite(fails: Bool, optimistic: Bool) async throws {
         let (writing, didStartWrite) = AsyncStream<Void>.makeStream()
         let (resume, allowWriteToFinish) = AsyncStream<Void>.makeStream()
         let (writes, recordedWrite) = AsyncStream<Int?>.makeStream()
@@ -122,7 +122,10 @@ struct MutationTests {
             }
             RemoteSource { throw Failure.refresh }
             Mutate { (_: CardOperation) in
-                .update { _ in 2 } remote: { .updated(3) }
+                if optimistic {
+                    return .update { _ in 2 } remote: { .updated(3) }
+                }
+                return .remote { 3 } apply: { _, response in response }
             }
         }
         try await bucket.load()
@@ -156,7 +159,7 @@ struct MutationTests {
         recordedWrite.finish()
         var snapshots: [Int?] = []
         for await snapshot in writes { snapshots.append(snapshot) }
-        #expect(snapshots == [2, 3])
+        #expect(snapshots == (optimistic ? [2, 3] : [3]))
     }
 
     @Test("A later failure rolls back only unconfirmed edits in a live handler")
@@ -193,29 +196,57 @@ struct MutationTests {
         #expect(bucket["second"].value == "second")
     }
 
-    @Test("Reset prevents a suspended handler from executing its plan")
-    func resetWhilePlanning() async throws {
+    @Test("Remote-first entry edits apply only a successful response owned by the bucket")
+    func remoteFirstEntry() async throws {
         let service = CardService()
-        let (planning, didStartPlanning) = AsyncStream<Void>.makeStream()
-        let (resume, allowPlanningToFinish) = AsyncStream<Void>.makeStream()
-        let bucket = Bucket(Key<Int>("suspended-handler")) {
-            LocalSource { 1 }
-            Mutate { (_: CardOperation) in
-                didStartPlanning.finish()
-                for await _ in resume {}
-                return .remote { await service.request() }
+        let (started, didStartRequest) = AsyncStream<Void>.makeStream()
+        let (resume, allowRequestToFinish) = AsyncStream<Void>.makeStream()
+        let original = Card(id: 1, name: "Original")
+        let bucket = Bucket(IndexedKey<Int, Card>("remote-first-entry")) {
+            LocalSource { [original] } persist: { await service.persist($0) }
+            Mutate { (operation: ConfirmedRename) in
+                return .remote(id: operation.id) {
+                    if operation.reject { throw Failure.edit }
+                    if operation.wait {
+                        didStartRequest.finish()
+                        for await _ in resume {}
+                    }
+                    return "Confirmed"
+                } apply: { card, name in
+                    Card(id: card.id, name: name)
+                }
             }
         }
         try await bucket.load()
 
-        let mutation = Task { try await bucket.mutate(.request) }
-        for await _ in planning {}
+        await #expect(throws: Failure.edit) {
+            try await bucket.mutate(ConfirmedRename(id: 1, reject: true))
+        }
+        #expect(bucket.values == [original])
+        #expect(await service.events.isEmpty)
+
+        try await bucket.mutate(ConfirmedRename(id: 2))
+        #expect(bucket.values == [original])
+        #expect(await service.events.isEmpty)
+
+        try await bucket.mutate(ConfirmedRename(id: 1))
+        let confirmed = Card(id: 1, name: "Confirmed")
+        #expect(bucket.values == [confirmed])
+        #expect(await service.events == [.persist([confirmed])])
+
+        let mutation = Task { try await bucket.mutate(ConfirmedRename(id: 1, wait: true)) }
+        for await _ in started {}
+        #expect(bucket.values == [confirmed])
+        #expect(await service.events == [.persist([confirmed])])
         try await bucket.reset()
-        allowPlanningToFinish.finish()
-        await #expect(throws: CancellationError.self) { try await mutation.value }
+        allowRequestToFinish.finish()
+        guard case .completed = try await mutation.value else {
+            Issue.record("Expected the remote request to complete after reset")
+            return
+        }
 
         #expect(!bucket.isLoaded)
-        #expect(await service.events.isEmpty)
+        #expect(await service.events == [.persist([confirmed]), .persist(nil)])
     }
 
     private enum Failure: Error {
@@ -238,6 +269,12 @@ private nonisolated enum CardOperation: Sendable {
 
 private nonisolated enum LabelOperation: Sendable {
     case append(String)
+}
+
+private nonisolated struct ConfirmedRename: Sendable {
+    let id: Int
+    var reject = false
+    var wait = false
 }
 
 private actor CardService {

@@ -14,7 +14,7 @@ Continuum 2.0 requires Swift 6.3 and supports iOS 17+ and macOS 14+. Add the pac
 .package(url: "https://github.com/mtzaquia/continuum.git", from: "2.0.0")
 ```
 
-In Xcode, add the same repository URL and choose **Up to Next Major Version** starting at `2.0.0`. See the [release notes](https://github.com/mtzaquia/continuum/releases/tag/v2.0.0), [1.1 documentation](https://github.com/mtzaquia/continuum/tree/v1.1.0), or [migration guide](docs/migrating-to-2.md).
+In Xcode, add the same repository URL and choose **Up to Next Major Version** starting at `2.0.0`. [Changelog](CHANGELOG.md) · [GitHub releases](https://github.com/mtzaquia/continuum/releases)
 
 ## Five-minute start
 
@@ -50,6 +50,8 @@ func showPostTitles() async {
 Call `load()` to start work. Read `latest` under Swift Observation or iterate the bucket or composition with `for await`. A failed refresh can leave a usable value in `titles.latest` and report the failure in `titles.error`. Retain the bucket in your repository and the composition for as long as its derived value is needed. [Loading state](docs/loading.md#read-loading-state)
 
 ## Documentation
+
+The guides describe the API at this repository revision. For a tagged release, use the guides at that tag.
 
 - [Load snapshots and entries](docs/loading.md) and choose a cache policy.
 - [Partition a bucket](docs/partitioning.md) by account, filter, or another identity.
