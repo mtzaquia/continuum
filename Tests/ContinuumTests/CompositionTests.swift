@@ -961,30 +961,80 @@ struct CompositionTests {
         #expect(aggregate?.errors.compactMap { ($0 as? NumberedError)?.number } == [1, 2, 3])
     }
 
-    @Test("A source error updates observable composition error without transforming")
-    func observesSourceErrors() async {
+    @Test("An error-only change resends the retained value without transforming", arguments: [
+        ErrorTransition(before: nil, after: 1),
+        ErrorTransition(before: 1, after: 2),
+        ErrorTransition(before: 1, after: nil),
+    ])
+    fileprivate func observesSourceErrors(_ transition: ErrorTransition) async {
         let source = Source<Int>(.result(.success(1)))
-        var transforms = 0
-        let composition = Composition { Input(source) } transform: { count in
-            transforms += 1
-            return count
+        source.error = transition.before.map(NumberedError.init(number:))
+        var childTransforms = 0
+        let child = Composition { Input(source) } transform: { value in
+            childTransforms += 1
+            return value
         }
-        let (changes, changed) = AsyncStream<Void>.makeStream()
-        var observed = changes.makeAsyncIterator()
-        withObservationTracking { _ = composition.error } onChange: { changed.yield(()) }
-
-        source.error = TestError.failed
-        _ = await observed.next()
-        #expect((composition.error as? CompositionError)?.errors.first is TestError)
-        #expect(success(composition.latest) == 1)
-        #expect(transforms == 1)
-
+        var parentTransforms = 0
+        let composition = Composition { Input(child) } transform: { value in
+            parentTransforms += 1
+            return value
+        }
         var updates = composition.makeAsyncIterator()
         #expect(success(await updates.next()) == 1)
-        source.error = nil
+        let (errorChanges, observedError) = AsyncStream<Void>.makeStream()
+        withObservationTracking { _ = composition.error } onChange: {
+            observedError.yield(())
+        }
+
+        source.error = transition.after.map(NumberedError.init(number:))
+        await composition.load()
+        observedError.finish()
+        var observed = errorChanges.makeAsyncIterator()
+        #expect(await observed.next() != nil)
+        #expect(success(composition.latest) == 1)
+        #expect(childTransforms == 1)
+        #expect(parentTransforms == 1)
+
+        // A later value update lets the test fail promptly if the resend is missing.
+        source.update = .result(.success(2))
+        #expect(success(await updates.next()) == 1)
+        let reported = (composition.error as? CompositionError)?.errors.first as? NumberedError
+        #expect(reported?.number == transition.after)
+        if transition.after == nil { #expect(composition.error == nil) }
+    }
+
+    @Test("An error observation that still reports nil leaves the stream quiet")
+    func absentErrorDoesNotResend() async {
+        let source = FilteredErrorSource()
+        let composition = Composition { Input(source) } transform: { $0 }
+        var updates = composition.makeAsyncIterator()
+        #expect(success(await updates.next()) == 1)
+
+        source.failure = NumberedError(number: 0)
+        await composition.load()
+        #expect(composition.error == nil)
+
+        source.latest = .result(.success(2))
+        #expect(success(await updates.next()) == 2)
+    }
+
+    @Test("An error-only change while reset leaves the stream quiet")
+    func resetWithErrorDoesNotResend() async {
+        let source = Source<Int>(.result(.success(1)))
+        let composition = Composition { Input(source) } transform: { $0 }
+        var updates = composition.makeAsyncIterator()
+        #expect(success(await updates.next()) == 1)
+
         source.update = .reset
         #expect(isReset(await updates.next()))
-        #expect(composition.error == nil)
+
+        source.error = TestError.failed
+        await composition.load()
+        #expect(isReset(composition.latest))
+        #expect((composition.error as? CompositionError)?.errors.first is TestError)
+
+        source.update = .result(.success(2))
+        #expect(success(await updates.next()) == 2)
     }
 
     @Test("Releasing an iterator releases its subscription and retained composition")
@@ -1069,6 +1119,18 @@ private final class Source<T: Sendable>: UpdateSource {
     var error: (any Error)?
     var latest: Update<T> { update }
     init(_ update: Update<T> = .reset) { self.update = update }
+}
+
+@MainActor @Observable
+private final class FilteredErrorSource: UpdateSource {
+    var latest: Update<Int> = .result(.success(1))
+    var failure: NumberedError?
+    var error: (any Error)? { failure?.number == 0 ? nil : failure }
+}
+
+private nonisolated struct ErrorTransition: Sendable {
+    let before: Int?
+    let after: Int?
 }
 
 private func success<T>(_ update: Update<T>?) -> T? {

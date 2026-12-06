@@ -43,7 +43,7 @@ Read `latest` under Swift Observation or iterate a bucket or composition with `f
 ```swift
 for await update in overview {
   switch update {
-  case .result(.success(let value)): render(value)
+  case .result(.success(let value)): render(value, error: overview.error)
   case .result(.failure(let error)): report(error)
   case .reset: clear()
   }
@@ -57,6 +57,10 @@ A required Continuum source's reset clears the prior composed result even when t
 ## Observe composition errors
 
 `Composition.error` can coexist with a successful `latest`. It includes errors from required and optional inputs in declaration order. Nested compositions contribute their underlying errors in place, followed by any error thrown by the current transform.
+
+When an error-only change settles and `latest` holds a result, the composition updates `error` before sending an element. It re-sends a retained success without running the transform. Read `error` while handling an element to show, replace, or clear an error alongside the value. With buffered elements, the current error may be newer than the element.
+
+An error-only observation leaves the stream quiet when the reported error stays `nil` or `latest` is `.reset`. Non-nil errors can trigger a resend even when they describe the same failure.
 
 `mapFailures:` receives the full list when errors are present. It defaults to an ordered `CompositionError`. If `latest` is a failure, it carries the same mapped error. Keep the mapper free of side effects.
 

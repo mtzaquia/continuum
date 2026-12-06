@@ -96,6 +96,12 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     /// Includes optional and nested input errors and can coexist with a successful
     /// ``latest``. A failed ``latest`` carries the same mapped error. Returns `nil`
     /// when no errors are reported.
+    ///
+    /// The composition updates this property before delivering the related result.
+    /// When only the error changes and ``latest`` is successful, the sequence
+    /// re-sends that value. While ``latest`` is `.reset`, error-only changes leave
+    /// the sequence quiet.
+    /// Read this property while handling an element for the current error.
     public var error: (any Error)? { currentError }
 
     /// Whether any composition load is still waiting for its sources.
@@ -144,10 +150,14 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     private func flushObservations() {
         if !observation.change.isCurrent {
             recompute()
-        } else if !errorObservation.change.isCurrent {
-            recomputeErrors()
-            if case .result(.failure) = currentUpdate, let currentError {
-                publish(.result(.failure(currentError)))
+        } else if !errorObservation.change.isCurrent, recomputeErrors() {
+            switch currentUpdate {
+            case .result(.success):
+                yieldToSubscribers(currentUpdate)
+            case .result(.failure):
+                if let currentError { publish(.result(.failure(currentError))) }
+            case .reset:
+                break
             }
         }
     }
@@ -157,7 +167,7 @@ public final class Composition<Output: Sendable>: AsyncSequence {
             self?.flushObservations()
         }
         reportErrors = state.reportErrors
-        recomputeErrors()
+        _ = recomputeErrors()
         let update: Element? = switch state.outcome {
         case .waiting: nil
         case .success(let output): .result(.success(output))
@@ -175,23 +185,29 @@ public final class Composition<Output: Sendable>: AsyncSequence {
         }
     }
 
-    private func recomputeErrors() {
-        guard let reportErrors else { return }
+    private func recomputeErrors() -> Bool {
+        guard let reportErrors else { return false }
         let errors = errorObservation.track { reportErrors() } onChange: { [weak self] in
             self?.flushObservations()
         }
-        guard !underlyingErrors.isEmpty || !errors.underlying.isEmpty else { return }
+        guard !underlyingErrors.isEmpty || !errors.underlying.isEmpty else { return false }
         underlyingErrors = errors.underlying
         currentError = errors.mapped
+        return true
     }
 
     private func publish(_ update: Element) {
         if case .reset = update { resetRevision &+= 1 }
         currentUpdate = update
+        yieldToSubscribers(update)
+    }
+
+    private func yieldToSubscribers(_ update: Element) {
         for continuation in subscribers.values { continuation.yield(update) }
     }
 
     /// Creates an independent subscription with unbounded buffering.
+    /// A successful value can be re-delivered when only ``error`` changes.
     nonisolated public func makeAsyncIterator() -> AsyncIterator {
         let id = UUID()
         let (stream, continuation) = AsyncStream<Element>.makeStream()

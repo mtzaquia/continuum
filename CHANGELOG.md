@@ -8,6 +8,7 @@
 - A typed `Mutate` handler can synchronously return one `MutationPlan`. Use `.remote { … } apply: { … }` to apply a successful remote response to a snapshot or indexed entry. [Mutation guide](docs/remote-mutations.md)
 - Return `.noChange` to skip a mutation plan or to keep local data after a successful remote action without publishing or persisting it. Return `.update(value)` from `apply:` to apply a local edit.
 - `mutate(_:)` returns a discardable `MutationResult`. A failed local write after server confirmation returns `.completedWithPersistenceFailure(error)` and keeps the confirmed snapshot visible.
+- `Composition` re-sends a retained success when its reported error changes or clears, so stream consumers can update error presentation alongside the same value.
 
 ### Migration notes
 

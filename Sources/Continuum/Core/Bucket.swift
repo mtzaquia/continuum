@@ -311,6 +311,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     /// A full snapshot load retains the previous error until it settles.
     /// Cached memory hits and entry loads preserve it. Reset clears it.
     /// Continuation failures appear in ``nextPageError``.
+    /// Compositions report this failure through ``Composition/error``.
     public private(set) var loadError: (any Error)?
 
     /// The bucket's loading error as an update source.
