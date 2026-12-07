@@ -54,6 +54,12 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         }
     }
 
+    private struct SnapshotCheckpoint {
+        let update: Update<Space.Snapshot>
+        let lastRemoteLoad: ContinuousClock.Instant?
+        let pagination: PaginationCheckpoint
+    }
+
     private struct LoadOutcome {
         let snapshot: Space.Snapshot
         let origin: LoadOrigin
@@ -493,10 +499,8 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     public func reset() async throws {
         try Task.checkCancellation()
         let queued = ContinuumLogContext.withOperation {
-            let previousUpdate = latestUpdate
+            let previousSnapshot = snapshotCheckpoint
             let previousLoadError = loadError
-            let previousRemoteLoad = lastRemoteLoad
-            let previousPagination = paginationCheckpoint
 
             logSupersededWork(replacement: BucketMutationKind.resetLocal.rawValue)
             supersedeMutations()
@@ -504,7 +508,6 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
             let ownership = MutationOwnership(epoch: mutationEpoch, generation: generation)
             loadError = nil
             publishMutation(nil)
-            clearPagination()
 
             return enqueue(kind: .resetLocal) { [self] _ in
                 do {
@@ -515,12 +518,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
                     guard ownsState(ownership) else { throw CancellationError() }
                     let failure: any Error = Task.isCancelled ? CancellationError() : error
                     loadError = previousLoadError
-                    await rollback(
-                        to: previousUpdate,
-                        ownership: ownership,
-                        lastRemoteLoad: previousRemoteLoad,
-                        restoring: previousPagination
-                    )
+                    await rollback(to: previousSnapshot, ownership: ownership)
                     throw failure
                 }
             }
@@ -550,7 +548,7 @@ public extension Bucket {
         return nextPageInFlight != nil
     }
 
-    /// Whether the latest remote page supplied another cursor.
+    /// Whether the current snapshot has a cursor for another remote page.
     var hasNextPage: Bool {
         paginationCheckpoint.continuation != nil
     }
@@ -591,6 +589,10 @@ public extension Bucket {
 
 private extension Bucket {
     var snapshot: Space.Snapshot? { latestUpdate.snapshot }
+
+    private var snapshotCheckpoint: SnapshotCheckpoint {
+        SnapshotCheckpoint(update: latestUpdate, lastRemoteLoad: lastRemoteLoad, pagination: paginationCheckpoint)
+    }
 
     private func publishFailure(_ error: any Error) {
         loading = false
@@ -760,7 +762,7 @@ private extension Bucket {
         supersedeSourceWork()
         loading = false
         let ownership = MutationOwnership(epoch: epoch, generation: generation)
-        var rollbackPoint = (update: latestUpdate, lastRemoteLoad: lastRemoteLoad)
+        var rollbackPoint = snapshotCheckpoint
         var hasUnconfirmedEdit = false
 
         let mutation = Mutation(
@@ -773,7 +775,7 @@ private extension Bucket {
                 let snapshot: Space.Snapshot?
                 switch publication {
                 case .acknowledged:
-                    rollbackPoint = (latestUpdate, lastRemoteLoad)
+                    rollbackPoint = snapshotCheckpoint
                     hasUnconfirmedEdit = false
                     return
                 case .optimistic(let optimistic):
@@ -781,6 +783,10 @@ private extension Bucket {
                     snapshot = optimistic
                     hasUnconfirmedEdit = true
                 case .confirmed(let confirmed):
+                    // A replacement can restore the page cursor hidden by an optimistic clear.
+                    if confirmed != nil, hasUnconfirmedEdit, self.snapshot == nil {
+                        paginationCheckpoint = rollbackPoint.pagination
+                    }
                     snapshot = confirmed
                     hasUnconfirmedEdit = false
                 }
@@ -788,7 +794,7 @@ private extension Bucket {
                 let normalized = snapshot.map(keySpace.normalized)
                 publishMutation(normalized)
                 if !hasUnconfirmedEdit {
-                    rollbackPoint = (latestUpdate, lastRemoteLoad)
+                    rollbackPoint = snapshotCheckpoint
                 }
                 try await persistence.persist(normalized)
             },
@@ -807,12 +813,7 @@ private extension Bucket {
             let failure: any Error = Task.isCancelled ? CancellationError() : error
             guard ownsState(ownership) else { throw failure }
             if hasUnconfirmedEdit {
-                await rollback(
-                    to: rollbackPoint.update,
-                    ownership: ownership,
-                    lastRemoteLoad: rollbackPoint.lastRemoteLoad,
-                    restoring: nil
-                )
+                await rollback(to: rollbackPoint, ownership: ownership)
             }
             throw failure
         }
@@ -843,6 +844,7 @@ private extension Bucket {
             latestUpdate = .result(.success(snapshot))
         } else {
             lastRemoteLoad = nil
+            paginationCheckpoint = .unavailable
             // An explicit reset also invalidates derived entries when this bucket is empty.
             resetRevision &+= 1
             latestUpdate = .reset
@@ -850,21 +852,19 @@ private extension Bucket {
     }
 
     private func rollback(
-        to previousUpdate: Update<Space.Snapshot>,
-        ownership: MutationOwnership,
-        lastRemoteLoad: ContinuousClock.Instant?,
-        restoring paginationCheckpoint: PaginationCheckpoint?
+        to previous: SnapshotCheckpoint,
+        ownership: MutationOwnership
     ) async {
         guard ownsState(ownership) else { return }
 
-        self.lastRemoteLoad = lastRemoteLoad
+        lastRemoteLoad = previous.lastRemoteLoad
         loading = false
-        if let paginationCheckpoint {
-            self.paginationCheckpoint = paginationCheckpoint
+        if snapshot == nil {
+            paginationCheckpoint = previous.pagination
             pageError = nil
         }
-        latestUpdate = previousUpdate
-        try? await persistence.persist(previousUpdate.snapshot, restoring: true)
+        latestUpdate = previous.update
+        try? await persistence.persist(previous.update.snapshot, restoring: true)
     }
 
     func invalidate() async {
@@ -1211,10 +1211,6 @@ private extension Bucket {
         withMutation(keyPath: \.isLoadingNextPage) {
             nextPageInFlight = flight
         }
-    }
-
-    func clearPagination() {
-        paginationCheckpoint = .unavailable
     }
 }
 

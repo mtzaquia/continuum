@@ -23,6 +23,8 @@ A successful remote first page replaces the snapshot and establishes the cursor.
 
 A cached local snapshot has no remote cursor. If pagination is configured but no remote first page is available, `loadNext()` throws `initialPageNotLoaded`. A bucket without pagination throws `missingPaginatedRemoteSource`.
 
+A mutation that clears the snapshot also clears its cursor. If an optimistic clear rolls back or the server supplies a replacement snapshot, paging can resume from the previous cursor. [Remote mutations](remote-mutations.md)
+
 ## Accumulate a nested collection
 
 For a snapshot that holds a collection, return `Page(value:next:)` and specify the collection to merge. The incoming page supplies the other fields. Both key paths must be sendable, and the collection path must be writable.

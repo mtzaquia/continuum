@@ -247,6 +247,78 @@ struct MutationTests {
         #expect(await service.events == [.request, .request, .persist(nil)])
     }
 
+    @Test("A committed snapshot clear discards the pagination cursor", arguments: SnapshotClear.allCases)
+    func clearDiscardsPagination(_ clear: SnapshotClear) async throws {
+        let bucket = Bucket(IndexedKey<Int, Int>("clear-pagination", indexedBy: { $0 })) {
+            LocalSource { [9] }
+            RemoteSource {
+                Page(values: [1], next: 2)
+            } nextPage: { cursor in
+                Page(values: [cursor], next: nil)
+            }
+            Mutate { (clear: SnapshotClear) in
+                switch clear {
+                case .local:
+                    .update { _ in nil }
+                case .acknowledged:
+                    .update { _ in nil } remote: { .acknowledged }
+                case .remoteFirst:
+                    .remote {} apply: { _, _ in .update(nil) }
+                }
+            }
+        }
+        try await bucket.load(using: .remote)
+        #expect(bucket.hasNextPage)
+
+        try await bucket.mutate(clear)
+        #expect(!bucket.isLoaded)
+        #expect(!bucket.hasNextPage)
+
+        #expect(try await bucket.load(using: .cached) == [9])
+        #expect(!bucket.hasNextPage)
+        await #expect(throws: ContinuumError.self) { try await bucket.loadNext() }
+
+        try await bucket.load(using: .remote)
+        #expect(try await bucket.loadNext() == [1, 2])
+    }
+
+    @Test("An optimistic clear can resume pagination on rollback or replacement", arguments: [false, true])
+    func optimisticClearKeepsCursorIfSnapshotReturns(reject: Bool) async throws {
+        let (started, didStartRequest) = AsyncStream<Void>.makeStream()
+        let (resume, allowRequestToFinish) = AsyncStream<Void>.makeStream()
+        defer { allowRequestToFinish.finish() }
+
+        let bucket = Bucket(IndexedKey<Int, Int>("optimistic-clear-pagination", indexedBy: { $0 })) {
+            RemoteSource {
+                Page(values: [1], next: 2)
+            } nextPage: { cursor in
+                Page(values: [cursor], next: nil)
+            }
+            Mutate { (reject: Bool) in
+                .update { _ in nil } remote: {
+                    didStartRequest.finish()
+                    for await _ in resume {}
+                    if reject { throw Failure.edit }
+                    return .updated([3])
+                }
+            }
+        }
+        try await bucket.load()
+        let mutation = Task { try await bucket.mutate(reject) }
+        for await _ in started {}
+        #expect(!bucket.isLoaded)
+        #expect(!bucket.hasNextPage)
+        allowRequestToFinish.finish()
+
+        if reject {
+            await #expect(throws: Failure.edit) { try await mutation.value }
+        } else {
+            _ = try await mutation.value
+        }
+        #expect(bucket.hasNextPage)
+        #expect(try await bucket.loadNext() == [reject ? 1 : 3, 2])
+    }
+
     @Test("Each selected partition owns the handler and its snapshot")
     func partitionedHandler() async throws {
         let bucket = PartitionedBucket(Key<String>("labels"), partitionedBy: String.self) { partition in
@@ -328,6 +400,12 @@ struct MutationTests {
         case refresh
         case edit
         case persistence
+    }
+
+    enum SnapshotClear: CaseIterable, Sendable {
+        case local
+        case acknowledged
+        case remoteFirst
     }
 }
 
