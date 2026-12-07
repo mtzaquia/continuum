@@ -1,20 +1,31 @@
 # Changelog
 
-## Unreleased
+## 2.1.0
 
-- `Bucket.loadError` and `LoadState.loadError` report full snapshot load failures.
-- Entry loads throw to the caller and preserve the collection load error. Relationship inputs still report failed lookups through their composition.
-- Mutations throw to the caller, roll back failed optimistic edits, and preserve any previous load error. A failed reset restores the previous load error and throws. Invalidation failures are reported through diagnostics.
-- A typed `Mutate` handler can synchronously return one `MutationPlan`. Use `.remote { … } apply: { … }` to apply a successful remote response to a snapshot or indexed entry. [Mutation guide](docs/remote-mutations.md)
-- Return `.noChange` to skip a mutation plan or to keep local data after a successful remote action without publishing or persisting it. Return `.update(value)` from `apply:` to apply a local edit.
-- `mutate(_:)` returns a discardable `MutationResult`. A failed local write after server confirmation returns `.completedWithPersistenceFailure(error)` and keeps the confirmed snapshot visible.
-- `Composition` re-sends a retained success when its reported error changes or clears, so stream consumers can update error presentation alongside the same value.
+Typed mutation plans support optimistic and remote-first edits. Compositions can update error presentation while retaining the same value.
+
+### Added
+
+- Return one `MutationPlan` from a synchronous, nonthrowing `Mutate` handler. Use `.update { … } remote: { … }` for optimistic edits, or `.remote { … } apply: { … }` to apply the response after the endpoint succeeds. [Mutation guide](docs/remote-mutations.md)
+- Return `.noChange` from the handler to skip a mutation and let active reads continue. In `apply:`, return `.noChange` to keep local data without publishing or persisting it, or `.update(value)` to apply an edit.
+- `mutate(_:)` returns a discardable `MutationResult`. If a local write fails after server confirmation, the confirmed snapshot stays visible and the call returns `.completedWithPersistenceFailure(error)`.
+
+### Changed
+
+- `Bucket.loadError` and `LoadState.loadError` report full snapshot load failures. Entry loads and mutations throw to the caller and preserve any existing load error. Relationship inputs report lookup failures through their composition.
+- A failed reset restores the previous load error and throws. Invalidation failures are reported through diagnostics.
+
+### Fixed
+
+- `Composition` re-sends a retained success when its reported error changes or clears. Subscribers can read the current error while handling the element. [Composition errors](docs/composition.md#observe-composition-errors)
 
 ### Migration notes
 
 - Replace reads of `Bucket.error` and `LoadState.error` with `loadError`. Both older properties are deprecated aliases.
 - Catch entry-load failures at the `load(id:using:)` call. Present failed relationship lookups through the composition's `error`.
 - The two-argument `Mutate` initializer that supplies a live `Mutation` handle is deprecated. Remove the handle parameter and return one `.update`, `.update(id:)`, or `.remote` plan per operation. Move asynchronous or throwing work from the handler into the plan's closures. Call the typed operation with `bucket.mutate(operation)`.
+
+[Full changelog](https://github.com/mtzaquia/continuum/compare/v2.0.0...v2.1.0)
 
 ## 2.0.0
 

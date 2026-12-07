@@ -8,13 +8,13 @@ Continuum is a Swift library for loading, observing, and combining typed snapsho
 
 ## Install
 
-Continuum 2.0 requires Swift 6.3 and supports iOS 17+ and macOS 14+. Add the package in Swift Package Manager and link the `Continuum` product to your target.
+Continuum requires Swift 6.3 and supports iOS 17+ and macOS 14+. Add the package in Swift Package Manager and link the `Continuum` product to your target.
 
 ```swift
-.package(url: "https://github.com/mtzaquia/continuum.git", from: "2.0.0")
+.package(url: "https://github.com/mtzaquia/continuum.git", from: "2.1.0")
 ```
 
-In Xcode, add the same repository URL and choose **Up to Next Major Version** starting at `2.0.0`. [Changelog](CHANGELOG.md) · [GitHub releases](https://github.com/mtzaquia/continuum/releases)
+In Xcode, add the same repository URL and choose **Up to Next Major Version** starting at `2.1.0`. [Changelog](CHANGELOG.md) · [GitHub releases](https://github.com/mtzaquia/continuum/releases)
 
 ## Five-minute start
 
