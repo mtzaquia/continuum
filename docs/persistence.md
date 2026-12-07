@@ -19,7 +19,7 @@ The read returns `nil` on a cache miss. The write receives `nil` to delete the s
 
 | Operation | Order |
 | --- | --- |
-| Remote load or next page | Persist the complete normalized snapshot, then publish it. |
+| Remote load or page navigation | Persist the complete normalized snapshot, then publish it. |
 | Entry load for an existing member | Persist the complete list with the replaced entry, then publish it. |
 | Optimistic edit | Publish and persist before calling the endpoint. A failed write throws before the endpoint starts. |
 | Mutation acknowledgment | Keep the optimistic snapshot and its existing write. |

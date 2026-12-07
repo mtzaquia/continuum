@@ -9,7 +9,7 @@ Each bucket, including each selected partition, owns its operation order. Memory
 | `.cachedThenRemote` | Waits for pending mutations and resets, then supersedes active paging and shares or starts a load that reaches remote. A pending cached flight that returns a local hit can continue to remote for its waiting callers. |
 | `.remote` | Waits for pending mutations and resets, then supersedes active reads. |
 | `load(id:using:)` | A cached hit returns immediately. Fetches wait for mutations and initial loading. They share work per ID unless `.remote` replaces it. Reconciliation uses the mutation queue and supersedes active pages while preserving the cursor. |
-| `loadNext()` | Waits for mutations, resets, and initial loading before capturing the snapshot to merge. Concurrent calls for the same cursor share work. |
+| `loadNext()` and `loadPrevious()` | Wait for mutations, resets, and initial loading, then use the committed snapshot and links. Concurrent requests in the same direction share work. An opposite request with a destination supersedes the active page. |
 | `mutate(_:)` | Waits for prior mutations. A `.noChange` plan leaves active reads running. Other mutations supersede active loads, entry fetches, and pages. |
 | `reset()` | Clears memory and revokes ownership before suspending. Cancels reads and queued mutations. An endpoint already running can return to its caller, while any late edit loses ownership of the snapshot. |
 

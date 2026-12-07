@@ -20,7 +20,7 @@
 //  SOFTWARE.
 //
 
-/// One remote-page snapshot and the cursor that follows it.
+/// One remote-page snapshot and its navigation cursors.
 ///
 /// Return `nil` from ``next`` when this page is the end of the remote
 /// collection. Cursor values remain inside the remote-source configuration and
@@ -35,14 +35,28 @@ nonisolated public struct Page<
     /// The cursor for the following page, or `nil` at the end.
     public let next: Cursor?
 
+    /// The cursor for the preceding page, or `nil` at the beginning.
+    public let previous: Cursor?
+
     /// Creates a page containing a domain payload.
     ///
     /// - Parameters:
     ///   - value: The payload returned for this page.
     ///   - next: The cursor for the following page, or `nil` at the end.
     public init(value: Snapshot, next: Cursor?) {
+        self.init(value: value, next: next, previous: nil)
+    }
+
+    /// Creates a page with cursors for either direction.
+    ///
+    /// - Parameters:
+    ///   - value: The payload returned for this page.
+    ///   - next: The cursor for the following page, or `nil` at the end.
+    ///   - previous: The cursor for the preceding page, or `nil` at the beginning.
+    public init(value: Snapshot, next: Cursor?, previous: Cursor?) {
         self.value = value
         self.next = next
+        self.previous = previous
     }
 }
 
@@ -57,5 +71,19 @@ public extension Page {
         next: Cursor?
     ) where Snapshot == [Element] {
         self.init(value: values, next: next)
+    }
+
+    /// Creates a page of values with cursors for either direction.
+    ///
+    /// - Parameters:
+    ///   - values: The values in remote page order.
+    ///   - next: The cursor for the following page, or `nil` at the end.
+    ///   - previous: The cursor for the preceding page, or `nil` at the beginning.
+    init<Element: Sendable>(
+        values: [Element],
+        next: Cursor?,
+        previous: Cursor?
+    ) where Snapshot == [Element] {
+        self.init(value: values, next: next, previous: previous)
     }
 }

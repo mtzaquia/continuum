@@ -10,7 +10,7 @@ struct BucketTests {
         let text: String
     }
 
-    nonisolated private struct Run: Equatable, Sendable {
+    nonisolated private struct Run: Equatable, Identifiable, Sendable {
         let id: Int
         let status: String
     }
@@ -1415,7 +1415,7 @@ struct BucketTests {
                     values: [Label(id: 1, text: "one")],
                     next: 2
                 )
-            } nextPage: { cursor in
+            } page: { cursor in
                 #expect(cursor == 2)
                 return await nextPage.load()
             }
@@ -1487,6 +1487,177 @@ struct BucketTests {
         #expect(labels.hasNextPage == false)
         #expect(labels.nextPageError == nil)
         #expect(await attempts.value == 2)
+    }
+
+    @Test("Appending rejects previous without interrupting an active next page")
+    func appendingRejectsPrevious() async throws {
+        let next = SnapshotGate<Page<[Int], Int>>()
+        let bucket = Bucket(Key<[Int]>("append-pages")) {
+            RemoteSource(pagination: .appending) {
+                Page(values: [2], next: 3, previous: 1)
+            } page: { cursor in
+                #expect(cursor == 3)
+                return await next.load()
+            }
+        }
+        try await bucket.load()
+        let forward = Task { try await bucket.loadNext() }
+        await next.waitForLoads(1)
+
+        do {
+            try await bucket.loadPrevious()
+            Issue.record("Expected backward pagination to be unsupported")
+        } catch ContinuumError.previousPageUnsupported(let namespace) {
+            #expect(namespace == "append-pages")
+        }
+        #expect(!bucket.pagination.hasPreviousPage)
+        #expect(bucket.pagination.error == nil)
+        #expect(bucket.isLoadingNextPage)
+        #expect(bucket.value == [2])
+
+        await next.complete(load: 1, with: Page(values: [3], next: nil, previous: 2))
+        #expect(try await forward.value == [2, 3])
+        #expect(!bucket.hasPreviousPage)
+    }
+
+    @Test("Replacing navigates by the latest committed page and restores its links on rollback")
+    func replacingPages() async throws {
+        let first = Subscription(plan: "First", runs: [Run(id: 1, status: "first")])
+        let second = Subscription(plan: "Second", runs: [Run(id: 2, status: "second")])
+        let bucket = Bucket(Key<Subscription>("replace-pages")) {
+            RemoteSource(pagination: .replacing) {
+                Page(value: first, next: 2)
+            } page: { cursor in
+                if cursor == 1 { return Page(value: first, next: 2) }
+                #expect(cursor == 2)
+                return Page(value: second, next: nil, previous: 1)
+            }
+        }
+
+        #expect(try await bucket.load() == first)
+        #expect(try await bucket.loadPrevious() == first)
+        #expect(try await bucket.loadNext() == second)
+        #expect(!bucket.hasNextPage)
+        #expect(bucket.hasPreviousPage)
+        #expect(try await bucket.loadNext() == second)
+
+        await #expect(throws: TestError.failed) {
+            try await bucket.mutate { mutation in
+                try await mutation.update { _ in nil } remote: { throw TestError.failed }
+            }
+        }
+        #expect(bucket.value == second)
+        #expect(bucket.hasPreviousPage)
+        #expect(!bucket.hasNextPage)
+
+        #expect(try await bucket.loadPrevious() == first)
+        #expect(bucket.hasNextPage)
+        #expect(!bucket.hasPreviousPage)
+        #expect(try await bucket.loadNext() == second)
+        try await bucket.reset()
+        #expect(!bucket.hasPreviousPage)
+        #expect(!bucket.hasNextPage)
+    }
+
+    @Test("A failed previous page retains its snapshot and cursor for retry", arguments: [false, true])
+    func previousPageFailure(failDuringPersistence: Bool) async throws {
+        let attempts = Counter()
+        let bucket = Bucket(Key<[Int]>("previous-page-failure")) {
+            LocalSource { nil } persist: { snapshot in
+                if failDuringPersistence, snapshot == [1], await attempts.value == 1 {
+                    throw TestError.failed
+                }
+            }
+            RemoteSource(pagination: .replacing) {
+                Page(values: [2], next: 3, previous: 1)
+            } page: { cursor in
+                #expect(cursor == 1)
+                await attempts.increment()
+                if !failDuringPersistence, await attempts.value == 1 { throw TestError.failed }
+                return Page(values: [1], next: 2, previous: nil)
+            }
+        }
+        try await bucket.load()
+
+        await #expect(throws: TestError.failed) { try await bucket.loadPrevious() }
+        #expect(bucket.value == [2])
+        #expect(bucket.hasPreviousPage)
+        #expect(bucket.hasNextPage)
+        #expect(bucket.pagination.error is TestError)
+        #expect(bucket.previousPageError is TestError)
+        #expect(bucket.nextPageError == nil)
+        #expect(bucket.loadError == nil)
+
+        #expect(try await bucket.loadPrevious() == [1])
+        #expect(bucket.pagination.error == nil)
+        #expect(!bucket.hasPreviousPage)
+        #expect(await attempts.value == 2)
+    }
+
+    @Test("Previous supersedes next and concurrent previous requests share their operation")
+    func pageDirectionsShareOneFlight() async throws {
+        let next = SnapshotGate<Page<[Int], Int>>()
+        let previous = SnapshotGate<Page<[Int], Int>>()
+        let bucket = Bucket(Key<[Int]>("opposite-page-directions")) {
+            RemoteSource(pagination: .replacing) {
+                Page(values: [2], next: 3, previous: 1)
+            } page: { cursor in
+                if cursor == 1 { return await previous.load() }
+                #expect(cursor == 3)
+                return await next.load()
+            }
+        }
+        try await bucket.load()
+        let forward = Task { try await bucket.loadNext() }
+        await next.waitForLoads(1)
+        let backward = Task { try await bucket.loadPrevious() }
+        let duplicate = Task { try await bucket.loadPrevious() }
+        await previous.waitForLoads(1)
+        #expect(bucket.pagination.isLoading)
+        #expect(bucket.isLoadingPreviousPage)
+        #expect(!bucket.isLoadingNextPage)
+        #expect(bucket.value == [2])
+
+        await previous.complete(load: 1, with: Page(values: [1], next: 2))
+        #expect(try await backward.value == [1])
+        #expect(try await duplicate.value == [1])
+        await next.complete(load: 1, with: Page(values: [3], next: nil, previous: 2))
+        await #expect(throws: CancellationError.self) { try await forward.value }
+        #expect(await previous.loadCount == 1)
+        #expect(bucket.value == [1])
+        #expect(!bucket.pagination.isLoading)
+        #expect(bucket.pagination.error == nil)
+    }
+
+    @Test("A mutation supersedes an active previous page and preserves its cursor for retry")
+    func mutationSupersedesPreviousPage() async throws {
+        let previous = SnapshotGate<Page<[Int], Int>>()
+        let bucket = Bucket(Key<[Int]>("mutate-while-paging-back")) {
+            RemoteSource(pagination: .replacing) {
+                Page(values: [2], next: 3, previous: 1)
+            } page: { cursor in
+                #expect(cursor == 1)
+                return await previous.load()
+            }
+            Mutate { (value: Int) in .update { _ in [value] } }
+        }
+        try await bucket.load()
+        let pending = Task { try await bucket.loadPrevious() }
+        await previous.waitForLoads(1)
+
+        try await bucket.mutate(20)
+        #expect(bucket.hasPreviousPage)
+        #expect(bucket.hasNextPage)
+        #expect(bucket.value == [20])
+        await previous.complete(load: 1, with: Page(values: [1], next: 2))
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        #expect(bucket.value == [20])
+
+        let retry = Task { try await bucket.loadPrevious() }
+        await previous.waitForLoads(2)
+        await previous.complete(load: 2, with: Page(values: [1], next: 2))
+        #expect(try await retry.value == [1])
+        #expect(!bucket.hasPreviousPage)
     }
 
     @Test("A failed optimistic reset restores its pagination checkpoint")
@@ -1646,32 +1817,40 @@ struct BucketTests {
         #expect(paginated.nextPageError is ContinuumError)
     }
 
-    @Test("A nested page refreshes siblings and accumulates only its collection")
-    func nestedPagination() async throws {
+    enum NestedAppend: Sendable, CaseIterable {
+        case identifiable, indexed, legacy
+    }
+
+    @Test("Nested append deduplicates by identity and preserves siblings for key-path modes", arguments: NestedAppend.allCases)
+    @available(*, deprecated, message: "Exercises the deprecated accumulating initializer alongside the key-path modes.")
+    func nestedPagination(_ mode: NestedAppend) async throws {
+        let firstPage: @Sendable () -> Page<Subscription, Int> = {
+            Page(
+                value: Subscription(
+                    plan: "starter",
+                    runs: [Run(id: 1, status: "finished"), Run(id: 2, status: "running")]
+                ),
+                next: 2
+            )
+        }
+        let page: @Sendable (Int) -> Page<Subscription, Int> = { cursor in
+            #expect(cursor == 2)
+            return Page(
+                value: Subscription(
+                    plan: "pro",
+                    runs: [Run(id: 2, status: "finished"), Run(id: 3, status: "running")]
+                ),
+                next: nil
+            )
+        }
         let subscription = Bucket(TestData.subscription) {
-            RemoteSource(accumulating: \.runs, indexedBy: \.id) {
-                Page(
-                    value: Subscription(
-                        plan: "starter",
-                        runs: [
-                            Run(id: 1, status: "finished"),
-                            Run(id: 2, status: "running"),
-                        ]
-                    ),
-                    next: 2
-                )
-            } nextPage: { cursor in
-                #expect(cursor == 2)
-                return Page(
-                    value: Subscription(
-                        plan: "pro",
-                        runs: [
-                            Run(id: 2, status: "finished"),
-                            Run(id: 3, status: "running"),
-                        ]
-                    ),
-                    next: Optional<Int>.none
-                )
+            switch mode {
+            case .identifiable:
+                RemoteSource(pagination: .appending(\.runs), firstPage, page: page)
+            case .indexed:
+                RemoteSource(pagination: .appending(\.runs, indexedBy: \.id), firstPage, page: page)
+            case .legacy:
+                RemoteSource(accumulating: \.runs, indexedBy: \.id, firstPage, page: page)
             }
         }
 
@@ -1683,7 +1862,7 @@ struct BucketTests {
 
         let merged = try await subscription.loadNext()
 
-        #expect(merged.plan == "pro")
+        #expect(merged.plan == (mode == .legacy ? "pro" : "starter"))
         #expect(merged.runs.map(\.id) == [1, 2, 3])
         #expect(
             merged.runs.map(\.status)
@@ -1691,6 +1870,34 @@ struct BucketTests {
         )
         #expect(subscription.value == merged)
         #expect(subscription.hasNextPage == false)
+    }
+
+    @Test("Nested replacement updates only the selected field in either direction")
+    func nestedReplacement() async throws {
+        let first = Subscription(plan: "starter", runs: [Run(id: 1, status: "finished")])
+        let second = Subscription(plan: "pro", runs: [Run(id: 2, status: "running")])
+        let snapshots = SnapshotRecorder<Subscription>()
+        let subscription = Bucket(TestData.subscription) {
+            LocalSource { nil } persist: { await snapshots.record($0) }
+            RemoteSource(pagination: .replacing(\.runs)) {
+                Page(value: first, next: 2)
+            } page: { cursor in
+                cursor == 1 ? Page(value: first, next: 2) : Page(value: second, next: nil, previous: 1)
+            }
+        }
+
+        #expect(try await subscription.load() == first)
+        try await subscription.mutate { mutation in
+            try await mutation.update { Subscription(plan: "local", runs: $0.runs) }
+        }
+
+        let updatedFirst = Subscription(plan: "local", runs: first.runs)
+        let updatedSecond = Subscription(plan: "local", runs: second.runs)
+        #expect(try await subscription.loadNext() == updatedSecond)
+        #expect(subscription.hasPreviousPage)
+        #expect(try await subscription.loadPrevious() == updatedFirst)
+        #expect(subscription.hasNextPage)
+        #expect(await snapshots.snapshots == [first, updatedFirst, updatedSecond, updatedFirst])
     }
 
     @Test("Reset distinguishes untouched state from loaded empty")

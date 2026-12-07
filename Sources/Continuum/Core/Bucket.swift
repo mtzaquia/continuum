@@ -42,37 +42,32 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         }
     }
 
-    private enum PaginationCheckpoint {
-        case unavailable
-        case available(RemotePageContinuation<Space>?)
+    private enum PageDirection: String {
+        case next
+        case previous
 
-        var continuation: RemotePageContinuation<Space>? {
-            guard case .available(let continuation) = self else {
-                return nil
-            }
-            return continuation
-        }
+        var operation: String { "\(rawValue)-page" }
     }
 
     private struct SnapshotCheckpoint {
         let update: Update<Space.Snapshot>
         let lastRemoteLoad: ContinuousClock.Instant?
-        let pagination: PaginationCheckpoint
+        let pagination: RemotePageLinks<Space>?
     }
 
     private struct LoadOutcome {
         let snapshot: Space.Snapshot
         let origin: LoadOrigin
-        let nextPage: RemotePageContinuation<Space>?
+        let pages: RemotePageLinks<Space>?
 
         init(
             snapshot: Space.Snapshot,
             origin: LoadOrigin,
-            nextPage: RemotePageContinuation<Space>? = nil
+            pages: RemotePageLinks<Space>? = nil
         ) {
             self.snapshot = snapshot
             self.origin = origin
-            self.nextPage = nextPage
+            self.pages = pages
         }
     }
 
@@ -84,18 +79,16 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         var continuesToRemote = false
     }
 
-    private struct NextPageFlight {
-        let epoch: UInt
-        let generation: UInt
+    private struct PageFlight {
+        let direction: PageDirection
         let identifier: UInt
         let operationID: String
-        let task: Task<RemoteSnapshot<Space>, any Error>
+        let task: Task<Space.Snapshot, any Error>
     }
 
-    private struct CompletedNextPageFlight {
-        let generation: UInt
-        let identifier: UInt
-        let result: Result<Space.Snapshot, any Error>
+    private struct PageFailure {
+        let direction: PageDirection
+        let error: any Error
     }
 
     private struct QueuedMutation<Value: Sendable> {
@@ -108,7 +101,8 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     public let keySpace: Space
 
     private var loading = false
-    private var pageError: (any Error)?
+    private var pageFailure: PageFailure?
+    private var loadingPageDirection: PageDirection?
 
     private var latestUpdate: Update<Space.Snapshot> = .reset
     private(set) var resetRevision: UInt = 0
@@ -146,16 +140,13 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     @ObservationIgnored
     private var completedLoad: Result<LoadOutcome, any Error>?
 
-    private var paginationCheckpoint = PaginationCheckpoint.unavailable
+    private var paginationCheckpoint: RemotePageLinks<Space>?
 
     @ObservationIgnored
-    private var nextPageInFlight: NextPageFlight?
+    private var pageInFlight: PageFlight?
 
     @ObservationIgnored
-    private var completedNextPageFlight: CompletedNextPageFlight?
-
-    @ObservationIgnored
-    private var nextPageIdentifier: UInt = 0
+    private var pageIdentifier: UInt = 0
 
     @ObservationIgnored
     private var generation: UInt = 0
@@ -286,7 +277,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     deinit {
         for task in entryTasks.values { task.cancel() }
         inFlight?.task.cancel()
-        nextPageInFlight?.task.cancel()
+        pageInFlight?.task.cancel()
         for cancel in mutationCancellations.values {
             cancel()
         }
@@ -316,7 +307,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     ///
     /// A full snapshot load retains the previous error until it settles.
     /// Cached memory hits and entry loads preserve it. Reset clears it.
-    /// Continuation failures appear in ``nextPageError``.
+    /// Page failures appear in ``pagination``.
     /// Compositions report this failure through ``Composition/error``.
     public private(set) var loadError: (any Error)?
 
@@ -537,42 +528,59 @@ public extension Bucket where Space.Input == SingletonInput {
 }
 
 public extension Bucket {
-    /// The current next-page loading state.
+    /// The current page navigation state.
     var pagination: PaginationState {
-        PaginationState(isLoading: isLoadingNextPage, hasNextPage: hasNextPage, error: nextPageError)
+        PaginationState(
+            isLoading: loadingPageDirection != nil,
+            hasNextPage: hasNextPage,
+            hasPreviousPage: hasPreviousPage,
+            error: pageFailure?.error
+        )
     }
 
-    /// Whether a continuation page is currently loading.
+    /// Whether the next page is currently loading.
     var isLoadingNextPage: Bool {
-        access(keyPath: \.isLoadingNextPage)
-        return nextPageInFlight != nil
+        loadingPageDirection == .next
+    }
+
+    /// Whether the previous page is currently loading.
+    var isLoadingPreviousPage: Bool {
+        loadingPageDirection == .previous
     }
 
     /// Whether the current snapshot has a cursor for another remote page.
     var hasNextPage: Bool {
-        paginationCheckpoint.continuation != nil
+        paginationCheckpoint?.next != nil
     }
 
-    /// The latest next-page error, or `nil` after success, refresh, or reset.
+    /// Whether the current snapshot has a cursor for a preceding page.
+    var hasPreviousPage: Bool {
+        paginationCheckpoint?.previous != nil
+    }
+
+    /// The current pagination error if it came from loading the next page.
     var nextPageError: (any Error)? {
-        pageError
+        pageFailure?.direction == .next ? pageFailure?.error : nil
     }
 
-    /// Loads and merges the next remote page.
+    /// The current pagination error if it came from loading the previous page.
+    var previousPageError: (any Error)? {
+        pageFailure?.direction == .previous ? pageFailure?.error : nil
+    }
+
+    /// Loads the next remote page with the source's pagination mode.
     ///
     /// Concurrent calls for the same cursor share one source operation. Page
     /// work waits for pending mutations and resets before capturing its base
     /// snapshot; a later mutation supersedes an active page.
-    /// Array pages append using the key's ordered-index semantics. A
-    /// A remote source with nested accumulation uses the incoming snapshot as its
-    /// base and accumulates only the selected collection. When the latest page
-    /// has no next cursor, this method returns the current snapshot without
-    /// starting source work.
+    /// A request in the opposite direction supersedes the active page if it has
+    /// a destination. When there is no next cursor, this method returns the
+    /// current snapshot without starting source work.
     ///
     /// Load the initial remote page with ``load(using:)`` before calling this
     /// method. A local-only initial load does not establish a remote cursor.
     ///
-    /// - Returns: The complete merged snapshot after the page resolves.
+    /// - Returns: The complete snapshot after the page resolves.
     /// - Throws: ``ContinuumError/missingPaginatedRemoteSource(namespace:)`` when
     ///   the remote source is not paginated,
     ///   ``ContinuumError/initialPageNotLoaded(namespace:)`` before an initial
@@ -582,7 +590,29 @@ public extension Bucket {
     func loadNext() async throws -> Space.Snapshot {
         try await ContinuumLogContext.withOperation {
             continuumDebug(.paginationRequested(logIdentity))
-            return try await loadNextPage()
+            return try await loadPage(.next)
+        }
+    }
+
+    /// Loads the previous remote page and replaces the current snapshot.
+    ///
+    /// When a replacing source supplies no previous cursor, this returns the
+    /// current snapshot.
+    /// Pending mutations, concurrent requests, and persistence follow the same
+    /// rules as ``loadNext()``.
+    ///
+    /// - Returns: The complete snapshot after the page resolves.
+    /// - Throws: ``ContinuumError/previousPageUnsupported(namespace:)`` if the
+    ///   source does not support backward paging, or an error raised while
+    ///   establishing, loading, or persisting the page.
+    @discardableResult
+    func loadPrevious() async throws -> Space.Snapshot {
+        try await ContinuumLogContext.withOperation {
+            continuumDebug(.paginationRequested(logIdentity, direction: "previous"))
+            guard remoteSource?.supportsPreviousPage == true else {
+                throw ContinuumError.previousPageUnsupported(namespace: keySpace.namespace)
+            }
+            return try await loadPage(.previous)
         }
     }
 }
@@ -623,12 +653,12 @@ private extension Bucket {
                 )
             }
         }
-        if let nextPageInFlight {
-            ContinuumLogContext.withOperationID(nextPageInFlight.operationID) {
+        if let pageInFlight {
+            ContinuumLogContext.withOperationID(pageInFlight.operationID) {
                 continuumDebug(
                     .operationSuperseded(
                         logIdentity,
-                        operation: "next-page",
+                        operation: pageInFlight.direction.operation,
                         replacement: replacement,
                         replacementOperationID: replacementOperationID
                     )
@@ -824,7 +854,7 @@ private extension Bucket {
         let id = keySpace.input(for: value)
         guard let previous = snapshot, keySpace.value(for: id, in: previous) != nil else { return }
         // A pending page captured an older collection. Keep its cursor for retry.
-        cancelNextPageWork()
+        cancelPageWork()
         let updated = keySpace.normalized(keySpace.storing(value, in: previous))
         do {
             try await persistence.persist(updated)
@@ -844,7 +874,7 @@ private extension Bucket {
             latestUpdate = .result(.success(snapshot))
         } else {
             lastRemoteLoad = nil
-            paginationCheckpoint = .unavailable
+            paginationCheckpoint = nil
             // An explicit reset also invalidates derived entries when this bucket is empty.
             resetRevision &+= 1
             latestUpdate = .reset
@@ -861,7 +891,7 @@ private extension Bucket {
         loading = false
         if snapshot == nil {
             paginationCheckpoint = previous.pagination
-            pageError = nil
+            pageFailure = nil
         }
         latestUpdate = previous.update
         try? await persistence.persist(previous.update.snapshot, restoring: true)
@@ -934,20 +964,20 @@ private extension Bucket {
             throw missingRemoteSource()
         }
 
-        if let nextPageInFlight {
+        if let pageInFlight {
             let replacementOperationID = currentOperationID
-            ContinuumLogContext.withOperationID(nextPageInFlight.operationID) {
+            ContinuumLogContext.withOperationID(pageInFlight.operationID) {
                 continuumDebug(
                     .operationSuperseded(
                         logIdentity,
-                        operation: "next-page",
+                        operation: pageInFlight.direction.operation,
                         replacement: "cached-then-remote-load",
                         replacementOperationID: replacementOperationID
                     )
                 )
             }
         }
-        cancelNextPageWork()
+        cancelPageWork()
 
         if let current = inFlight {
             continuumDebug(
@@ -1076,7 +1106,7 @@ private extension Bucket {
         return LoadOutcome(
             snapshot: snapshot,
             origin: .remote,
-            nextPage: remote.nextPage
+            pages: remote.pages
         )
     }
 
@@ -1141,7 +1171,7 @@ private extension Bucket {
         inFlight?.task.cancel()
         _ = nextGeneration()
         inFlight = nil
-        cancelNextPageWork()
+        cancelPageWork()
     }
 
     func publishCached(_ snapshot: Space.Snapshot, generation: UInt) {
@@ -1172,8 +1202,8 @@ private extension Bucket {
             case .success(let outcome):
                 if outcome.origin == .remote {
                     lastRemoteLoad = now()
-                    paginationCheckpoint = remoteSource?.isPaginated == true ? .available(outcome.nextPage) : .unavailable
-                    pageError = nil
+                    paginationCheckpoint = outcome.pages
+                    pageFailure = nil
                 }
                 loading = false
                 loadError = nil
@@ -1182,7 +1212,7 @@ private extension Bucket {
                     logIdentity,
                     origin: outcome.origin.debugName,
                     count: snapshotCount(outcome.snapshot),
-                    hasNextPage: outcome.nextPage != nil
+                    hasNextPage: outcome.pages?.next != nil
                 ))
             case .failure(let error):
                 publishFailure(error)
@@ -1199,178 +1229,121 @@ private extension Bucket {
         }
     }
 
-    func cancelNextPageWork() {
-        nextPageInFlight?.task.cancel()
-        setNextPageFlight(nil)
-        completedNextPageFlight = nil
-        pageError = nil
+    func cancelPageWork() {
+        pageInFlight?.task.cancel()
+        setPageFlight(nil)
+        pageFailure = nil
     }
 
-    // Keep the task accessible to deinit while observing changes to its presence.
-    private func setNextPageFlight(_ flight: NextPageFlight?) {
-        withMutation(keyPath: \.isLoadingNextPage) {
-            nextPageInFlight = flight
-        }
+    // Keep the task accessible to deinit while observing its active direction.
+    private func setPageFlight(_ flight: PageFlight?) {
+        pageInFlight = flight
+        loadingPageDirection = flight?.direction
     }
 }
 
 private extension Bucket {
-    func loadNextPage() async throws -> Space.Snapshot {
+    private func loadPage(_ direction: PageDirection) async throws -> Space.Snapshot {
         try await waitForMutations()
-        guard remoteSource?.isPaginated == true else {
-            let error = ContinuumError.missingPaginatedRemoteSource(
-                namespace: keySpace.namespace
-            )
-            recordPaginationError(error)
+        guard let mode = remoteSource?.pagination else {
+            let error = ContinuumError.missingPaginatedRemoteSource(namespace: keySpace.namespace)
+            recordPageFailure(error, direction: direction)
             throw error
         }
 
         if let current = inFlight {
-            continuumDebug(
-                .paginationWaitingForLoad(
-                    logIdentity,
-                    activeOperationID: current.operationID
-                )
-            )
+            continuumDebug(.paginationWaitingForLoad(logIdentity, activeOperationID: current.operationID))
             _ = try await resolve(current)
             try await waitForMutations()
         }
 
-        if let current = nextPageInFlight {
-            continuumDebug(
-                .paginationJoined(
-                    logIdentity,
-                    activeOperationID: current.operationID
-                )
-            )
-            return try await resolveNextPage(current)
+        if let current = pageInFlight, current.direction == direction {
+            continuumDebug(.paginationJoined(
+                logIdentity, activeOperationID: current.operationID, direction: direction.rawValue
+            ))
+            return try await current.task.value
         }
 
-        guard case .available(let continuation) = paginationCheckpoint,
-              let establishedSnapshot = snapshot else {
-            let error = ContinuumError.initialPageNotLoaded(
-                namespace: keySpace.namespace
-            )
-            recordPaginationError(error)
+        guard let pages = paginationCheckpoint, let establishedSnapshot = snapshot else {
+            let error = ContinuumError.initialPageNotLoaded(namespace: keySpace.namespace)
+            recordPageFailure(error, direction: direction)
             throw error
         }
 
-        guard let continuation else {
-            continuumDebug(
-                .paginationExhausted(
-                    logIdentity,
-                    count: snapshotCount(establishedSnapshot)
-                )
-            )
+        let fetch = direction == .next ? pages.next : pages.previous
+        guard let fetch else {
+            continuumDebug(.paginationExhausted(
+                logIdentity, count: snapshotCount(establishedSnapshot), direction: direction.rawValue
+            ))
             return establishedSnapshot
         }
 
-        let flight = makeNextPageFlight(
-            continuation,
-            appendingTo: establishedSnapshot
-        )
-        return try await resolveNextPage(flight)
+        if let current = pageInFlight {
+            let replacementOperationID = currentOperationID
+            ContinuumLogContext.withOperationID(current.operationID) {
+                continuumDebug(.operationSuperseded(
+                    logIdentity,
+                    operation: current.direction.operation,
+                    replacement: direction.operation,
+                    replacementOperationID: replacementOperationID
+                ))
+            }
+            current.task.cancel()
+        }
+        let flight = makePageFlight(direction, fetch: fetch, applying: mode, to: establishedSnapshot)
+        return try await flight.task.value
     }
 
-    private func makeNextPageFlight(
-        _ continuation: RemotePageContinuation<Space>,
-        appendingTo establishedSnapshot: Space.Snapshot
-    ) -> NextPageFlight {
-        nextPageIdentifier &+= 1
+    private func makePageFlight(
+        _ direction: PageDirection,
+        fetch: @escaping RemotePageLinks<Space>.Fetch,
+        applying mode: PaginationMode<Space.Snapshot>,
+        to establishedSnapshot: Space.Snapshot
+    ) -> PageFlight {
+        pageIdentifier &+= 1
+        let identifier = pageIdentifier
         let keySpace = keySpace
         let persistence = persistence
         let operationID = currentOperationID
-        let task = Task {
-            try Task.checkCancellation()
-            let page = try await continuation.operation()
-            try Task.checkCancellation()
-            let merged = keySpace.normalized(
-                continuation.merge(
-                    establishedSnapshot,
-                    page.snapshot
-                )
-            )
-            try await persistence.persist(merged)
-            try Task.checkCancellation()
-            return RemoteSnapshot(
-                snapshot: merged,
-                nextPage: page.nextPage
-            )
-        }
-        let flight = NextPageFlight(
-            epoch: mutationEpoch,
-            generation: generation,
-            identifier: nextPageIdentifier,
-            operationID: operationID,
-            task: task
-        )
-        setNextPageFlight(flight)
-        completedNextPageFlight = nil
-        pageError = nil
-        return flight
-    }
-
-    private func resolveNextPage(_ initialFlight: NextPageFlight) async throws -> Space.Snapshot {
-        var flight = initialFlight
-        while true {
-            let result = await flight.task.result
-            guard mutationEpoch == initialFlight.epoch else { throw CancellationError() }
-            if let completed = completedNextPageReplacement(for: flight) {
-                return try completed.get()
+        let task = Task<Space.Snapshot, any Error> { [weak self] in
+            let result: Result<RemoteSnapshot<Space>, any Error>
+            do {
+                try Task.checkCancellation()
+                let page = try await fetch()
+                try Task.checkCancellation()
+                let snapshot = keySpace.normalized(mode.apply(establishedSnapshot, page.snapshot))
+                try await persistence.persist(snapshot)
+                try Task.checkCancellation()
+                result = .success(RemoteSnapshot(snapshot: snapshot, pages: page.pages))
+            } catch {
+                result = .failure(error)
             }
-            guard generation == flight.generation else {
-                guard let replacement = nextPageInFlight else { throw CancellationError() }
-                flight = replacement
-                continue
-            }
-
-            guard nextPageInFlight?.identifier == flight.identifier else {
-                _ = try result.get()
-                guard let snapshot else { throw CancellationError() }
-                return snapshot
-            }
-
-            setNextPageFlight(nil)
-            completedNextPageFlight = CompletedNextPageFlight(
-                generation: flight.generation,
-                identifier: flight.identifier,
-                result: result.map { $0.snapshot }
-            )
-            ContinuumLogContext.withOperationID(flight.operationID) {
-                switch result {
-                case .success(let page):
-                    paginationCheckpoint = .available(page.nextPage)
-                    pageError = nil
-                    latestUpdate = .result(.success(page.snapshot))
-                    continuumDebug(.paginationCompleted(
-                        logIdentity, count: snapshotCount(page.snapshot), hasNextPage: page.nextPage != nil
-                    ))
-                case .failure(let error):
-                    pageError = error
-                    logLoadFailure(error, operation: "next-page")
-                }
+            guard let self, pageInFlight?.identifier == identifier else { throw CancellationError() }
+            setPageFlight(nil)
+            switch result {
+            case .success(let page):
+                paginationCheckpoint = page.pages
+                latestUpdate = .result(.success(page.snapshot))
+                continuumDebug(.paginationCompleted(
+                    logIdentity,
+                    count: snapshotCount(page.snapshot),
+                    hasNextPage: page.pages?.next != nil,
+                    direction: direction.rawValue
+                ))
+            case .failure(let error):
+                recordPageFailure(error, direction: direction)
             }
             return try result.get().snapshot
         }
+        let flight = PageFlight(direction: direction, identifier: identifier, operationID: operationID, task: task)
+        setPageFlight(flight)
+        pageFailure = nil
+        return flight
     }
 
-    private func completedNextPageReplacement(
-        for flight: NextPageFlight
-    ) -> Result<
-        Space.Snapshot,
-        any Error
-    >? {
-        guard let completedNextPageFlight,
-              completedNextPageFlight.generation == flight.generation,
-              completedNextPageFlight.identifier == flight.identifier else {
-            return nil
-        }
-        return completedNextPageFlight.result
-    }
-
-    func recordPaginationError(_ error: any Error) {
-        continuumDebug(.operationFailed(logIdentity, operation: "next-page", error: error))
-        pageError = error
+    private func recordPageFailure(_ error: any Error, direction: PageDirection) {
+        pageFailure = PageFailure(direction: direction, error: error)
+        logLoadFailure(error, operation: direction.operation)
     }
 }
 

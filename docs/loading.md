@@ -47,7 +47,7 @@ Catch entry failures at the `load(id:using:)` call. A failed entry load preserve
 | `isLoading` | Track full snapshot loading, including refreshes. |
 | `loadError` or `state.loadError` | Observe full snapshot load failures, including persistence during a load. |
 | `pagination` | Track continuation progress and availability. |
-| `nextPageError` or `pagination.error` | Observe failures from loading or persisting the next page. |
+| `pagination.error` | Observe failures from loading or persisting a page. Use `nextPageError` or `previousPageError` to observe only one direction. |
 
 A failed refresh throws and keeps any established snapshot as a success in `latest`. During a collection retry, the prior error stays visible until the load settles, even if an intermediate cache hit publishes a snapshot. A cached memory hit that starts no load preserves the error. Use `.remote` to explicitly refresh established data. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)
 

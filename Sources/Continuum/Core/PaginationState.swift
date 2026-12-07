@@ -20,27 +20,31 @@
 //  SOFTWARE.
 //
 
-/// The current continuation state of one paginated bucket.
+/// The current navigation state of one paginated bucket.
 ///
-/// Initial and refresh work remains represented by ``LoadState``. This state
-/// changes only while loading or resolving a page after the initial snapshot.
+/// Initial and refresh progress is available through ``LoadState``.
 public struct PaginationState: Sendable {
-    /// Whether the next page is currently loading.
+    /// Whether a next or previous page is currently loading.
     public let isLoading: Bool
 
-    /// Whether the latest remote page supplied another cursor.
+    /// Whether the current snapshot has a cursor for a following page.
     public let hasNextPage: Bool
 
-    /// The latest next-page error, or `nil` after success, refresh, or reset.
+    /// Whether the current snapshot has a cursor for a preceding page.
+    public let hasPreviousPage: Bool
+
+    /// The latest page error, cleared at the start of page work, on refresh, or on reset.
     public let error: (any Error)?
 
     init(
         isLoading: Bool = false,
         hasNextPage: Bool = false,
+        hasPreviousPage: Bool = false,
         error: (any Error)? = nil
     ) {
         self.isLoading = isLoading
         self.hasNextPage = hasNextPage
+        self.hasPreviousPage = hasPreviousPage
         self.error = error
     }
 }
