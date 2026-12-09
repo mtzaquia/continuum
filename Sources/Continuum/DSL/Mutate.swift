@@ -22,7 +22,7 @@
 
 /// The outcome of a mutation that returned successfully.
 public enum MutationResult: Sendable {
-    /// The operation completed normally, including any required local writes.
+    /// The operation succeeded. This includes skipped edits and endpoint-only actions.
     case completed
 
     /// The server confirmed the edit, and writing the confirmed snapshot locally failed.
@@ -87,11 +87,14 @@ public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
     /// superseding active reads.
     public static var noChange: Self { Self(nil) }
 
-    /// Plans an edit to the complete snapshot with an optional remote step.
+    /// Plans an optimistic edit of the complete published snapshot.
+    ///
+    /// An unloaded bucket skips `edit` and still runs any paired `remote`.
+    /// A successful response is discarded on that path. Endpoint errors throw.
+    ///
     /// - Parameters:
-    ///   - edit: Transforms an established snapshot. Return `nil` to clear it.
-    ///   - remote: Runs after the optimistic write, or directly when the
-    ///     snapshot is unavailable. The outcome keeps or replaces the edit.
+    ///   - edit: Transforms the published snapshot. Return `nil` to clear it.
+    ///   - remote: Confirms or replaces the edit after a successful local write.
     public static func update(
         _ edit: @escaping @MainActor @Sendable (Space.Snapshot) throws -> Space.Snapshot?,
         remote: (@MainActor @Sendable () async throws -> Mutation<Space>.RemoteOutcome<Space.Snapshot>)? = nil
@@ -99,12 +102,15 @@ public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
         Self { mutation in try await mutation.update(edit, remote: remote) }
     }
 
-    /// Plans an edit to one indexed entry with an optional remote step.
+    /// Plans an optimistic edit of an entry in the published snapshot.
+    ///
+    /// A missing snapshot or entry skips `edit` and still runs any paired
+    /// `remote`. A successful response is discarded on that path. Endpoint errors throw.
+    ///
     /// - Parameters:
     ///   - id: The index of the entry to edit.
-    ///   - edit: Transforms the entry when it exists in the snapshot.
-    ///   - remote: Runs after the optimistic write, or directly when the
-    ///     entry is unavailable. The outcome keeps or replaces the edit.
+    ///   - edit: Replaces the existing entry.
+    ///   - remote: Confirms or replaces the edit after a successful local write.
     public static func update<ID, Value>(
         id: ID,
         _ edit: @escaping @MainActor @Sendable (Value) throws -> Value,
@@ -113,7 +119,7 @@ public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
         Self { mutation in try await mutation.update(id: id, edit, remote: remote) }
     }
 
-    /// Plans a remote action that leaves the snapshot and local storage untouched.
+    /// Plans an endpoint-only action that also runs while the bucket is unloaded.
     /// - Parameter operation: The service work to run when the bucket executes the plan.
     public static func remote(
         _ operation: @escaping @MainActor @Sendable () async throws -> Void
@@ -121,12 +127,12 @@ public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
         Self { mutation in try await mutation.runRemote(operation) }
     }
 
-    /// Plans a remote action that updates the complete snapshot after success.
+    /// Runs the endpoint first and applies its response if a published snapshot is available.
+    ///
     /// - Parameters:
-    ///   - operation: The service work that produces the response.
-    ///   - apply: Combines the current snapshot with the response. Return
+    ///   - operation: The service work, including while the bucket is unloaded.
+    ///   - apply: Combines the published snapshot with the response. Return
     ///     `.noChange` to skip the edit or `.update(nil)` to clear the snapshot.
-    ///     An unavailable snapshot skips this step.
     public static func remote<Response>(
         _ operation: @escaping @MainActor @Sendable () async throws -> Response,
         apply: @escaping @MainActor @Sendable (Space.Snapshot, Response) -> MutationApplication<Space.Snapshot?>
@@ -134,13 +140,13 @@ public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
         Self { mutation in try await mutation.applyRemote(operation, apply: apply) }
     }
 
-    /// Plans a remote action that updates one indexed entry after success.
+    /// Runs the endpoint first and applies its response if the entry is published.
+    ///
     /// - Parameters:
     ///   - id: The index of the entry to edit.
-    ///   - operation: The service work that produces the response.
-    ///   - apply: Combines the current entry with the response. Return
-    ///     `.noChange` to skip the edit. An unavailable entry skips this step.
-    ///     An updated entry can have a different index.
+    ///   - operation: The service work, including when the entry is unavailable.
+    ///   - apply: Combines the entry with the response. Return `.noChange`
+    ///     to skip the edit. A replacement entry can have a different index.
     public static func remote<ID, Value, Response>(
         id: ID,
         _ operation: @escaping @MainActor @Sendable () async throws -> Response,
@@ -160,7 +166,7 @@ public final class Mutation<Space: ContinuumKeySpace> {
         /// Confirms the optimistic edit that the bucket already persisted.
         case acknowledged
 
-        /// Publishes the returned entry or snapshot and attempts to persist it.
+        /// Replaces the optimistic edit with the returned value and attempts to persist it.
         case updated(Value)
     }
 
@@ -201,13 +207,15 @@ public final class Mutation<Space: ContinuumKeySpace> {
     /// The complete snapshot, or `nil` while the bucket is unavailable.
     public var snapshot: Space.Snapshot? { isActive && ownsState() ? read() : nil }
 
-    /// Edits an established snapshot and optionally runs a remote step.
+    /// Edits the published snapshot and optionally runs a remote step.
     ///
-    /// Return `nil` from the edit to clear the snapshot, or an empty collection
-    /// to keep an established empty snapshot. The remote step runs after the
-    /// optimistic write. Return `.acknowledged` to keep the edit or `.updated`
-    /// with the snapshot returned by the server. An unavailable snapshot skips
-    /// publication and still runs the remote step.
+    /// Return `nil` from the edit to clear the snapshot. An empty collection
+    /// remains loaded. A successful optimistic write is followed by `remote`,
+    /// if supplied. Return `.acknowledged` to keep the write or `.updated` to
+    /// replace it with the server's value.
+    ///
+    /// An unloaded bucket skips `edit` and still runs any paired `remote`.
+    /// A successful response is discarded on that path. Endpoint errors throw.
     public func update(
         _ edit: (Space.Snapshot) throws -> Space.Snapshot?,
         remote: (@MainActor () async throws -> RemoteOutcome<Space.Snapshot>)? = nil
@@ -218,11 +226,14 @@ public final class Mutation<Space: ContinuumKeySpace> {
         }, remote: remote)
     }
 
-    /// Edits one established indexed entry and optionally runs a remote step.
+    /// Edits an entry in the published snapshot and optionally runs a remote step.
     ///
-    /// Return `.acknowledged` from the remote step to keep the optimistic edit,
-    /// or `.updated` to apply the server's entry, including a changed index.
-    /// The remote step still runs if the entry or snapshot is unavailable.
+    /// A successful optimistic write is followed by `remote`, if supplied.
+    /// Return `.acknowledged` to keep the write or `.updated` to replace it
+    /// with the server's entry, including a changed index.
+    ///
+    /// A missing snapshot or entry skips `edit` and still runs any paired
+    /// `remote`. A successful response is discarded on that path. Endpoint errors throw.
     public func update<ID, Value>(
         id: ID,
         _ edit: (Value) throws -> Value,

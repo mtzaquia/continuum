@@ -1,6 +1,8 @@
 # Persist snapshots locally
 
-A `LocalSource` can read an entire snapshot and optionally replace it. Continuum runs the closures you supply, so storage format, location, and schema belong to the app.
+Omit `LocalSource` for an independent in-memory store per bucket or partition. Supply `LocalSource { … } persist: { … }` to use your own store. Snapshot loads use that store. The bucket's published snapshot serves observation and supplies the input to local mutation edits.
+
+`LocalSource.inMemory(initialValue:)` normalizes, stores, and publishes the seed at construction. An omitted seed leaves the bucket unloaded. Reset clears the seed along with later writes.
 
 ```swift
 let posts = Bucket(IndexedKey<Post.ID, Post>("posts")) {
@@ -13,7 +15,7 @@ let posts = Bucket(IndexedKey<Post.ID, Post>("posts")) {
 }
 ```
 
-The read returns `nil` on a cache miss. The write receives `nil` to delete the stored snapshot. An empty array represents a present collection. Omit `persist:` for a read-only source.
+Return `nil` from the read for absence and `[]` for a stored empty collection. The write replaces the entire normalized snapshot. A `nil` write clears it. A successful write should be visible to subsequent reads.
 
 ## Know when writes happen
 
@@ -24,10 +26,12 @@ The read returns `nil` on a cache miss. The write receives `nil` to delete the s
 | Optimistic edit | Publish and persist before calling the endpoint. A failed write throws before the endpoint starts. |
 | Mutation acknowledgment | Keep the optimistic snapshot and its existing write. |
 | Confirmed mutation edit | Publish the confirmed snapshot, then persist it. A remote-first edit reaches this step after the endpoint succeeds. If the write fails while the mutation owns the snapshot, return `.completedWithPersistenceFailure(error)`. |
-| `reset()` | Clear memory and pagination, then persist `nil`. |
+| `reset()` | Clear the publication and pagination, then persist `nil`. |
 
-## Use several writable destinations
-
-Reads try local sources in declaration order until a hit. Writes visit each writable source in declaration order and stop at the first error. If a load or page write fails, the candidate stays out of memory and earlier destinations may already have committed it. If an unconfirmed mutation or reset fails while it still owns the snapshot, Continuum restores memory and attempts to restore storage, reporting the original error. A server-confirmed mutation stays visible if its local write fails, and earlier destinations may already have saved it. [Mutation results](remote-mutations.md#handle-mutation-results)
+If an unconfirmed mutation or reset fails while it still owns the snapshot, Continuum restores the prior publication and attempts to restore storage. A server-confirmed mutation stays visible if its local write fails. [Mutation results](remote-mutations.md#handle-mutation-results)
 
 Local reads and writes are serialized per bucket across suspension points. Each backing store must coordinate writes from different buckets or other callers. [Operation ordering](operation-ordering.md)
+
+## Migrate older sources
+
+The deprecated read-only initializer and legacy multi-source configurations keep published-snapshot reuse for automatic loads. With several local sources, reads stop at the first hit and writes visit writable sources in declaration order. The bucket warns at construction. For new code, use the built-in memory source or one writable custom source.

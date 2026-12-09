@@ -20,43 +20,44 @@
 //  SOFTWARE.
 //
 
-/// The way a load selects and refreshes an atomic snapshot.
-///
-/// For indexed entry loads, `.cached` accepts an existing entry; the other
-/// policies fetch remotely. `.remote` replaces earlier work for the same ID;
-/// other policies share it. Entry loads do not read local sources.
+/// Selects how a load reads a whole snapshot or one indexed entry.
 public enum LoadPolicy: Sendable {
-    /// Returns an established memory snapshot, then tries local sources before
-    /// the remote source.
-    ///
-    /// An established memory snapshot returns immediately, including while
-    /// refresh work is active, unless the bucket's `staleAfter` requires remote
-    /// validation. Stale or unvalidated snapshots remain readable while callers
-    /// await a shared remote refresh after pending mutations and resets finish.
-    /// Without a freshness duration, memory is reused indefinitely. Without
-    /// memory, concurrent cached loads share the same source work.
+    /// Default policy. Snapshot loads read the local source and fetch remotely
+    /// on a miss or when validation is due, if a remote source exists.
+    /// Entry loads reuse a published entry or fetch it with `loadEntry:`.
+    case automatic
+
+    /// Reads the local source. Snapshot loads return `nil` on a miss.
+    /// An absent entry throws `ContinuumError.missingLocalData`.
+    case local
+
+    /// Requires a remote source. Snapshot loads publish any local hit before
+    /// fetching and storing the remote result. Entry loads use `loadEntry:`.
+    case localThenRemote
+
+    /// Loads directly from remote. Supersedes active snapshot reads or a
+    /// pending entry fetch for the same ID.
+    case remote
+
+    /// Reuses a published snapshot before consulting configured sources.
+    @available(*, deprecated, message: "Use .automatic for local reads with remote fallback, or .local for a local-only load.")
     case cached
 
-    /// Publishes a cached snapshot when available, then always loads and
-    /// publishes the remote snapshot.
-    ///
-    /// This policy returns after the remote phase completes. It requires a
-    /// ``RemoteSource`` even when memory or a local source can provide a
-    /// snapshot. Pending mutations and resets complete before this load starts.
+    /// Reuses a published snapshot for the local phase of a remote refresh.
+    @available(*, deprecated, message: "Use .localThenRemote to read the local source before refreshing.")
     case cachedThenRemote
-
-    /// Waits for pending mutations and resets, then loads directly from the
-    /// remote source, superseding active read work.
-    ///
-    /// This policy requires a ``RemoteSource``. The latest remote flight wins.
-    /// Results and errors from superseded reads cannot replace the current
-    /// snapshot or state.
-    case remote
 }
 
 internal extension LoadPolicy {
     /// Shared replacement decision for snapshot and entry loading.
     var replacesActiveLoad: Bool { self == .remote }
+
+    var reusesPublishedEntry: Bool {
+        switch self {
+        case .automatic, .cached: true
+        case .local, .localThenRemote, .cachedThenRemote, .remote: false
+        }
+    }
 }
 
 nonisolated enum SnapshotFreshness {

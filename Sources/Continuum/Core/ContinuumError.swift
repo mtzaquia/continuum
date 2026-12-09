@@ -24,6 +24,9 @@ import Foundation
 
 /// A configuration, loading prerequisite, or source contract error.
 public enum ContinuumError: LocalizedError, Sendable {
+    /// The local source has no snapshot or no matching entry.
+    case missingLocalData(namespace: String)
+
     /// The requested key space has no remote source from which to load a
     /// snapshot.
     case missingRemoteSource(namespace: String)
@@ -57,6 +60,8 @@ public enum ContinuumError: LocalizedError, Sendable {
         case .concurrentMutationEdit:
             "Snapshot edits in a bucket mutation must run sequentially."
 
+        case .missingLocalData(let namespace):
+            "The LocalSource has no matching data for bucket \(namespace.debugDescription)."
         case .missingEntrySource(let namespace):
             "No indexed entry loader is configured for data bucket \(namespace.debugDescription)."
         case .mismatchedEntryIdentity(let namespace):

@@ -153,7 +153,7 @@ struct BucketTests {
 
         let snapshot = try await labels.load()
 
-        #expect(snapshot.map(\.id) == [2, 1])
+        #expect(snapshot?.map(\.id) == [2, 1])
         #expect(labels.keys == [2, 1])
         #expect(labels[1]?.text == "one")
         #expect(labels.isLoaded)
@@ -652,7 +652,10 @@ struct BucketTests {
         }
         await #expect(throws: TestError.self) {
             try await count.mutate { mutation in
-                try await mutation.update { _ in 1 } remote: {
+                try await mutation.update { _ in
+                    Issue.record("The local edit should be skipped on an unloaded bucket")
+                    return 1
+                } remote: {
                     throw TestError.failed
                 }
             }
@@ -879,7 +882,7 @@ struct BucketTests {
             LocalSource { [Label]() } persist: { _ in throw TestError.failed }
             RemoteSource { [Label(id: 1, text: "remote")] }
         }
-        #expect(try await labels.load().isEmpty)
+        #expect((try await labels.load())?.isEmpty == true)
         await #expect(throws: TestError.self) { try await labels.load(using: .remote) }
         #expect(labels.isLoaded)
         #expect(labels.loadError is TestError)
@@ -945,7 +948,7 @@ struct BucketTests {
 
         let snapshot = try await labels.load()
 
-        #expect(snapshot.isEmpty)
+        #expect(snapshot?.isEmpty == true)
         #expect(labels.values.isEmpty)
         #expect(labels.isEmpty)
         #expect(labels.isLoaded)
@@ -1013,7 +1016,7 @@ struct BucketTests {
         try await labels.load(using: .remote)
         let snapshot = try await labels.load(using: .remote)
 
-        #expect(snapshot.map(\.text) == ["remote"])
+        #expect(snapshot?.map(\.text) == ["remote"])
         #expect(await local.value == 0)
         #expect(labels[3]?.text == "remote")
     }
@@ -1067,7 +1070,7 @@ struct BucketTests {
         let snapshots = try await (cached.value, remoteLoad.value)
 
         #expect(snapshots.0 == snapshots.1)
-        #expect(snapshots.0.map(\.text) == ["remote"])
+        #expect(snapshots.0?.map(\.text) == ["remote"])
         #expect(await local.value == 1)
         #expect(await remoteCounter.value == 1)
         #expect(labels.isLoading == false)
@@ -1105,7 +1108,7 @@ struct BucketTests {
         let snapshots = try await (first.value, second.value)
 
         #expect(snapshots.0 == snapshots.1)
-        #expect(snapshots.0.map(\.text) == ["latest"])
+        #expect(snapshots.0?.map(\.text) == ["latest"])
         #expect(labels.keys == [2])
         #expect(labels.isLoading == false)
     }
@@ -1128,7 +1131,7 @@ struct BucketTests {
 
         let cached = try await labels.load()
 
-        #expect(cached.map(\.text) == ["memory"])
+        #expect(cached?.map(\.text) == ["memory"])
         #expect(labels.isLoading)
         #expect(labels[1]?.text == "memory")
 
@@ -1176,7 +1179,7 @@ struct BucketTests {
         let snapshots = try await (first.value, second.value)
 
         #expect(snapshots.0 == snapshots.1)
-        #expect(snapshots.0.map(\.text) == ["remote"])
+        #expect(snapshots.0?.map(\.text) == ["remote"])
         #expect(labels.keys == [2])
         #expect(labels.isLoading == false)
         #expect(labels.loadError == nil)
@@ -1203,7 +1206,7 @@ struct BucketTests {
 
         let snapshot = try await labels.load(using: .cachedThenRemote)
 
-        #expect(snapshot.map(\.text) == ["remote"])
+        #expect(snapshot?.map(\.text) == ["remote"])
         #expect(await local.value == 0)
         #expect(labels.keys == [2])
     }
@@ -1239,8 +1242,8 @@ struct BucketTests {
         _ = await completion.value
         let snapshots = try await (cached.value, refreshed)
 
-        #expect(snapshots.0.map(\.text) == ["remote"])
-        #expect(snapshots.1.map(\.text) == ["remote"])
+        #expect(snapshots.0?.map(\.text) == ["remote"])
+        #expect(snapshots.1?.map(\.text) == ["remote"])
         #expect(await local.loadCount == 1)
         #expect(await remote.value == 1)
         #expect(labels.keys == [2])
@@ -1346,7 +1349,7 @@ struct BucketTests {
 
         let first = try await labels.load()
 
-        #expect(first.map(\.id) == [1, 2])
+        #expect(first?.map(\.id) == [1, 2])
         #expect(labels.hasNextPage)
         #expect(labels.pagination.error == nil)
 
@@ -1666,7 +1669,7 @@ struct BucketTests {
         let writes = SnapshotRecorder<[Label]>()
         let labels = Bucket(TestData.labels) {
             LocalSource {
-                nil
+                await writes.snapshots.last ?? nil
             } persist: { snapshot in
                 await writes.record(snapshot)
                 if snapshot == nil {
@@ -1736,7 +1739,7 @@ struct BucketTests {
             try await obsolete.value
         }
 
-        #expect(refreshed.map(\.id) == [9])
+        #expect(refreshed?.map(\.id) == [9])
         #expect(labels.keys == [9])
         #expect(labels.hasNextPage == false)
         #expect(labels.isLoadingNextPage == false)
@@ -1856,8 +1859,8 @@ struct BucketTests {
 
         let first = try await subscription.load()
 
-        #expect(first.plan == "starter")
-        #expect(first.runs.map(\.id) == [1, 2])
+        #expect(first?.plan == "starter")
+        #expect(first?.runs.map(\.id) == [1, 2])
         #expect(subscription.hasNextPage)
 
         let merged = try await subscription.loadNext()

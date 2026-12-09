@@ -1,22 +1,28 @@
 # Load snapshots
 
-Call `try await bucket.load(using:)` on a bucket or selected partition. The call returns the complete snapshot. Read `latest` to observe intermediate values as they become available.
+Use `try await bucket.load(using:)` for the whole snapshot and `try await bucket.load(id:using:)` for one indexed entry. Both default to `.automatic`.
 
-| Policy | Snapshot loading |
-| --- | --- |
-| `.cached` (default) | Return fresh memory, otherwise try local sources in order and fall through to remote on a miss. Configured freshness can require remote validation. |
-| `.cachedThenRemote` | Expose memory or the first local hit while fetching remotely. A successful call returns the remote snapshot. |
-| `.remote` | Wait for pending mutations and resets, then skip cache and replace active reads. |
+| Policy | Whole snapshot | One entry |
+| --- | --- | --- |
+| `.automatic` | Read `LocalSource`. Fetch remotely on a miss or when validation is due, if a remote source exists. | Use the published entry or fetch it with `loadEntry:`. |
+| `.local` | Read `LocalSource`. Return `nil` on a miss. | Read `LocalSource`. Throw `missingLocalData` if the entry is absent. |
+| `.localThenRemote` | Require a remote source. Publish any local hit, then fetch remotely. | Fetch with `loadEntry:`. |
+| `.remote` | Fetch directly from the remote source, replacing active reads. | Replace an active fetch for that ID and fetch with `loadEntry:`. |
 
-A local source returns `nil` on a miss. An empty collection is a hit. A local read error throws and stops the load. If a load needs remote data and no `RemoteSource` is configured, it throws `ContinuumError.missingRemoteSource`.
+An empty collection is a local hit. An optional payload that itself is `nil` is a hit when returned as `.some(nil)`. A local read error throws. A snapshot miss that ends locally returns `nil`. When the bucket publishes that miss, `latest` becomes `.reset` and `loadError` is cleared. A `.local` read can also return while an active refresh owns publication.
+
+For full snapshots, `.remote` and `.localThenRemote` throw `missingRemoteSource` if a remote source is absent. Continuum stores full remote results before publishing them.
+
+Explicitly requiring a nonoptional snapshot selects the deprecated overload, which throws on a miss. The deprecated `.cached` and `.cachedThenRemote` policies can reuse the published snapshot. Prefer `.automatic` and `.localThenRemote` to read the backing source. [Legacy sources](persistence.md#migrate-older-sources)
 
 ## Refresh stale snapshots
 
-Pass `staleAfter: .seconds(300)` to `Bucket` or `PartitionedBucket`. Freshness starts when a successful full remote snapshot enters memory, after persistence. The first cached load can publish a local hit before validating it remotely. Once stale, the next cached load shares a refresh while keeping existing data readable.
+Set `staleAfter` on `Bucket` or `PartitionedBucket` to validate snapshots on automatic full loads. Each partition measures time since its last successful full remote snapshot was stored and published. Before that first success, the local data is unvalidated. Automatic refreshes can publish a local hit while the remote load runs.
 
-- `nil` (default) allows indefinite cache reuse. `.zero` requires validation on every cached load. Durations must be nonnegative. Local-only buckets ignore this setting.
-- Each partition tracks freshness in memory. Only a successful full remote load renews it. Reset clears it, and a failed reset restores the previous interval.
-- A failed refresh leaves stale data eligible for the next retry. Expiration takes effect on the next load.
+- `nil` disables time-based validation. `.zero` requires validation on every automatic snapshot load with a remote source. Durations must be nonnegative.
+- A bucket with no remote source warns at construction and ignores `staleAfter`.
+- Only a successful full remote load starts a new interval. Clearing the snapshot clears freshness. Rollback restores the prior interval.
+- Expiration takes effect on the next automatic load.
 
 ## Load one indexed entry
 
@@ -32,11 +38,7 @@ let authors: IdentifiedBucket<Author> = Bucket(IndexedKey("authors")) {
 let author = try await authors.load(id: authorID)
 ```
 
-`.cached` accepts an existing entry. On a miss, it uses `loadEntry` directly. `.cachedThenRemote` and `.remote` fetch remotely. Different IDs can load concurrently. Fetches for the same ID share work until a `.remote` request replaces them.
-
-A fetched entry must match its requested ID. If it is already in the collection, Continuum updates it in place and persists the complete list. An absent entry is returned to the caller only.
-
-Catch entry failures at the `load(id:using:)` call. A failed entry load preserves the snapshot. Entry loads preserve any existing `loadError`. When a relationship input fetches an entry, the composition reports the lookup failure. [Resolve related entries](composition.md#resolve-related-entries)
+An entry fetch requires `loadEntry:` and the response must match the requested ID. A successful fetch replaces a published member in place and stores the complete collection. A fetched entry outside the collection goes only to the caller. A `.local` lookup returns the stored entry directly. Entry lookups throw to the caller and preserve the collection's `loadError`. [Resolve related entries](composition.md#resolve-related-entries)
 
 ## Read loading state
 
@@ -49,6 +51,6 @@ Catch entry failures at the `load(id:using:)` call. A failed entry load preserve
 | `pagination` | Track continuation progress and availability. |
 | `pagination.error` | Observe failures from loading or persisting a page. Use `nextPageError` or `previousPageError` to observe only one direction. |
 
-A failed refresh throws and keeps any established snapshot as a success in `latest`. During a collection retry, the prior error stays visible until the load settles, even if an intermediate cache hit publishes a snapshot. A cached memory hit that starts no load preserves the error. Use `.remote` to explicitly refresh established data. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)
+A failed refresh throws and keeps an established snapshot visible. Its `loadError` stays visible during a retry, including when a local hit is published. A successful remote refresh clears it. An automatic local hit with an established publication preserves it. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)
 
 To load several sources together, use [`Composition.load(using:)`](composition.md#load-the-composition).

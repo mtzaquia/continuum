@@ -277,7 +277,7 @@ struct CompositionTests {
     func actionErrors() async {
         var siblingFinished = false
         let required = QuerySource<Int> { policy in
-            if policy == .cached { throw TestError.failed }
+            if policy == .automatic { throw TestError.failed }
             return 1
         }
         let optional = QuerySource<Int> { _ in
@@ -399,7 +399,7 @@ struct CompositionTests {
         let (started, start) = AsyncStream<Void>.makeStream()
         let (release, unblock) = AsyncStream<Void>.makeStream()
         let source = QuerySource { policy in
-            guard policy == .cached else { throw NumberedError(number: 2) }
+            guard policy == .automatic else { throw NumberedError(number: 2) }
             start.yield(())
             for await _ in release { break }
             if obsoleteLoadFails { throw NumberedError(number: 1) }
@@ -653,7 +653,7 @@ struct CompositionTests {
         #expect(policies == [.remote, .remote])
 
         await parent.load()
-        #expect(policies == [.remote, .remote, .cached])
+        #expect(policies == [.remote, .remote, .automatic])
         #expect(success(parent.latest) == 3)
     }
 

@@ -47,13 +47,13 @@ func showPostTitles() async {
 }
 ```
 
-Call `load()` to start work. Read `latest` under Swift Observation or iterate the bucket or composition with `for await`. A failed refresh can leave a usable value in `titles.latest` and report the failure in `titles.error`. Retain the bucket in your repository and the composition for as long as its derived value is needed. [Loading state](docs/loading.md#read-loading-state)
+A bucket uses an in-memory local source by default. Supply a custom `LocalSource` to read and write your own store. Call `load()` to read local data and refresh remotely when needed. Read `latest` under Swift Observation or iterate the bucket or composition with `for await`. A failed refresh can leave a usable value in `titles.latest` and report the failure in `titles.error`. Retain the bucket in your repository and the composition for as long as its derived value is needed. [Loading state](docs/loading.md#read-loading-state)
 
 ## Documentation
 
 The guides describe the API at this repository revision. For a tagged release, use the guides at that tag.
 
-- [Load snapshots and entries](docs/loading.md) and choose a cache policy.
+- [Load snapshots and entries](docs/loading.md) and choose a load policy.
 - [Partition a bucket](docs/partitioning.md) by account, filter, or another identity.
 - [Compose live values](docs/composition.md), resolve related entries, or [observe an external source](docs/composition.md#observe-an-external-source).
 - [Paginate a bucket](docs/pagination.md) and retry a failed page.
@@ -62,7 +62,7 @@ The guides describe the API at this repository revision. For a tagged release, u
 
 ## Sample app
 
-Open [SampleApp.xcodeproj](SampleApp/SampleApp.xcodeproj) and run the `SampleApp` scheme on an iOS simulator. The [sample](SampleApp/README.md) shows cached-then-remote loading, mutation rollback, paging, and independent partitions.
+Open [SampleApp.xcodeproj](SampleApp/SampleApp.xcodeproj) and run the `SampleApp` scheme on an iOS simulator. The [sample](SampleApp/README.md) shows local-then-remote loading, mutation rollback, paging, and independent partitions.
 
 [Support Continuum](https://www.buymeacoffee.com/mtzaquia)
 

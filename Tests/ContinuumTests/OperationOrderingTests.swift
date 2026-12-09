@@ -130,7 +130,7 @@ struct OperationOrderingTests {
         let gate = OperationGate<Int>()
         let disk = OrderedDisk()
         let bucket = Bucket(Key<Int>("ordering.cancel")) {
-            LocalSource { nil } persist: { await disk.write($0) }
+            LocalSource { await disk.value } persist: { await disk.write($0) }
             RemoteSource { 9 }
         }
         try await bucket.load()
@@ -189,7 +189,7 @@ struct OperationOrderingTests {
         let gate = OperationGate<Void>()
         let disk = OrderedDisk()
         let bucket = Bucket(Key<Int>("ordering.cancel-queued")) {
-            LocalSource { nil } persist: { await disk.write($0) }
+            LocalSource { await disk.value } persist: { await disk.write($0) }
             RemoteSource { 9 }
         }
         try await bucket.load()
@@ -222,7 +222,7 @@ struct OperationOrderingTests {
     func cancelledResetRestoresPagination() async throws {
         let disk = PageDisk()
         let bucket = Bucket(IndexedKey<Int, Int>("ordering.cancel-reset", indexedBy: { $0 })) {
-            LocalSource { nil } persist: { await disk.write($0) }
+            LocalSource { await disk.value } persist: { await disk.write($0) }
             RemoteSource {
                 Page(values: [1], next: 1)
             } nextPage: { (_: Int) in Page(values: [2], next: Optional<Int>.none) }
@@ -368,6 +368,7 @@ struct OperationOrderingTests {
 private actor PageDisk {
     private(set) var writes: [[Int]?] = []
     let resetGate = OperationGate<Void>()
+    var value: [Int]? { writes.last ?? nil }
 
     func write(_ value: [Int]?) async {
         if value == nil { await resetGate.wait() }

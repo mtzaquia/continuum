@@ -136,7 +136,7 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     /// ``error`` or ``latest``.
     ///
     /// - Parameter policy: The policy forwarded unchanged to each source.
-    public func load(using policy: LoadPolicy = .cached) async {
+    public func load(using policy: LoadPolicy = .automatic) async {
         await SourceLoadContext.load(self, using: policy)
     }
 

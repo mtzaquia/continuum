@@ -69,7 +69,8 @@ public struct BucketConfiguration<Space: ContinuumKeySpace, Operation: Sendable>
 /// The key space determines the snapshot type. A ``Mutate`` expression
 /// determines the operation type. Source-only configurations accept a
 /// ``MutationAction`` at the call site. Each partition accepts at most one
-/// ``RemoteSource`` and one ``Mutate`` handler.
+/// ``LocalSource``, one ``RemoteSource``, and one ``Mutate`` handler. Multiple
+/// local sources are supported for backwards compatibility.
 @resultBuilder
 public enum BucketBuilder<Space: ContinuumKeySpace>: Sendable {
     /// A configuration that has only source capabilities.
@@ -88,7 +89,8 @@ public enum BucketBuilder<Space: ContinuumKeySpace>: Sendable {
         Sources(remoteSources: [expression])
     }
 
-    /// Adds an invalidation signal.
+    /// Adds a legacy bucket-wide invalidation signal.
+    @available(*, deprecated, message: "Attach memory invalidation with LocalSource.inMemory(invalidationSignal:), or call reset() explicitly for custom storage.")
     public static func buildExpression(_ expression: InvalidationSignal) -> Sources {
         Sources(invalidationSignals: [expression])
     }

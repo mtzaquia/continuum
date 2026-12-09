@@ -20,27 +20,11 @@
 //  SOFTWARE.
 //
 
-/// An application event stream that invalidates one atomic bucket snapshot.
+/// A bucket-wide invalidation expression retained for compatibility.
 ///
-/// When the bucket receives an event, it performs ``Bucket/reset()``.
-/// Reset clears observable memory and pagination, then sends `nil` to every writable
-/// ``LocalSource``. This prevents a later cached load from restoring a
-/// snapshot that the event declared stale.
-///
-/// A persistence failure restores the previous snapshot and load error and
-/// is reported through Continuum diagnostics. The bucket owns the observation
-/// task for its lifetime. A partitioned bucket starts one observation when each
-/// accessed partition is created.
-/// Await ``Bucket/reset()`` before exposing a new session when the
-/// session transition needs to wait for invalidation.
-///
-/// ```swift
-/// InvalidationSignal {
-///     NotificationCenter.default.notifications(
-///         named: .accountDidChange
-///     )
-/// }
-/// ```
+/// Each event calls ``Bucket/reset()``. For new memory sources, use
+/// ``LocalSource/inMemory(initialValue:invalidationSignal:)``. Await
+/// ``Bucket/reset()`` when the caller needs to wait for storage to clear.
 public struct InvalidationSignal: Sendable {
     let observation:
         @Sendable @concurrent (
@@ -50,10 +34,8 @@ public struct InvalidationSignal: Sendable {
 
     /// Creates an invalidation signal from an asynchronous sequence.
     ///
-    /// - Parameter events: A sendable operation creating a sendable event
-    ///   sequence when the bucket starts observing it. Each event clears
-    ///   observable memory and writable local snapshots. A sequence failure
-    ///   is reported through Continuum diagnostics and ends this observation.
+    /// - Parameter events: A factory for the bucket's sendable event sequence.
+    ///   An iteration failure is logged and ends the subscription.
     public init<
         Events: AsyncSequence & Sendable
     >(

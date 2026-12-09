@@ -134,9 +134,9 @@ struct FreshnessTests {
     @Test("Unvalidated local data stays readable while the first cached load validates remotely")
     func localValidation() async throws {
         let gate = RemoteGate()
-        let service = Service()
+        let service = Service(snapshot: 7)
         let bucket = Bucket(Key<Int>("freshness.disk"), staleAfter: .seconds(10)) {
-            LocalSource { 7 } persist: { try await service.persist($0) }
+            LocalSource { await service.snapshot } persist: { try await service.persist($0) }
             RemoteSource { try await gate.load() }
         }
         let loading = Task { try await bucket.load() }
@@ -204,7 +204,7 @@ struct FreshnessTests {
         let time = TestTime()
         let service = Service()
         let bucket = makePartition(time: time) {
-            LocalSource { nil } persist: { try await service.persist($0) }
+            LocalSource { await service.snapshot } persist: { try await service.persist($0) }
             RemoteSource { try await service.load() }
         }
         try await bucket.load()
@@ -223,7 +223,10 @@ struct FreshnessTests {
         let gate = RemoteGate()
         let service = Service()
         let bucket = makePartition(time: time) {
-            LocalSource { nil } persist: { _ in _ = try await gate.load() }
+            LocalSource { await service.snapshot } persist: { snapshot in
+                _ = try await gate.load()
+                try await service.persist(snapshot)
+            }
             RemoteSource { try await service.load() }
         }
         let initial = Task { try await bucket.load() }
@@ -274,9 +277,9 @@ struct FreshnessTests {
     @Test("Reset clears freshness and failed reset restores the original interval")
     func resetFreshness() async throws {
         let time = TestTime()
-        let service = Service()
+        let service = Service(snapshot: 7)
         let bucket = makePartition(time: time) {
-            LocalSource { 7 } persist: { try await service.persist($0) }
+            LocalSource { await service.snapshot } persist: { try await service.persist($0) }
             RemoteSource { try await service.load() }
         }
         try await bucket.load()
@@ -289,7 +292,6 @@ struct FreshnessTests {
         #expect(try await bucket.load() == 2)
         try await bucket.reset()
         #expect(!bucket.isLoaded)
-        // The constant local fixture still returns data, which needs validation.
         #expect(try await bucket.load() == 3)
         #expect(service.writes == [1, 2, nil, 3])
     }
@@ -421,6 +423,11 @@ private final class Service {
     var failLoad = false
     var failWrites = false
     var writes: [Int?] = []
+    private(set) var snapshot: Int?
+
+    init(snapshot: Int? = nil) {
+        self.snapshot = snapshot
+    }
 
     func load() throws -> Int {
         calls += 1
@@ -430,6 +437,7 @@ private final class Service {
 
     func persist(_ snapshot: Int?) throws {
         if failWrites { throw Failure.failed }
+        self.snapshot = snapshot
         writes.append(snapshot)
     }
 }

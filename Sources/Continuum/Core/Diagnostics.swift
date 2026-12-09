@@ -116,11 +116,8 @@ nonisolated enum ContinuumLogEvent {
         policy: LoadPolicy,
         established: Bool
     )
-    case loadRequestedWithoutSources(
-        BucketLogIdentity,
-        policy: LoadPolicy,
-        established: Bool
-    )
+    case freshnessWithoutRemote(BucketLogIdentity, staleAfter: Duration)
+    case multipleLocalSources(BucketLogIdentity, count: Int)
     case loadReturnedMemory(BucketLogIdentity, count: Int, freshness: SnapshotFreshness)
     case loadRequiresValidation(BucketLogIdentity, freshness: SnapshotFreshness)
     case loadJoined(BucketLogIdentity, activeOperationID: String)
@@ -195,7 +192,8 @@ nonisolated enum ContinuumLogEvent {
              .persistenceCompleted:
             .trace
         case .loadRequested,
-             .loadRequestedWithoutSources,
+             .freshnessWithoutRemote,
+             .multipleLocalSources,
              .loadReturnedMemory,
              .loadRequiresValidation,
              .loadJoined,
@@ -220,10 +218,9 @@ nonisolated enum ContinuumLogEvent {
 
     var category: String {
         switch self {
-        case .bucketConfigured:
+        case .bucketConfigured, .freshnessWithoutRemote, .multipleLocalSources:
             "lifecycle"
         case .loadRequested,
-             .loadRequestedWithoutSources,
              .loadReturnedMemory,
              .loadRequiresValidation,
              .loadJoined,
@@ -261,7 +258,7 @@ nonisolated enum ContinuumLogEvent {
         switch self {
         case .bucketConfigured:
             "•"
-        case .loadRequestedWithoutSources:
+        case .freshnessWithoutRemote, .multipleLocalSources:
             "⚠"
         case .loadRequested,
              .localSourceStarted,
@@ -326,15 +323,13 @@ nonisolated enum ContinuumLogEvent {
             requested \(bucket.rendered) policy=\(policy.debugName) \
             established=\(established)
             """
-        case .loadRequestedWithoutSources(
-            let bucket,
-            let policy,
-            let established
-        ):
+        case .freshnessWithoutRemote(let bucket, let staleAfter):
             """
-            requested load for source-less bucket \(bucket.rendered) \
-            policy=\(policy.debugName) established=\(established)
+            staleAfter=\(continuumSeconds(staleAfter)) has no RemoteSource. \
+            freshness validation is disabled \(bucket.rendered)
             """
+        case .multipleLocalSources(let bucket, let count):
+            "configured \(count) LocalSources. Combine them into one LocalSource \(bucket.rendered)"
         case .loadReturnedMemory(let bucket, let count, let freshness):
             "returned established memory \(bucket.rendered) count=\(count) \(freshness.rendered)"
         case .loadRequiresValidation(let bucket, let freshness):
@@ -592,6 +587,12 @@ nonisolated extension Continuum.DebugLogLevel {
 private nonisolated extension LoadPolicy {
     var debugName: String {
         switch self {
+        case .automatic:
+            "automatic"
+        case .local:
+            "local"
+        case .localThenRemote:
+            "local-then-remote"
         case .cached:
             "cached"
         case .cachedThenRemote:

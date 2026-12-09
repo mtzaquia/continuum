@@ -20,66 +20,101 @@
 //  SOFTWARE.
 //
 
-/// A local loading capability for one atomic ``Bucket`` snapshot.
-///
-/// A bucket may contain any number of local sources. Cached loads try them in
-/// declaration order until one returns a snapshot. Returning `nil` indicates a
-/// cache miss; an empty indexed snapshot is a successful result.
-/// ``LoadPolicy/cachedThenRemote`` publishes the first local hit before
-/// continuing to the required remote source. Cached snapshot loads do the same
-/// when the bucket's `staleAfter` requires remote validation. Add a `persist:`
-/// closure to make the same source a writable destination for normalized bucket
-/// snapshots.
-/// Writable local sources run in declaration order. Explicit mutations publish
-/// before persistence; a failure restores their prior snapshot. The first
-/// persistence error stops the sequence. Remote loads and pages do not roll
-/// back completed destinations; explicit mutations attempt to restore them.
-/// Local reads and writes through the same partition are serialized across
-/// suspension points. Other users of the backing store need their own
-/// coordination.
-public struct LocalSource<Space: ContinuumKeySpace>: Sendable {
-    let operation: @Sendable () async throws -> Space.Snapshot?
-    let persistence:
-        (@Sendable (Space.Snapshot?) async throws -> Void)?
+import os
 
-    /// Creates a read-only local source.
-    ///
-    /// - Parameter operation: An operation returning the complete snapshot, or
-    ///   `nil` when this source has no snapshot.
+/// The backing store for one atomic ``Bucket`` snapshot.
+///
+/// Omit the source for an independent in-memory store per bucket or partition.
+/// A custom source supplies reads and writes for the whole snapshot. The
+/// published snapshot supplies synchronous observation and local mutation input.
+/// Local operations are serialized per bucket across suspension points.
+public struct LocalSource<Space: ContinuumKeySpace>: Sendable {
+    struct Access: Sendable {
+        let read: @Sendable () async throws -> Space.Snapshot?
+        let write: (@Sendable (Space.Snapshot?) async throws -> Void)?
+        let memory: OSAllocatedUnfairLock<Space.Snapshot?>?
+
+        init(
+            read: @escaping @Sendable () async throws -> Space.Snapshot?,
+            write: (@Sendable (Space.Snapshot?) async throws -> Void)?,
+            memory: OSAllocatedUnfairLock<Space.Snapshot?>? = nil
+        ) {
+            self.read = read
+            self.write = write
+            self.memory = memory
+        }
+    }
+
+    typealias Binding = (access: Access, initialSnapshot: Space.Snapshot?)
+
+    let bind: @Sendable (Space) -> Binding
+    let invalidationSignal: InvalidationSignal?
+
+    private init(
+        invalidationSignal: InvalidationSignal? = nil,
+        bind: @escaping @Sendable (Space) -> Binding
+    ) {
+        self.invalidationSignal = invalidationSignal
+        self.bind = bind
+    }
+
+    /// Creates a read-only source with legacy bucket publication behavior.
+    @available(*, deprecated, message: "Supply a persist: closure for a custom store, or use LocalSource.inMemory(initialValue:) for an in-memory seed.")
     public init(
         _ operation: @escaping @Sendable () async throws -> Space.Snapshot?
     ) {
-        self.operation = operation
-        persistence = nil
+        self.init { _ in (Access(read: operation, write: nil), nil) }
     }
 
-    /// Creates a readable and writable local source.
+    /// Creates a custom store for the bucket's complete snapshot.
     ///
-    /// The persistence operation receives the bucket's normalized atomic state.
-    /// `nil` means no snapshot is persisted; an empty indexed snapshot remains
-    /// a present, successfully established value. Remote results and explicit
-    /// bucket mutations write through to this operation. ``Bucket/reset()``
-    /// also removes writable local snapshots.
-    ///
-    /// ```swift
-    /// LocalSource {
-    ///     try await database.posts()
-    /// } persist: { posts in
-    ///     try await database.replacePosts(with: posts)
-    /// }
-    /// ```
+    /// Return `nil` for absence and `[]` for a stored empty collection. Writes
+    /// replace the complete normalized snapshot. A write of `nil` clears it.
+    /// Subsequent reads should reflect successful writes.
     ///
     /// - Parameters:
-    ///   - operation: An operation returning the complete snapshot, or `nil`
-    ///     when this source has no snapshot.
-    ///   - persistence: An operation replacing or removing the complete
-    ///     persisted snapshot.
+    ///   - operation: Reads the currently stored snapshot.
+    ///   - persistence: Replaces or removes the entire stored snapshot.
     public init(
         _ operation: @escaping @Sendable () async throws -> Space.Snapshot?,
         persist persistence:
             @escaping @Sendable (Space.Snapshot?) async throws -> Void
     ) {
-        self.operation = operation
-        self.persistence = persistence
+        self.init { _ in (Access(read: operation, write: persistence), nil) }
+    }
+
+    /// Creates an independent memory store for each bucket using this source.
+    ///
+    /// - Parameter initialValue: The snapshot to normalize, store, and publish at construction.
+    public static func inMemory(initialValue: Space.Snapshot? = nil) -> Self {
+        memory(initialValue: initialValue, invalidationSignal: nil)
+    }
+
+    /// Creates a memory store that resets the bucket on each event.
+    ///
+    /// - Parameters:
+    ///   - initialValue: The snapshot to normalize, store, and publish at construction.
+    ///   - invalidationSignal: Creates a sequence for each bucket's lifetime.
+    public static func inMemory<Events: AsyncSequence & Sendable>(
+        initialValue: Space.Snapshot? = nil,
+        invalidationSignal: @escaping @Sendable () -> Events
+    ) -> Self {
+        memory(initialValue: initialValue, invalidationSignal: InvalidationSignal(invalidationSignal))
+    }
+
+    private static func memory(
+        initialValue: Space.Snapshot?,
+        invalidationSignal: InvalidationSignal?
+    ) -> Self {
+        Self(invalidationSignal: invalidationSignal) { keySpace in
+            let snapshot = initialValue.map(keySpace.normalized)
+            let storage = OSAllocatedUnfairLock(initialState: snapshot)
+            let access = Access(
+                read: { storage.withLock { $0 } },
+                write: { snapshot in storage.withLock { $0 = snapshot } },
+                memory: storage
+            )
+            return (access, snapshot)
+        }
     }
 }

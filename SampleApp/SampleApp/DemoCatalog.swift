@@ -115,10 +115,10 @@ final class DemoCatalog {
         record(
             .request,
             title: "Refresh requested",
-            detail: "cachedThenRemote publishes cache, then requires a fresh remote snapshot."
+            detail: "localThenRemote publishes local data, then fetches a remote snapshot."
         )
         do {
-            try await products.load(using: .cachedThenRemote)
+            try await products.load(using: .localThenRemote)
             isFailureQueued = false
             record(
                 .success,

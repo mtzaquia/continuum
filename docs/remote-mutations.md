@@ -1,6 +1,22 @@
 # Mutate a bucket snapshot
 
-Declare a `Mutate` handler beside the bucket's sources. It receives the operation accepted by `mutate(_:)` and returns one `MutationPlan`. The handler is synchronous and nonthrowing. Put asynchronous or throwing work in the plan's closures. The bucket creates and executes the plan at the front of its mutation queue.
+## Choose a plan
+
+| Plan | Local input | When the local input is missing |
+| --- | --- | --- |
+| `.update` | Published snapshot | Skip `edit`. Run the paired `remote:` if supplied. |
+| `.update(id:)` | Entry in the published snapshot | Skip `edit`. Run the paired `remote:` if supplied. |
+| `.remote { … } apply: { … }` | Published snapshot or entry after the endpoint returns | Run the endpoint and skip `apply:`. |
+| `.remote { … }` | None | Run the endpoint. |
+| `.noChange` | None | Complete without calling an endpoint, writing, or superseding active reads. |
+
+When an edit is skipped, a supplied `remote:` still throws on failure. A successful response, including `.updated(value)`, is discarded and the plan returns `.completed`.
+
+Load a custom source to publish its snapshot before editing it. In-memory seeds publish at construction. A loaded `[]` is editable. Use whole-snapshot `update` to insert or remove entries, and return `nil` to clear the entire snapshot.
+
+## Declare a typed handler
+
+A `Mutate` handler maps an operation to a `MutationPlan` at the front of the mutation queue. The handler is synchronous and nonthrowing. Put asynchronous or throwing work in the plan's closures.
 
 ```swift
 enum PostEdit: Sendable {
@@ -25,11 +41,7 @@ try await posts.load()
 try await posts.mutate(.rename(postID, title: "Draft"))
 ```
 
-`.update(id:)` edits an indexed entry. `.update` edits the complete snapshot and can change several entries together. The bucket publishes the optimistic edit and writes it to writable local sources before starting `remote:`. If that write fails, the mutation throws, rolls back the edit, and skips the endpoint.
-
-Return `.acknowledged` to keep the already-written optimistic snapshot without a second write. Return `.updated(value)` to publish the server's entry or snapshot and attempt a second write. A server entry can change the edited entry's ID. Omit `remote:` for a local edit.
-
-An edit requires an established snapshot, including a loaded empty collection. An entry edit also requires that ID to be present. On a miss, the paired endpoint can still run, while publication and persistence for that edit are skipped. Return `.remote { … }` for a service action that only runs the endpoint. Return `.noChange` to complete the operation without calling an endpoint, changing the snapshot, writing to storage, or superseding active reads.
+When an edit runs, Continuum publishes and stores it before calling `remote:`. An edit or storage failure throws before the endpoint starts. Return `.acknowledged` to keep the optimistic write or `.updated(value)` to publish the confirmed value and attempt a second write. An indexed edit can change the entry's ID.
 
 ## Apply a remote response
 
@@ -48,11 +60,7 @@ Mutate { (edit: PostEdit) in
 }
 ```
 
-`apply:` receives the current snapshot or indexed entry first and the server response second. It runs synchronously after a successful response while the mutation owns the snapshot. Return `.update(value)` to publish and persist an edit or `.noChange` to keep the current value without publishing or writing it. A whole-snapshot edit can return `.update(nil)` to clear availability and storage.
-
-An unavailable snapshot or missing entry skips the local edit. A remote error throws to the caller before any local edit. If writing the confirmed value fails, the call returns the persistence failure with the confirmed value still visible. [Mutation results](#handle-mutation-results)
-
-The remote closure can return a response type that differs from the local model. For an endpoint returning `Void`, use the original request in the local transform, such as `apply: { post, _ in .update(post.renamed(to: title)) }`.
+`apply:` runs synchronously after a successful endpoint, while the mutation owns the snapshot. It receives the published snapshot or entry and the response. Return `.update(value)` to publish and store the result, `.update(nil)` to clear a whole snapshot, or `.noChange` to skip the write. The endpoint can return any response type, including `Void`.
 
 ## Annotate a typed bucket
 
@@ -76,11 +84,11 @@ try await favorites.mutate { mutation in
 }
 ```
 
-Return `nil` from the snapshot edit to clear availability. Return `[]` to keep an established empty collection. Use the mutation handle only during its invocation and await edits sequentially. If a later edit fails, rollback preserves the most recent snapshot that the server acknowledged or confirmed.
+Use the mutation handle during its invocation and await edits sequentially. Rollback returns to the last acknowledged or confirmed edit in the handler, or to the pre-mutation snapshot.
 
 ## Handle mutation results
 
-`mutate(_:)` returns `MutationResult`. Most operations return `.completed`, including endpoint-only actions. The bucket publishes a confirmed edit once, before writing it locally. This applies to `.updated(value)` and to remote-first plans with an `apply:` closure. If the confirmed write fails while the mutation owns the snapshot, the value stays visible and the call returns `.completedWithPersistenceFailure(error)` with the original storage error.
+`mutate(_:)` returns `MutationResult`. A successful operation returns `.completed`, including a skipped edit or an endpoint-only action. Continuum publishes confirmed edits before writing them locally. If that write fails while the mutation owns the snapshot, the confirmed value stays visible and the call returns `.completedWithPersistenceFailure(error)`.
 
 ```swift
 let result = try await posts.mutate(.rename(postID, title: "Draft"))
@@ -89,4 +97,4 @@ if case .completedWithPersistenceFailure(let error) = result {
 }
 ```
 
-The result is discardable. Handle failures before confirmation at the throwing call. Continuum restores unconfirmed edits in memory and attempts to restore persistence while the mutation owns the snapshot. A server request can have side effects even if its outcome is unknown. The bucket's `loadError` retains any previous load failure. [Operation ordering](operation-ordering.md) · [Persistence](persistence.md)
+Failures before confirmation throw. While the mutation owns the snapshot, Continuum rolls back unconfirmed edits and attempts to restore storage. Read mutation failures from the call result. `loadError` tracks full snapshot loads. [Operation ordering](operation-ordering.md) · [Persistence](persistence.md)

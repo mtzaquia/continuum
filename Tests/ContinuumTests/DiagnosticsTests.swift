@@ -23,11 +23,8 @@ struct DiagnosticsTests {
         let error = SensitiveError(secret: "never-log-me")
         let normalEvents: [ContinuumLogEvent] = [
             .loadRequested(identity, policy: .cached, established: false),
-            .loadRequestedWithoutSources(
-                identity,
-                policy: .cached,
-                established: false
-            ),
+            .freshnessWithoutRemote(identity, staleAfter: .seconds(30)),
+            .multipleLocalSources(identity, count: 2),
             .loadReturnedMemory(identity, count: 2, freshness: .unlimited),
             .loadRequiresValidation(identity, freshness: .unvalidated(staleAfter: .seconds(10))),
             .loadJoined(identity, activeOperationID: "AAAA1111"),
@@ -138,19 +135,15 @@ struct DiagnosticsTests {
         )
     }
 
-    @Test("Load warnings identify buckets without sources")
-    func sourceLessLoadWarningRendering() {
-        let event = ContinuumLogEvent.loadRequestedWithoutSources(
-            identity,
-            policy: .remote,
-            established: false
-        )
+    @Test("Freshness warnings identify local-only buckets")
+    func freshnessWithoutRemoteWarningRendering() {
+        let event = ContinuumLogEvent.freshnessWithoutRemote(identity, staleAfter: .seconds(30))
 
         #expect(
-            event.renderedMessage(operationID: "12ab34cd-more")
+            event.renderedMessage(operationID: nil)
                 == """
-                [load][op:12AB34CD] ⚠ requested load for source-less bucket \
-                bucket="posts" version=2 instance=FACE1234 policy=remote established=false
+                [lifecycle] ⚠ staleAfter=30.0s has no RemoteSource. \
+                freshness validation is disabled bucket="posts" version=2 instance=FACE1234
                 """
         )
     }
