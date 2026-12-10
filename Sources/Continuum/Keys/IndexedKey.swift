@@ -168,6 +168,24 @@ nonisolated public struct IndexedKey<
         return result
     }
 
+    /// Replaces an entry in a normalized snapshot. An existing destination index keeps its position.
+    func replacing(_ input: Index, with value: Value, in snapshot: [Value]) -> [Value] {
+        guard let position = snapshot.firstIndex(where: { indexOperation($0) == input }) else {
+            return snapshot
+        }
+
+        var result = snapshot
+        let destination = indexOperation(value)
+        if destination != input,
+           let destinationPosition = snapshot.firstIndex(where: { indexOperation($0) == destination }) {
+            result[destinationPosition] = value
+            result.remove(at: position)
+        } else {
+            result[position] = value
+        }
+        return result
+    }
+
     /// Removes one indexed value while preserving the remaining order.
     public func removing(
         _ input: Index,

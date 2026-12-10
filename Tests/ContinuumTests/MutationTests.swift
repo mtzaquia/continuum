@@ -58,6 +58,40 @@ struct MutationTests {
         ])
     }
 
+    @Test("Indexed edits preserve the replacement position and persist the resulting order",
+          arguments: IndexedEdit.allCases, [1, 4, 99])
+    func indexedReplacementOrder(edit: IndexedEdit, destination: Int) async throws {
+        let service = CardService()
+        let initial = [1, 2, 3, 4].map { Card(id: $0, name: "Original \($0)") }
+        let temporary = Card(id: -2, name: "Temporary")
+        let replacement = Card(id: destination, name: "Replacement")
+        let cards = Bucket(IndexedKey<Int, Card>("ordered-indexed-edit")) {
+            LocalSource { initial } persist: { await service.persist($0) }
+            Mutate { (edit: IndexedEdit) in
+                switch edit {
+                case .optimistic:
+                    .update(id: 2) { _ in replacement }
+                case .confirmed:
+                    .update(id: 2) { _ in temporary } remote: { .updated(replacement) }
+                case .remoteFirst:
+                    .remote(id: 2) { replacement } apply: { _, response in .update(response) }
+                }
+            }
+        }
+
+        try await cards.load()
+        try await cards.mutate(edit)
+
+        let expectedIDs = destination == 99 ? [1, 99, 3, 4] : [1, 3, 4]
+        #expect(cards.keys == expectedIDs)
+        #expect(cards[destination] == replacement)
+        let persistedIDs: [[Int]] = await service.events.compactMap { event in
+            guard case .persist(let snapshot) = event else { return nil }
+            return snapshot?.map(\.id)
+        }
+        #expect(persistedIDs == (edit == .confirmed ? [[1, -2, 3, 4], expectedIDs] : [expectedIDs]))
+    }
+
     @Test("A returned optional nil is an established snapshot")
     func optionalServerSnapshot() async throws {
         let bucket = Bucket(Key<Int?>("optional-response")) { LocalSource { .some(1) } }
@@ -534,6 +568,12 @@ struct MutationTests {
         case refresh
         case edit
         case persistence
+    }
+
+    enum IndexedEdit: CaseIterable, Sendable {
+        case optimistic
+        case confirmed
+        case remoteFirst
     }
 
     enum SnapshotClear: CaseIterable, Sendable {

@@ -242,19 +242,12 @@ public final class Mutation<Space: ContinuumKeySpace> {
         try await apply({ snapshot in
             guard let snapshot, let value = keySpace.value(for: id, in: snapshot) else { return nil }
             let updated = try edit(value)
-            let optimistic = replacing(id, with: updated, in: snapshot)
+            let optimistic = keySpace.replacing(id, with: updated, in: snapshot)
             let optimisticID = keySpace.input(for: updated)
             return Edit(snapshot: optimistic, confirmed: { confirmed in
-                self.replacing(optimisticID, with: confirmed, in: optimistic)
+                self.keySpace.replacing(optimisticID, with: confirmed, in: optimistic)
             })
         }, remote: remote)
-    }
-
-    private func replacing(
-        _ id: Space.Input, with value: Space.Value, in snapshot: Space.Snapshot
-    ) -> Space.Snapshot {
-        let base = keySpace.input(for: value) == id ? snapshot : keySpace.removing(id, from: snapshot)
-        return keySpace.storing(value, in: base)
     }
 
     private func apply<Response>(
@@ -305,7 +298,7 @@ public final class Mutation<Space: ContinuumKeySpace> {
         try await applyRemote(remote) { snapshot, response in
             guard let value = keySpace.value(for: id, in: snapshot),
                   case .update(let updated) = apply(value, response) else { return .noChange }
-            return .update(replacing(id, with: updated, in: snapshot))
+            return .update(keySpace.replacing(id, with: updated, in: snapshot))
         }
     }
 

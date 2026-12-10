@@ -43,7 +43,9 @@ try await posts.load()
 try await posts.mutate(.rename(postID, title: "Draft"))
 ```
 
-When an edit runs, Continuum publishes and stores it before calling `remote:`. An edit or storage failure throws before the endpoint starts. Return `.acknowledged` to keep the optimistic write or `.updated(value)` to publish the confirmed value and attempt a second write. An indexed edit can change the entry's ID.
+When an edit runs, Continuum publishes and stores it before calling `remote:`. An edit or storage failure throws before the endpoint starts. Return `.acknowledged` to keep the optimistic write or `.updated(value)` to publish the confirmed value and attempt a second write.
+
+An indexed edit that assigns a new ID keeps the edited entry's position. If the destination ID already exists, that entry keeps its position and takes the replacement value, and Continuum removes the old ID. The same rules apply to remote-first edits.
 
 ## Apply a remote response
 
