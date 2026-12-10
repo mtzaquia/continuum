@@ -327,8 +327,9 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     /// The latest full snapshot load failure, including persistence during a load.
     ///
     /// A full snapshot retry retains the previous error until it settles.
-    /// Automatic local hits with a published snapshot and entry loads preserve
-    /// it. Reset clears it.
+    /// Automatic local hits with a published snapshot preserve it, except when
+    /// a local-only bucket recovers from ``ContinuumError/missingRemoteSource(namespace:)``.
+    /// Entry loads preserve it. Reset clears it.
     /// Page failures appear in ``pagination``.
     /// Compositions report this failure through ``Composition/error``.
     public private(set) var loadError: (any Error)?
@@ -998,6 +999,7 @@ private extension Bucket {
         }
         let memoryHit = reusePublished ? snapshot : persistence.inMemorySnapshot
         if let memoryHit {
+            if hasMissingRemoteSourceError { loadError = nil }
             continuumDebug(
                 .loadReturnedMemory(
                     logIdentity,
@@ -1248,6 +1250,13 @@ private extension Bucket {
         return error
     }
 
+    private var hasMissingRemoteSourceError: Bool {
+        guard remoteSource == nil,
+              case .missingRemoteSource(let namespace)? = loadError as? ContinuumError
+        else { return false }
+        return namespace == keySpace.namespace
+    }
+
     func nextGeneration() -> UInt {
         localInFlight?.cancel()
         localInFlight = nil
@@ -1301,7 +1310,7 @@ private extension Bucket {
                     paginationCheckpoint = outcome.pages
                     pageFailure = nil
                     loadError = nil
-                } else if !isLoaded {
+                } else if !isLoaded || hasMissingRemoteSourceError {
                     loadError = nil
                 }
                 latestUpdate = .result(.success(outcome.snapshot))

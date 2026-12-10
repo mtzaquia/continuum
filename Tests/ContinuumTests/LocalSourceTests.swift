@@ -153,6 +153,30 @@ struct LocalSourceTests {
         #expect(await store.value == nil)
     }
 
+    @Test("A successful local load clears a missing remote source error", arguments: [false, true], [LoadPolicy.automatic, .local])
+    func localSuccessClearsMissingRemoteSource(inMemory: Bool, recoveryPolicy: LoadPolicy) async throws {
+        let store = Store(1)
+        let bucket = Bucket(Key<Int>("local.recover-missing-remote")) {
+            if inMemory {
+                LocalSource.inMemory(initialValue: 1)
+            } else {
+                LocalSource { await store.value } persist: { await store.write($0) }
+            }
+        }
+
+        #expect(try await bucket.load() == 1)
+        await #expect(throws: ContinuumError.self) { try await bucket.load(using: .remote) }
+        guard case .missingRemoteSource? = bucket.loadError as? ContinuumError else {
+            Issue.record("Expected a missing remote source error")
+            return
+        }
+        #expect(bucket.value == 1)
+
+        await store.write(2)
+        #expect(try await bucket.load(using: recoveryPolicy) == (inMemory ? 1 : 2))
+        #expect(bucket.loadError == nil)
+    }
+
     @Test("Local loading reads custom storage and skips remote validation")
     func readsCustomSource() async throws {
         let store = Store(1)

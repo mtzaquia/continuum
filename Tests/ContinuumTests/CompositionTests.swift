@@ -273,6 +273,34 @@ struct CompositionTests {
         #expect(composition.error == nil)
     }
 
+    @Test("A composition forwards strict remote policies and recovers on an automatic load",
+          arguments: [LoadPolicy.remote, .localThenRemote])
+    func strictRemotePolicyRecoversWithAutomatic(policy: LoadPolicy) async {
+        let local = Bucket(Key<Int>("composition.strict.local")) {
+            LocalSource.inMemory(initialValue: 1)
+        }
+        let remote = Bucket(Key<Int>("composition.strict.remote")) {
+            RemoteSource { 2 }
+        }
+        let composition = Composition {
+            Input(local)
+            Input(remote)
+        } transform: { $0 + $1 }
+
+        await composition.load(using: policy)
+        #expect(success(composition.latest) == 3)
+        guard case .missingRemoteSource("composition.strict.local")? =
+            (composition.error as? CompositionError)?.errors.first as? ContinuumError
+        else {
+            Issue.record("Expected the local bucket to report a missing remote source")
+            return
+        }
+
+        await composition.load()
+        #expect(success(composition.latest) == 3)
+        #expect(composition.error == nil)
+    }
+
     @Test("Required source failures block output and optional failures do not cancel siblings")
     func actionErrors() async {
         var siblingFinished = false
