@@ -50,7 +50,7 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
     private enum Lookup {
         case pending(UUID, Task<Void, Never>)
         case resolved(Related)
-        case failed((any Error)?)
+        case failed(any Error)
 
         func cancel() {
             if case .pending(_, let task) = self { task.cancel() }
@@ -199,7 +199,7 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
             do {
                 result = .resolved(try await relatedBucket.load(id: id))
             } catch {
-                result = .failed(error is CancellationError ? nil : error)
+                result = .failed(error)
             }
             guard let self, !Task.isCancelled,
                   case .pending(let current, _) = lookups[id], current == request else { return }

@@ -152,6 +152,45 @@ struct RelationshipInputTests {
         #expect(screen.error == nil)
     }
 
+    @Test("A superseded relationship lookup reports cancellation and waits for an explicit retry")
+    func supersededLookup() async throws {
+        let lookups = EntryLookups()
+        let authors = makeAuthors(lookups)
+        try await authors.load()
+        let posts = Bucket(Key<[Post]>("resolved.superseded")) {
+            LocalSource.inMemory(initialValue: [Post(authorID: 2)])
+        }
+        let screen = Composition {
+            Input(posts).resolving(\.authorID, from: authors)
+        } transform: { $0 }
+
+        let loading = Task { await screen.load() }
+        await lookups.waitForCalls(1)
+        try await authors.mutate { mutation in
+            try await mutation.update { $0 }
+        }
+        await lookups.finish(2, with: .success("Obsolete"))
+        await loading.value
+
+        let failure = try #require(screen.error as? CompositionError)
+        #expect(failure.errors.first is CancellationError)
+        guard case .result(.failure) = screen.latest else {
+            Issue.record("Expected the unresolved pair to fail")
+            return
+        }
+        #expect(!screen.isLoading)
+        #expect(authors.loadError == nil)
+        #expect(await lookups.calls == [2])
+
+        let retry = Task { await screen.load() }
+        await lookups.waitForCalls(2)
+        await lookups.finish(2, with: .success("Retried"))
+        await retry.value
+
+        #expect(snapshot(screen.latest)?.related[2]?.name == "Retried")
+        #expect(screen.error == nil)
+    }
+
     @Test("A composition load waits for the current page and keeps lookups for IDs already in flight")
     func pageArrivesDuringLoad() async throws {
         let lookups = EntryLookups()
