@@ -337,12 +337,12 @@ struct LocalSourceTests {
         #expect(bucket[2]?.name == "Replacement")
     }
 
-    @Test("Automatic and local-then-remote loads re-read the custom source")
+    @Test("An automatic load re-reads the custom source before refreshing when validation is due")
     func readsBeforeRefreshing() async throws {
         let store = Store(1)
         let (started, request) = AsyncStream<Void>.makeStream()
         let (response, deliver) = AsyncStream<Int>.makeStream()
-        let bucket = Bucket(Key<Int>("local.refresh")) {
+        let bucket = Bucket(Key<Int>("local.refresh"), staleAfter: .zero) {
             LocalSource { await store.value } persist: { await store.write($0) }
             RemoteSource {
                 request.yield(())
@@ -352,11 +352,9 @@ struct LocalSourceTests {
             }
         }
 
-        #expect(try await bucket.load() == 1)
-        await store.write(2)
-        #expect(try await bucket.load() == 2)
+        #expect(try await bucket.load(using: .local) == 1)
         await store.write(3)
-        let refresh = Task { try await bucket.load(using: .localThenRemote) }
+        let refresh = Task { try await bucket.load() }
         for await _ in started {}
         #expect(bucket.value == 3)
         #expect(try await bucket.load(using: .local) == 3)

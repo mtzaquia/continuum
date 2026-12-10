@@ -3,6 +3,62 @@ import Testing
 
 @Suite("Operation ordering", .timeLimit(.minutes(1)))
 struct OperationOrderingTests {
+    @Test("Cancelled snapshot callers receive cancellation while their load finishes publishing",
+          arguments: [LoadPolicy.automatic, .local, .remote])
+    func cancelledSnapshotCaller(policy: LoadPolicy) async throws {
+        let source = OperationGate<Int>()
+        let bucket = Bucket(Key<Int>("ordering.cancelled-snapshot-caller"), staleAfter: policy == .automatic ? .zero : nil) {
+            if policy != .remote {
+                LocalSource { await source.wait() } persist: { _ in }
+            }
+            if policy == .automatic {
+                RemoteSource { 8 }
+            } else if policy == .remote {
+                RemoteSource { await source.wait() }
+            }
+        }
+
+        let caller = Task { try await bucket.load(using: policy) }
+        await source.started()
+        caller.cancel()
+        await source.finish(7)
+
+        await #expect(throws: CancellationError.self) { try await caller.value }
+        #expect(bucket.value == (policy == .automatic ? 8 : 7))
+        #expect(!bucket.isLoading)
+        #expect(bucket.loadError == nil)
+    }
+
+    @Test("Cancelling both callers of a shared page leaves its publication intact")
+    func cancelledPageCallers() async throws {
+        let source = OperationGate<[Int]>()
+        let (joining, didRequestJoin) = AsyncStream<Void>.makeStream()
+        let bucket = Bucket(IndexedKey<Int, Int>("ordering.cancelled-page-callers", indexedBy: { $0 })) {
+            RemoteSource {
+                Page(values: [1], next: 2)
+            } nextPage: { _ in
+                Page(values: await source.wait(), next: Optional<Int>.none)
+            }
+        }
+        try await bucket.load()
+        let first = Task { try await bucket.loadNext() }
+        await source.started()
+        let second = Task {
+            didRequestJoin.finish()
+            return try await bucket.loadNext()
+        }
+        for await _ in joining {}
+
+        first.cancel()
+        second.cancel()
+        await source.finish([2])
+
+        await #expect(throws: CancellationError.self) { try await first.value }
+        await #expect(throws: CancellationError.self) { try await second.value }
+        #expect(bucket.values == [1, 2])
+        #expect(!bucket.hasNextPage)
+    }
+
     @Test("An obsolete disk write completes before reset clears persistence")
     func resetFencesPersistence() async throws {
         let disk = OrderedDisk()

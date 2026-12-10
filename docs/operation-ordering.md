@@ -6,7 +6,6 @@ Each bucket, including each selected partition, owns its operation order. Memory
 | --- | --- |
 | `.automatic` | Waits for mutations and resets. Reuses memory, shares active snapshot work, or reads the local source while other reads continue. A miss or stale snapshot can start a remote replacement that supersedes earlier fetches and local reads. |
 | `.local` | Waits for mutations and resets, then reads the local source. An active refresh can finish independently. |
-| `.localThenRemote` | Waits for mutations and resets, then supersedes active paging and shares or starts a load that reaches remote. The local phase can coexist with earlier reads. The remote phase supersedes earlier fetches and local reads. |
 | `.remote` | Waits for pending mutations and resets, then supersedes active reads. |
 | `load(id:using:)` | An automatic load can return a published entry immediately. Fetches wait for mutations and initial loading. They share work per ID unless `.remote` replaces it. Reconciliation uses the mutation queue and supersedes active pages while preserving the cursor. |
 | `loadNext()` and `loadPrevious()` | Wait for mutations, resets, and initial loading, then use the committed snapshot and links. Concurrent requests in the same direction share work. An opposite request with a destination supersedes the active page. |
@@ -19,7 +18,7 @@ A writable source can finish a write after cancellation. The bucket waits for it
 
 ## Understand cancellation
 
-A caller cancelling its wait leaves a shared snapshot or page flight running. Reset, a mutation that starts a snapshot edit, or forced remote loading supersedes reads as described above. After reset, callers awaiting the earlier load receive `CancellationError`.
+Cancelling a caller leaves shared snapshot, page, and entry loads running. Once the shared load settles, the cancelled caller throws `CancellationError`. Reset, a mutation that starts a snapshot edit, or forced remote loading can supersede earlier reads. After reset, callers awaiting the earlier load receive `CancellationError`.
 
 Cancelling a mutation rolls back unconfirmed edits while the mutation owns the snapshot. Cancelling a reset restores its previous state while it still owns it. Both calls throw `CancellationError` and may finish restoring storage after cancellation. An endpoint already in progress can still produce a server side effect.
 

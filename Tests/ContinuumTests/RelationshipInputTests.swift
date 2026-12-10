@@ -105,9 +105,8 @@ struct RelationshipInputTests {
         #expect(callsAfterEdit.sorted() == [2, 3])
     }
 
-    @Test("A complete cached relationship publishes during refresh and stays visible through final lookups",
-          arguments: [LoadPolicy.localThenRemote, .automatic])
-    func publishesCachedPairDuringRefresh(policy: LoadPolicy) async throws {
+    @Test("A complete cached relationship publishes during refresh and stays visible through final lookups")
+    func publishesCachedPairDuringRefresh() async throws {
         let lookups = EntryLookups()
         let authors = makeAuthors(lookups)
         try await authors.load()
@@ -127,7 +126,7 @@ struct RelationshipInputTests {
             Input(posts).resolving(\.authorID, from: authors)
         } transform: { $0 }
 
-        let loading = Task { await screen.load(using: policy) }
+        let loading = Task { await screen.load() }
         for await _ in refreshing {}
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await waitUntil { snapshot(screen.latest) != nil } }

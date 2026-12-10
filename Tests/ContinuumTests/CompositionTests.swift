@@ -707,6 +707,9 @@ struct CompositionTests {
         await parent.load(using: .cachedThenRemote)
         #expect(policies == [.cachedThenRemote])
         #expect(success(parent.latest) == 9)
+
+        await parent.load(using: .localThenRemote)
+        #expect(policies == [.cachedThenRemote, .remote])
     }
 
     @Test("A bucket still loads through the public source contract")

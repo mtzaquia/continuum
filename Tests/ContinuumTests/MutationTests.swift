@@ -287,7 +287,7 @@ struct MutationTests {
     }
 
     @Test("A remote refresh keeps the confirmed edit visible until its snapshot is stored",
-          arguments: [LoadPolicy.automatic, .localThenRemote])
+          arguments: [LoadPolicy.automatic, .remote])
     func remoteRefreshProtectsUnpersistedConfirmation(policy: LoadPolicy) async throws {
         let store = ConfirmationStore()
         let (loading, didStartLoad) = AsyncStream<Void>.makeStream()

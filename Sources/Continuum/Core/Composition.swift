@@ -135,7 +135,7 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     /// Independent sources load concurrently. Observe failures through
     /// ``error`` or ``latest``.
     ///
-    /// - Parameter policy: The policy forwarded unchanged to each source.
+    /// - Parameter policy: The policy applied to each source.
     public func load(using policy: LoadPolicy = .automatic) async {
         await SourceLoadContext.load(self, using: policy)
     }

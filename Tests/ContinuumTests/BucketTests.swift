@@ -998,8 +998,8 @@ struct BucketTests {
         #expect(labels.loadError is ContinuumError)
     }
 
-    @Test("A remote load skips established memory and local snapshots")
-    func remoteLoading() async throws {
+    @Test("A remote load skips established memory and local snapshots", arguments: [LoadPolicy.remote, .localThenRemote])
+    func remoteLoading(policy: LoadPolicy) async throws {
         let local = Counter()
         let remote = Counter()
         let labels = Bucket(TestData.labels) {
@@ -1013,8 +1013,8 @@ struct BucketTests {
             }
         }
 
-        try await labels.load(using: .remote)
-        let snapshot = try await labels.load(using: .remote)
+        try await labels.load(using: policy)
+        let snapshot = try await labels.load(using: policy)
 
         #expect(snapshot?.map(\.text) == ["remote"])
         #expect(await local.value == 0)

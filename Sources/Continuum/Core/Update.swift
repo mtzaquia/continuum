@@ -102,7 +102,7 @@ final class SourceLoadContext: Sendable {
     let policy: LoadPolicy
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    private init(policy: LoadPolicy) { self.policy = policy }
+    private init(policy: LoadPolicy) { self.policy = policy.effectivePolicy }
 
     @MainActor
     static func load(_ source: any LoadableSource, using policy: LoadPolicy) async {

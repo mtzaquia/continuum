@@ -6,14 +6,13 @@ Use `try await bucket.load(using:)` for the whole snapshot and `try await bucket
 | --- | --- | --- |
 | `.automatic` | Read `LocalSource`. Fetch remotely on a miss or when validation is due, if a remote source exists. | Use the published entry or fetch it with `loadEntry:`. |
 | `.local` | Read `LocalSource`. Return `nil` on a miss. | Read `LocalSource`. Throw `missingLocalData` if the entry is absent. |
-| `.localThenRemote` | Require a remote source. Publish any local hit, then fetch remotely. | Fetch with `loadEntry:`. |
 | `.remote` | Fetch directly from the remote source, replacing active reads. | Replace an active fetch for that ID and fetch with `loadEntry:`. |
 
 An empty collection is a local hit. An optional payload that itself is `nil` is a hit when returned as `.some(nil)`. A local read error throws. A snapshot miss that ends locally returns `nil`. When the bucket publishes that miss, `latest` becomes `.reset` and `loadError` is cleared. A `.local` read can also return while an active refresh owns publication.
 
-For full snapshots, `.remote` and `.localThenRemote` throw `missingRemoteSource` if a remote source is absent. Continuum stores full remote results before publishing them.
+For full snapshots, `.remote` throws `missingRemoteSource` if a remote source is absent. Continuum stores full remote results before publishing them. The deprecated `.localThenRemote` policy behaves like `.remote`. Use `.automatic` with `staleAfter` to show cached data before a remote refresh.
 
-Explicitly requiring a nonoptional snapshot selects the deprecated overload, which throws on a miss. The deprecated `.cached` and `.cachedThenRemote` policies can reuse the published snapshot. Prefer `.automatic` and `.localThenRemote` to read the backing source. [Legacy sources](persistence.md#migrate-older-sources)
+Explicitly requiring a nonoptional snapshot selects the deprecated overload, which throws on a miss. The deprecated `.cached` and `.cachedThenRemote` policies can reuse the published snapshot. Use `.automatic` for normal loads, or `.local` to explicitly read the backing source. [Legacy sources](persistence.md#migrate-older-sources)
 
 ## Refresh stale snapshots
 

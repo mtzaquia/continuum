@@ -68,7 +68,7 @@ final class DemoCatalog {
         let remote = DemoRemote()
         self.remote = remote
 
-        products = Bucket(CatalogData.products) {
+        products = Bucket(CatalogData.products, staleAfter: .zero) {
             LocalSource {
                 await cache.load()
             } persist: { snapshot in
@@ -115,10 +115,10 @@ final class DemoCatalog {
         record(
             .request,
             title: "Refresh requested",
-            detail: "localThenRemote publishes local data, then fetches a remote snapshot."
+            detail: "An automatic load with zero freshness publishes cached data, then validates it remotely."
         )
         do {
-            try await products.load(using: .localThenRemote)
+            try await products.load()
             isFailureQueued = false
             record(
                 .success,

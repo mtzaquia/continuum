@@ -110,8 +110,8 @@ public extension PaginationMode where Snapshot: RangeReplaceableCollection {
 /// The remote loading capability for one atomic ``Bucket`` snapshot.
 ///
 /// A bucket accepts at most one remote source. Automatic loads reach it on a
-/// local miss or when remote validation is due. ``LoadPolicy/localThenRemote``
-/// reads locally before fetching. ``LoadPolicy/remote`` starts with this source.
+/// local miss or when remote validation is due. Due validation can publish
+/// a local snapshot first. ``LoadPolicy/remote`` starts with this source.
 /// The bucket stores successful results in its local source before publication.
 nonisolated public struct RemoteSource<
     Space: ContinuumKeySpace

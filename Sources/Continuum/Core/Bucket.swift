@@ -424,7 +424,9 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     public func load(
         using policy: LoadPolicy = .automatic
     ) async throws -> Space.Snapshot? {
-        try await ContinuumLogContext.withOperation {
+        try Task.checkCancellation()
+        let policy = policy.effectivePolicy
+        return try await ContinuumLogContext.withOperation {
             continuumDebug(
                 .loadRequested(
                     logIdentity,
@@ -437,13 +439,11 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
                 return try await loadAutomatic(reusePublished: persistence.usesLegacyPublication)
             case .local:
                 return try await loadLocal()
-            case .localThenRemote:
-                return try await loadLocalThenRemote(reusePublished: false)
             case .cached:
                 return try await loadAutomatic(reusePublished: true)
             case .cachedThenRemote:
                 return try await loadLocalThenRemote(reusePublished: true)
-            case .remote:
+            case .remote, .localThenRemote:
                 return try await loadRemote()
             }
         }
@@ -1053,9 +1053,7 @@ private extension Bucket {
     func loadLocal() async throws -> Space.Snapshot? {
         try await waitForMutations()
         let task = localInFlight ?? makeLocalFlight()
-        let value = try await task.value
-        try Task.checkCancellation()
-        return value
+        return try loadResult(await task.result)
     }
 
     private func makeLocalFlight() -> Task<Space.Snapshot?, any Error> {
@@ -1227,7 +1225,7 @@ private extension Bucket {
             guard mutationEpoch == initialFlight.epoch else { throw CancellationError() }
             guard generation == flight.generation else {
                 if let replacement = completedLoad {
-                    return try replacement.get()
+                    return try loadResult(replacement)
                 }
                 guard let replacement = inFlight else { throw CancellationError() }
                 flight = replacement
@@ -1235,7 +1233,7 @@ private extension Bucket {
             }
 
             // Consecutive local flights can share a generation.
-            guard inFlight?.task == flight.task else { return try result.get() }
+            guard inFlight?.task == flight.task else { return try loadResult(result) }
 
             if flight.plan.readsLocal, case .success(let local) = result, remoteSource != nil,
                local == nil || inFlight?.continuesToRemote == true {
@@ -1251,8 +1249,13 @@ private extension Bucket {
             }
 
             finishLoad(result, flight: flight)
-            return try result.get()
+            return try loadResult(result)
         }
+    }
+
+    private func loadResult<Value>(_ result: Result<Value, any Error>) throws -> Value {
+        try Task.checkCancellation()
+        return try result.get()
     }
 
     func missingRemoteSource() -> ContinuumError {
@@ -1391,7 +1394,7 @@ private extension Bucket {
             continuumDebug(.paginationJoined(
                 logIdentity, activeOperationID: current.operationID, direction: direction.rawValue
             ))
-            return try await current.task.value
+            return try loadResult(await current.task.result)
         }
 
         guard let pages = paginationCheckpoint, let establishedSnapshot = snapshot else {
@@ -1421,7 +1424,7 @@ private extension Bucket {
             current.task.cancel()
         }
         let flight = makePageFlight(direction, fetch: fetch, applying: mode, to: establishedSnapshot)
-        return try await flight.task.value
+        return try loadResult(await flight.task.result)
     }
 
     private func makePageFlight(
@@ -1536,7 +1539,10 @@ public extension Bucket {
         if policy == .local {
             try await waitForMutations()
             let generation = generation
-            let snapshot = try await persistence.read()
+            let result: Result<Space.Snapshot?, any Error>
+            do { result = .success(try await persistence.read()) }
+            catch { result = .failure(error) }
+            let snapshot = try loadResult(result)
             guard self.generation == generation else { throw CancellationError() }
             guard let snapshot, let value = keySpace.value(for: id, in: keySpace.normalized(snapshot)) else {
                 throw ContinuumError.missingLocalData(namespace: keySpace.namespace)
@@ -1581,8 +1587,6 @@ public extension Bucket {
             entryTasks[id] = EntryFlight(task: task)
         }
         defer { if entryTasks[id]?.task == task { entryTasks[id] = nil } }
-        let value = try await task.value
-        try Task.checkCancellation()
-        return value
+        return try loadResult(await task.result)
     }
 }

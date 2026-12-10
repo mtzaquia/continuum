@@ -31,8 +31,8 @@ public enum LoadPolicy: Sendable {
     /// An absent entry throws `ContinuumError.missingLocalData`.
     case local
 
-    /// Requires a remote source. Snapshot loads publish any local hit before
-    /// fetching and storing the remote result. Entry loads use `loadEntry:`.
+    /// Alias for ``remote``.
+    @available(*, deprecated, message: "Use .automatic with staleAfter to load local data and validate remotely, or .remote to force a remote load.")
     case localThenRemote
 
     /// Loads directly from remote. Supersedes active snapshot reads or a
@@ -44,13 +44,20 @@ public enum LoadPolicy: Sendable {
     case cached
 
     /// Reuses a published snapshot for the local phase of a remote refresh.
-    @available(*, deprecated, message: "Use .localThenRemote to read the local source before refreshing.")
+    @available(*, deprecated, message: "Use .automatic with staleAfter to load local data and validate remotely, or .remote to force a remote load.")
     case cachedThenRemote
 }
 
 internal extension LoadPolicy {
+    var effectivePolicy: Self {
+        switch self {
+        case .localThenRemote: .remote
+        default: self
+        }
+    }
+
     /// Shared replacement decision for snapshot and entry loading.
-    var replacesActiveLoad: Bool { self == .remote }
+    var replacesActiveLoad: Bool { effectivePolicy == .remote }
 
     var reusesPublishedEntry: Bool {
         switch self {

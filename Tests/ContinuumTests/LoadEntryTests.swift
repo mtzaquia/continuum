@@ -117,8 +117,9 @@ struct LoadEntryTests {
         #expect(bucket.values == [Entry(1, "new"), Entry(2, "new")])
     }
 
-    @Test("Remote entry loads supersede same-ID work without cancelling other IDs")
-    func remoteReplacement() async throws {
+    @Test("Remote entry loads supersede same-ID work without cancelling other IDs",
+          arguments: [LoadPolicy.remote, .localThenRemote])
+    func remoteReplacement(policy: LoadPolicy) async throws {
         let gate = Gate()
         let bucket = gatedBucket(gate)
         try await bucket.load()
@@ -127,7 +128,7 @@ struct LoadEntryTests {
         let oldContinuation = gate.pending.removeValue(forKey: 1)!
         let other = Task { try await bucket.load(id: 2, using: .remote) }
         await until { gate.calls.count == 2 }
-        let replacement = Task { try await bucket.load(id: 1, using: .remote) }
+        let replacement = Task { try await bucket.load(id: 1, using: policy) }
         await until { gate.calls.count == 3 }
         gate.finish(1)
         #expect(try await replacement.value == Entry(1, "new"))
