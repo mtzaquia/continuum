@@ -84,6 +84,12 @@ nonisolated public protocol ContinuumKeySpace: Hashable, Sendable {
     func removing(_ input: Input, from snapshot: Snapshot?) -> Snapshot?
 }
 
+/// A key space whose snapshot contains individually indexed entries.
+///
+/// Conform custom collection key spaces to expose the bucket's collection
+/// accessors. Return the indices and values in corresponding storage order.
+nonisolated public protocol IndexedKeySpace: ContinuumKeySpace {}
+
 /// The internal entry selector used by a singleton ``Key``.
 ///
 /// Callers do not construct this value. It appears publicly only as the input

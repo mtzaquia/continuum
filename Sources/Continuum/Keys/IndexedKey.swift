@@ -36,7 +36,7 @@ public typealias IdentifiedKey<Value: Sendable & Identifiable> = IndexedKey<Valu
 nonisolated public struct IndexedKey<
     Index: Hashable & Sendable,
     Value: Sendable
->: ContinuumKeySpace {
+>: IndexedKeySpace {
     /// The index type that selects one value.
     public typealias Input = Index
 

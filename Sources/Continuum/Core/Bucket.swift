@@ -375,44 +375,6 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         value(for: input)
     }
 
-    /// The stored inputs in insertion order.
-    public var keys: [Space.Input] {
-        guard let snapshot else { return [] }
-        return keySpace.inputs(in: snapshot)
-    }
-
-    /// The stored values in insertion order.
-    public var values: [Space.Value] {
-        guard let snapshot else { return [] }
-        return keySpace.values(in: snapshot)
-    }
-
-    /// The stored key-value pairs in insertion order.
-    ///
-    /// The returned array is an observation-tracked snapshot.
-    public var elements: [(key: Space.Input, value: Space.Value)] {
-        guard let snapshot else { return [] }
-        return zip(
-            keySpace.inputs(in: snapshot),
-            keySpace.values(in: snapshot)
-        ).map { key, value in
-            (key: key, value: value)
-        }
-    }
-
-    /// The number of values in the current snapshot.
-    public var count: Int {
-        values.count
-    }
-
-    /// Whether the current snapshot contains no values.
-    ///
-    /// Use ``isLoaded`` to distinguish a successful empty snapshot from a
-    /// bucket that has not established a snapshot.
-    public var isEmpty: Bool {
-        values.isEmpty
-    }
-
     /// The current observable result or reset, initially `.reset`.
     ///
     /// An established snapshot remains a success when a full load fails. Read
@@ -592,6 +554,46 @@ public extension Bucket where Space.Input == SingletonInput {
     /// The current singleton value without starting a load.
     var value: Space.Value? {
         value(for: .shared)
+    }
+}
+
+public extension Bucket where Space: IndexedKeySpace {
+    /// The stored inputs in storage order.
+    var keys: [Space.Input] {
+        guard let snapshot else { return [] }
+        return keySpace.inputs(in: snapshot)
+    }
+
+    /// The stored values in storage order.
+    var values: [Space.Value] {
+        guard let snapshot else { return [] }
+        return keySpace.values(in: snapshot)
+    }
+
+    /// The stored key-value pairs in storage order.
+    ///
+    /// The returned array is an observation-tracked snapshot.
+    var elements: [(key: Space.Input, value: Space.Value)] {
+        guard let snapshot else { return [] }
+        return zip(
+            keySpace.inputs(in: snapshot),
+            keySpace.values(in: snapshot)
+        ).map { key, value in
+            (key: key, value: value)
+        }
+    }
+
+    /// The number of entries in the current snapshot.
+    var count: Int {
+        values.count
+    }
+
+    /// Whether the bucket currently exposes no entries.
+    ///
+    /// Use ``isLoaded`` to distinguish a successful empty snapshot from a
+    /// bucket that has not established a snapshot.
+    var isEmpty: Bool {
+        values.isEmpty
     }
 }
 

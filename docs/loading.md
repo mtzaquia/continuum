@@ -50,6 +50,8 @@ An entry fetch requires `loadEntry:` and the response must match the requested I
 | `pagination` | Track continuation progress and availability. |
 | `pagination.error` | Observe failures from loading or persisting a page. Use `nextPageError` or `previousPageError` to observe only one direction. |
 
+Indexed buckets expose `keys`, `values`, `elements`, `count`, and `isEmpty`. A `Key<Value>` bucket exposes its snapshot through `value`, even when `Value` is a collection. For a `Key<[Item]>`, use `value?.isEmpty` or `value?.count` to inspect the array, and `isLoaded` to check whether a snapshot exists. Custom collection key spaces can expose the same accessors by conforming to `IndexedKeySpace`.
+
 A failed refresh throws and keeps an established snapshot visible. Publishing a local hit clears a previous local read error or `missingRemoteSource` and preserves a remote load error. A load that reuses memory also clears `missingRemoteSource`. A successful remote refresh clears the load error. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)
 
 To load several sources together, use [`Composition.load(using:)`](composition.md#load-the-composition).
