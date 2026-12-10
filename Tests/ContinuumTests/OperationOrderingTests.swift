@@ -78,6 +78,114 @@ struct OperationOrderingTests {
         #expect(await disk.writes == [4, 2, 2])
     }
 
+    @Test("Mutations that skip snapshot edits let the active load publish", arguments: NonEditingPlan.allCases)
+    func nonEditingMutationKeepsActiveLoad(_ plan: NonEditingPlan) async throws {
+        let source = OperationGate<[Int]>()
+        let bucket = Bucket(IndexedKey<Int, Int>("ordering.non-editing", indexedBy: { $0 })) {
+            LocalSource.inMemory(initialValue: plan == .declinedEdit ? [1] : nil)
+            RemoteSource { await source.wait() }
+            Mutate { (plan: NonEditingPlan) in
+                switch plan {
+                case .endpointOnly:
+                    .remote {}
+                case .skippedUpdate:
+                    .update(id: 1) { value in
+                        Issue.record("Expected to skip the edit while the bucket was unloaded")
+                        return value
+                    } remote: {
+                        .updated(3)
+                    }
+                case .declinedEdit:
+                    .remote { 3 } apply: { snapshot, _ in
+                        #expect(snapshot == [1])
+                        return .noChange
+                    }
+                }
+            }
+        }
+        let composition = Composition { Input(bucket) } transform: { $0.count }
+        let policy: LoadPolicy = plan == .declinedEdit ? .remote : .automatic
+        let loading = Task { await composition.load(using: policy) }
+        await source.started()
+
+        try await bucket.mutate(plan)
+        #expect(bucket.isLoading)
+        #expect(bucket.isLoaded == (plan == .declinedEdit))
+
+        await source.finish([1, 2])
+        await loading.value
+        #expect(bucket.values == [1, 2])
+        #expect(composition.error == nil)
+        guard case .result(.success(2)) = composition.latest else {
+            Issue.record("Expected the active load to publish its result")
+            return
+        }
+    }
+
+    @Test("A remote-first edit supersedes an active load only when applying its response", arguments: [false, true])
+    func remoteFirstEditOverlapsLoad(loadFinishesFirst: Bool) async throws {
+        let source = OperationGate<Int>()
+        let endpoint = OperationGate<Int>()
+        let bucket = Bucket(Key<Int>("ordering.remote-first")) {
+            LocalSource.inMemory(initialValue: 1)
+            RemoteSource { await source.wait() }
+            Mutate { (_: Int) in
+                .remote { await endpoint.wait() } apply: { snapshot, response in
+                    .update(snapshot + response)
+                }
+            }
+        }
+        let load = Task { try await bucket.load(using: .remote) }
+        await source.started()
+        let mutation = Task { try await bucket.mutate(0) }
+        await endpoint.started()
+        #expect(bucket.isLoading)
+
+        if loadFinishesFirst {
+            await source.finish(2)
+            let loaded = await load.result
+            await endpoint.finish(10)
+            _ = try await mutation.value
+            #expect(try loaded.get() == 2)
+            #expect(bucket.value == 12)
+        } else {
+            await endpoint.finish(10)
+            let edited = await mutation.result
+            await source.finish(2)
+            _ = try edited.get()
+            await #expect(throws: CancellationError.self) { try await load.value }
+            #expect(bucket.value == 11)
+        }
+    }
+
+    @Test("A failed edit restores the snapshot that loaded before the edit began")
+    func rollbackKeepsSnapshotPublishedDuringMutation() async throws {
+        let source = OperationGate<Int>()
+        let endpoint = OperationGate<Void>()
+        let disk = OrderedDisk()
+        let bucket = Bucket(Key<Int>("ordering.rollback-after-load")) {
+            LocalSource { await disk.value } persist: { await disk.write($0) }
+            RemoteSource { await source.wait() }
+        }
+        let load = Task { try await bucket.load(using: .remote) }
+        await source.started()
+        let mutation = Task {
+            try await bucket.mutate { mutation in
+                await endpoint.wait()
+                try await mutation.update { $0 + 1 } remote: { throw EditFailure.rejected }
+            }
+        }
+        await endpoint.started()
+        await source.finish(2)
+        let loaded = await load.result
+        await endpoint.finish(())
+
+        await #expect(throws: EditFailure.rejected) { try await mutation.value }
+        #expect(try loaded.get() == 2)
+        #expect(bucket.value == 2)
+        #expect(await disk.writes == [2, 3, 2])
+    }
+
     @Test("A load from before reset cannot adopt the next session's snapshot")
     func resetFencesReadReplacement() async throws {
         let oldSource = OperationGate<Int>()
@@ -362,6 +470,15 @@ struct OperationOrderingTests {
             Issue.record("Expected the retry to publish the new snapshot")
             return
         }
+    }
+    enum NonEditingPlan: CaseIterable, Sendable {
+        case endpointOnly
+        case skippedUpdate
+        case declinedEdit
+    }
+
+    private enum EditFailure: Error {
+        case rejected
     }
 }
 

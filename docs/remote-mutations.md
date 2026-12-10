@@ -12,6 +12,8 @@
 
 When an edit is skipped, a supplied `remote:` still throws on failure. A successful response, including `.updated(value)`, is discarded and the plan returns `.completed`.
 
+Endpoint-only actions and skipped edits leave active reads running. If an endpoint changes server data, call `load(using: .remote)` after the action to fetch a fresh snapshot.
+
 Load a custom source to publish its snapshot before editing it. In-memory seeds publish at construction. A loaded `[]` is editable. Use whole-snapshot `update` to insert or remove entries, and return `nil` to clear the entire snapshot.
 
 ## Declare a typed handler
@@ -60,7 +62,7 @@ Mutate { (edit: PostEdit) in
 }
 ```
 
-`apply:` runs synchronously after a successful endpoint, while the mutation owns the snapshot. It receives the published snapshot or entry and the response. Return `.update(value)` to publish and store the result, `.update(nil)` to clear a whole snapshot, or `.noChange` to skip the write. The endpoint can return any response type, including `Void`.
+`apply:` runs synchronously after a successful endpoint. It receives the snapshot or entry published at that point and the response. Return `.update(value)` to publish and store the result, `.update(nil)` to clear a whole snapshot, or `.noChange` to skip the write. The endpoint can return any response type, including `Void`.
 
 ## Annotate a typed bucket
 
@@ -84,7 +86,7 @@ try await favorites.mutate { mutation in
 }
 ```
 
-Use the mutation handle during its invocation and await edits sequentially. Rollback returns to the last acknowledged or confirmed edit in the handler, or to the pre-mutation snapshot.
+Use the mutation handle during its invocation and await edits sequentially. Rollback returns to the last acknowledged or confirmed edit in the handler, or to the snapshot before the first edit.
 
 ## Handle mutation results
 

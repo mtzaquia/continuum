@@ -479,7 +479,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     /// Failures roll back unconfirmed edits while the operation owns the
     /// snapshot. Reset cancels queued mutations and revokes a running
     /// handler's ownership. Its endpoint can still finish.
-    /// A ``MutationPlan/noChange`` plan lets active reads continue.
+    /// Active reads continue until the mutation begins its first snapshot edit.
     ///
     /// - Returns: The completion result. If the server confirmed the edit and
     ///   writing its response failed, the confirmed snapshot remains visible
@@ -616,7 +616,7 @@ public extension Bucket {
     ///
     /// Concurrent calls for the same cursor share one source operation. Page
     /// work waits for pending mutations and resets before capturing its base
-    /// snapshot; a later mutation supersedes an active page.
+    /// snapshot. A later mutation supersedes an active page when it begins editing.
     /// A request in the opposite direction supersedes the active page if it has
     /// a destination. When there is no next cursor, this method returns the
     /// current snapshot without starting source work.
@@ -713,11 +713,12 @@ private extension Bucket {
 
     private struct MutationOwnership {
         let epoch: UInt
-        let generation: UInt
+        let generation: UInt?
     }
 
     private func ownsState(_ ownership: MutationOwnership) -> Bool {
-        mutationEpoch == ownership.epoch && generation == ownership.generation
+        guard mutationEpoch == ownership.epoch else { return false }
+        return ownership.generation.map { $0 == generation } ?? true
     }
 
     private func requireCurrent(_ ownership: MutationOwnership) throws {
@@ -832,11 +833,8 @@ private extension Bucket {
         epoch: UInt,
         _ operation: (Mutation<Space>) async throws -> Void
     ) async throws -> MutationResult {
-        logSupersededWork(replacement: BucketMutationKind.mutate.rawValue)
-        supersedeSourceWork()
-        loading = false
-        let ownership = MutationOwnership(epoch: epoch, generation: generation)
-        var rollbackPoint = snapshotCheckpoint
+        var ownership = MutationOwnership(epoch: epoch, generation: nil)
+        var rollbackPoint: SnapshotCheckpoint?
         var hasUnconfirmedEdit = false
         var storedRollbackPoint: Space.Snapshot?
 
@@ -848,6 +846,7 @@ private extension Bucket {
                 guard let self, ownsState(ownership) else { throw CancellationError() }
 
                 let snapshot: Space.Snapshot?
+                let isOptimistic: Bool
                 switch publication {
                 case .acknowledged:
                     rollbackPoint = snapshotCheckpoint
@@ -855,20 +854,32 @@ private extension Bucket {
                     return
                 case .optimistic(let optimistic):
                     try Task.checkCancellation()
+                    snapshot = optimistic
+                    isOptimistic = true
+                case .confirmed(let confirmed):
+                    snapshot = confirmed
+                    isOptimistic = false
+                }
+
+                if ownership.generation == nil {
+                    // A read may have published while the handler was awaiting its endpoint.
+                    rollbackPoint = snapshotCheckpoint
+                    logSupersededWork(replacement: BucketMutationKind.mutate.rawValue)
+                    supersedeSourceWork()
+                    loading = false
+                    ownership = MutationOwnership(epoch: epoch, generation: generation)
+                }
+
+                if isOptimistic {
                     if !hasUnconfirmedEdit {
-                        storedRollbackPoint = try await localCheckpoint(fallback: rollbackPoint.update.snapshot)
+                        storedRollbackPoint = try await localCheckpoint(fallback: rollbackPoint?.update.snapshot)
                         try requireCurrent(ownership)
                     }
-                    snapshot = optimistic
-                    hasUnconfirmedEdit = true
-                case .confirmed(let confirmed):
+                } else if snapshot != nil, hasUnconfirmedEdit, self.snapshot == nil {
                     // A replacement can restore the page cursor hidden by an optimistic clear.
-                    if confirmed != nil, hasUnconfirmedEdit, self.snapshot == nil {
-                        paginationCheckpoint = rollbackPoint.pagination
-                    }
-                    snapshot = confirmed
-                    hasUnconfirmedEdit = false
+                    paginationCheckpoint = rollbackPoint?.pagination
                 }
+                hasUnconfirmedEdit = isOptimistic
 
                 let normalized = snapshot.map(keySpace.normalized)
                 publishMutation(normalized)
@@ -890,8 +901,7 @@ private extension Bucket {
         } catch {
             mutation.invalidate()
             let failure: any Error = Task.isCancelled ? CancellationError() : error
-            guard ownsState(ownership) else { throw failure }
-            if hasUnconfirmedEdit {
+            if hasUnconfirmedEdit, let rollbackPoint {
                 await rollback(to: rollbackPoint, storedSnapshot: .some(storedRollbackPoint), ownership: ownership)
             }
             throw failure
