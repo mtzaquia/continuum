@@ -50,6 +50,6 @@ An entry fetch requires `loadEntry:` and the response must match the requested I
 | `pagination` | Track continuation progress and availability. |
 | `pagination.error` | Observe failures from loading or persisting a page. Use `nextPageError` or `previousPageError` to observe only one direction. |
 
-A failed refresh throws and keeps an established snapshot visible. Its `loadError` stays visible during a retry, including when a local hit is published. A successful remote refresh clears it. On a local-only bucket, a successful automatic local load clears `missingRemoteSource`. An automatic local hit with an established publication preserves other load errors. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)
+A failed refresh throws and keeps an established snapshot visible. Publishing a local hit clears a previous local read error or `missingRemoteSource` and preserves a remote load error. A load that reuses memory also clears `missingRemoteSource`. A successful remote refresh clears the load error. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)
 
 To load several sources together, use [`Composition.load(using:)`](composition.md#load-the-composition).

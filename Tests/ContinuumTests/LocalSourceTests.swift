@@ -177,6 +177,54 @@ struct LocalSourceTests {
         #expect(bucket.loadError == nil)
     }
 
+    @Test("A local hit preserves a remote load error until a remote refresh succeeds",
+          arguments: [LoadPolicy.automatic, .local], [false, true])
+    func localHitPreservesRemoteError(policy: LoadPolicy, alreadyLoaded: Bool) async throws {
+        let local = Store(1)
+        let remote = Store<Int>(nil)
+        let bucket = Bucket(Key<Int>("local.preserves-remote-error")) {
+            LocalSource { await local.value } persist: { await local.write($0) }
+            RemoteSource {
+                guard let value = await remote.value else { throw Failure.rejected }
+                return value
+            }
+        }
+
+        if alreadyLoaded { try await bucket.load() }
+        await #expect(throws: Failure.rejected) { try await bucket.load(using: .remote) }
+        await local.write(2)
+        #expect(try await bucket.load(using: policy) == 2)
+        #expect(bucket.value == 2)
+        #expect(bucket.loadError as? Failure == .rejected)
+
+        await remote.write(3)
+        #expect(try await bucket.load(using: .remote) == 3)
+        #expect(bucket.loadError == nil)
+    }
+
+    @Test("A successful local read clears a previous local read error",
+          arguments: [LoadPolicy.automatic, .local], [LoadPolicy.automatic, .local])
+    func localReadClearsLocalError(failedPolicy: LoadPolicy, recoveryPolicy: LoadPolicy) async throws {
+        let store = Store(1)
+        let bucket = Bucket(Key<Int>("local.clears-local-error")) {
+            LocalSource {
+                guard let value = await store.value else { throw Failure.rejected }
+                return value
+            } persist: { await store.write($0) }
+        }
+
+        try await bucket.load()
+        await store.write(nil)
+        await #expect(throws: Failure.rejected) { try await bucket.load(using: failedPolicy) }
+        #expect(bucket.value == 1)
+        #expect(bucket.loadError as? Failure == .rejected)
+
+        await store.write(2)
+        #expect(try await bucket.load(using: recoveryPolicy) == 2)
+        #expect(bucket.value == 2)
+        #expect(bucket.loadError == nil)
+    }
+
     @Test("Local loading reads custom storage and skips remote validation")
     func readsCustomSource() async throws {
         let store = Store(1)

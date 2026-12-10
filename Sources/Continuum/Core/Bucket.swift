@@ -72,6 +72,19 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         }
     }
 
+    private enum LoadFailure {
+        case local(any Error)
+        case remote(any Error)
+        case missingRemoteSource(ContinuumError)
+
+        var error: any Error {
+            switch self {
+            case .local(let error), .remote(let error): error
+            case .missingRemoteSource(let error): error
+            }
+        }
+    }
+
     private enum LoadPlan {
         case automatic
         case localThenRemote
@@ -122,6 +135,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     public let keySpace: Space
 
     private var loading = false
+    private var loadFailure: LoadFailure?
     private var pageFailure: PageFailure?
     private var loadingPageDirection: PageDirection?
 
@@ -334,13 +348,13 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
 
     /// The latest full snapshot load failure, including persistence during a load.
     ///
-    /// A full snapshot retry retains the previous error until it settles.
-    /// Automatic local hits with a published snapshot preserve it, except when
-    /// a local-only bucket recovers from ``ContinuumError/missingRemoteSource(namespace:)``.
-    /// Entry loads preserve it. Reset clears it.
+    /// Publishing a local hit clears a local read error or
+    /// ``ContinuumError/missingRemoteSource(namespace:)`` and preserves a remote
+    /// load error. A load that reuses memory also clears a missing-source error.
+    /// Entry loads preserve the error. Reset clears it.
     /// Page failures appear in ``pagination``.
     /// Compositions report this failure through ``Composition/error``.
-    public private(set) var loadError: (any Error)?
+    public var loadError: (any Error)? { loadFailure?.error }
 
     /// The bucket's loading error as an update source.
     @available(*, deprecated, renamed: "loadError")
@@ -536,13 +550,13 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         try Task.checkCancellation()
         let queued = ContinuumLogContext.withOperation {
             let previousSnapshot = snapshotCheckpoint
-            let previousLoadError = loadError
+            let previousLoadFailure = loadFailure
 
             logSupersededWork(replacement: BucketMutationKind.resetLocal.rawValue)
             supersedeMutations()
             supersedeSourceWork()
             let ownership = MutationOwnership(epoch: mutationEpoch, generation: generation)
-            loadError = nil
+            loadFailure = nil
             publishMutation(nil)
 
             return enqueue(kind: .resetLocal) { [self] _ in
@@ -562,7 +576,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
                 } catch {
                     guard ownsState(ownership) else { throw CancellationError() }
                     let failure: any Error = Task.isCancelled ? CancellationError() : error
-                    loadError = previousLoadError
+                    loadFailure = previousLoadFailure
                     await rollback(to: previousSnapshot, storedSnapshot: storedSnapshot, ownership: ownership)
                     throw failure
                 }
@@ -683,10 +697,10 @@ private extension Bucket {
         )
     }
 
-    private func publishFailure(_ error: any Error) {
+    private func publishFailure(_ failure: LoadFailure) {
         loading = false
-        loadError = error
-        latestUpdate = snapshot.map { .result(.success($0)) } ?? .result(.failure(error))
+        loadFailure = failure
+        latestUpdate = snapshot.map { .result(.success($0)) } ?? .result(.failure(failure.error))
     }
 
     var currentOperationID: String {
@@ -1021,7 +1035,7 @@ private extension Bucket {
         }
         let memoryHit = reusePublished || hasUnpersistedConfirmation ? snapshot : persistence.inMemorySnapshot
         if let memoryHit {
-            if hasMissingRemoteSourceError { loadError = nil }
+            if case .missingRemoteSource? = loadFailure { loadFailure = nil }
             continuumDebug(
                 .loadReturnedMemory(
                     logIdentity,
@@ -1032,7 +1046,7 @@ private extension Bucket {
             return memoryHit
         }
         if hasUnpersistedConfirmation {
-            if hasMissingRemoteSourceError { publishLocalMiss() }
+            if case .missingRemoteSource? = loadFailure { publishLocalMiss() }
             return nil
         }
 
@@ -1076,12 +1090,11 @@ private extension Bucket {
             if mayPublish, publicationRevision == revision, inFlight == nil, pageInFlight == nil {
                 switch result {
                 case .success(.some(let snapshot)):
-                    loadError = nil
-                    latestUpdate = .result(.success(snapshot))
+                    publishLocalHit(snapshot)
                 case .success(nil):
                     publishLocalMiss()
                 case .failure(let error):
-                    publishFailure(error)
+                    publishFailure(.local(error))
                     logLoadFailure(error, operation: "load")
                 }
             }
@@ -1092,9 +1105,19 @@ private extension Bucket {
         return task
     }
 
+    private func publishLocalHit(_ snapshot: Space.Snapshot) {
+        switch loadFailure {
+        case .local?, .missingRemoteSource?:
+            loadFailure = nil
+        case .remote?, nil:
+            break
+        }
+        latestUpdate = .result(.success(snapshot))
+    }
+
     private func publishLocalMiss() {
         loading = false
-        loadError = nil
+        loadFailure = nil
         if case .reset = latestUpdate { return }
         publishMutation(nil)
     }
@@ -1264,7 +1287,7 @@ private extension Bucket {
         )
 
         if inFlight == nil {
-            publishFailure(error)
+            publishFailure(.missingRemoteSource(error))
         }
 
         continuumDebug(
@@ -1275,13 +1298,6 @@ private extension Bucket {
             )
         )
         return error
-    }
-
-    private var hasMissingRemoteSourceError: Bool {
-        guard remoteSource == nil,
-              case .missingRemoteSource(let namespace)? = loadError as? ContinuumError
-        else { return false }
-        return namespace == keySpace.namespace
     }
 
     func nextGeneration(preservingWaitingEntries: Bool = false) {
@@ -1304,7 +1320,7 @@ private extension Bucket {
     }
 
     private func publishCached(_ snapshot: Space.Snapshot, operationID: String) {
-        latestUpdate = .result(.success(snapshot))
+        publishLocalHit(snapshot)
         ContinuumLogContext.withOperationID(operationID) {
             continuumDebug(
                 .cachedSnapshotPublished(
@@ -1334,11 +1350,11 @@ private extension Bucket {
                     lastRemoteLoad = now()
                     paginationCheckpoint = outcome.pages
                     pageFailure = nil
-                    loadError = nil
-                } else if !isLoaded || hasMissingRemoteSourceError {
-                    loadError = nil
+                    loadFailure = nil
+                    latestUpdate = .result(.success(outcome.snapshot))
+                } else {
+                    publishLocalHit(outcome.snapshot)
                 }
-                latestUpdate = .result(.success(outcome.snapshot))
                 continuumDebug(.loadCompleted(
                     logIdentity,
                     origin: outcome.origin.debugName,
@@ -1348,7 +1364,7 @@ private extension Bucket {
             case .success(nil):
                 publishLocalMiss()
             case .failure(let error):
-                publishFailure(error)
+                publishFailure(flight.plan.readsLocal ? .local(error) : .remote(error))
                 logLoadFailure(error, operation: "load")
             }
         }
