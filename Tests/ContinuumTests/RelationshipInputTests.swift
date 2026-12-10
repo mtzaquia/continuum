@@ -105,6 +105,53 @@ struct RelationshipInputTests {
         #expect(callsAfterEdit.sorted() == [2, 3])
     }
 
+    @Test("A complete cached relationship publishes during refresh and stays visible through final lookups",
+          arguments: [LoadPolicy.localThenRemote, .automatic])
+    func publishesCachedPairDuringRefresh(policy: LoadPolicy) async throws {
+        let lookups = EntryLookups()
+        let authors = makeAuthors(lookups)
+        try await authors.load()
+        let (refreshing, didStartRefresh) = AsyncStream<Void>.makeStream()
+        let (resume, allowRefreshToFinish) = AsyncStream<Void>.makeStream()
+        defer { allowRefreshToFinish.finish() }
+
+        let posts = Bucket(Key<[Post]>("resolved.cached-refresh"), staleAfter: .zero) {
+            LocalSource { [Post(authorID: 1)] } persist: { _ in }
+            RemoteSource {
+                didStartRefresh.finish()
+                for await _ in resume {}
+                return [Post(authorID: 2)]
+            }
+        }
+        let screen = Composition {
+            Input(posts).resolving(\.authorID, from: authors)
+        } transform: { $0 }
+
+        let loading = Task { await screen.load(using: policy) }
+        for await _ in refreshing {}
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await waitUntil { snapshot(screen.latest) != nil } }
+            group.addTask { try? await Task.sleep(for: .seconds(2)) }
+            _ = await group.next()
+            group.cancelAll()
+        }
+        #expect(snapshot(screen.latest)?.root.map(\.authorID) == [1])
+        #expect(snapshot(screen.latest)?.related[1]?.name == "Local")
+        #expect(screen.isLoading)
+
+        allowRefreshToFinish.finish()
+        await lookups.waitForCalls(1)
+        #expect(await lookups.calls == [2])
+        #expect(snapshot(screen.latest)?.root.map(\.authorID) == [1])
+        #expect(screen.isLoading)
+        await lookups.finish(2, with: .success("Remote"))
+        await loading.value
+
+        #expect(snapshot(screen.latest)?.root.map(\.authorID) == [2])
+        #expect(snapshot(screen.latest)?.related[2]?.name == "Remote")
+        #expect(!screen.isLoading)
+    }
+
     @Test("A failed page lookup retains the complete feed and retries without moving the cursor")
     func retriesCurrentPage() async throws {
         let lookups = EntryLookups()

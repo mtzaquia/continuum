@@ -132,7 +132,6 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
             finishWaiting()
             return false
         case .result(.success(let elements)):
-            guard rootLoad == nil else { return false }
             let entries = Dictionary(uniqueKeysWithValues: relatedValues.map {
                 (relatedBucket.keySpace.input(for: $0), $0)
             })
@@ -151,8 +150,11 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
     private func resolve(_ elements: [Element], available: [ID: Related], explicit: Bool) -> Bool {
         var seen: Set<ID> = []
         let ids = elements.map { $0[keyPath: key] }.filter { seen.insert($0).inserted }
-        for id in Array(lookups.keys) where !seen.contains(id) || available[id] != nil {
-            lookups.removeValue(forKey: id)?.cancel()
+        let rootIsLoading = rootLoad != nil
+        if !rootIsLoading {
+            for id in Array(lookups.keys) where !seen.contains(id) || available[id] != nil {
+                lookups.removeValue(forKey: id)?.cancel()
+            }
         }
 
         var entries: [ID: Related] = [:]
@@ -171,7 +173,7 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
             case .failed(let error) where !explicit:
                 if firstError == nil { firstError = error }
             default:
-                if !waitsAfterRelatedReset {
+                if !rootIsLoading, !waitsAfterRelatedReset {
                     startLookup(id)
                     pending = true
                 }
@@ -179,15 +181,15 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
         }
 
         guard !pending else { return true }
-        if let firstError {
-            resolutionError = firstError
-            if latest.snapshot == nil { latest = .result(.failure(firstError)) }
-        } else if entries.count == ids.count {
+        if entries.count == ids.count {
             waitsAfterRelatedReset = false
             resolutionError = nil
             latest = .result(.success(.init(root: elements, related: entries)))
+        } else if !rootIsLoading, let firstError {
+            resolutionError = firstError
+            if latest.snapshot == nil { latest = .result(.failure(firstError)) }
         }
-        finishWaiting()
+        if !rootIsLoading { finishWaiting() }
         return false
     }
 
