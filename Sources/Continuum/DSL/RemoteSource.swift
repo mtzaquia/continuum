@@ -81,16 +81,8 @@ nonisolated public struct PaginationMode<Snapshot: Sendable>: Sendable {
         _ collection: WritableKeyPath<Snapshot, [Element]> & Sendable,
         indexedBy index: KeyPath<Element, Index> & Sendable
     ) -> Self {
-        appending(collection, indexedBy: index, preservingSiblingFields: true)
-    }
-
-    fileprivate static func appending<Element: Sendable, Index: Hashable & SendableMetatype>(
-        _ collection: WritableKeyPath<Snapshot, [Element]> & Sendable,
-        indexedBy index: KeyPath<Element, Index> & Sendable,
-        preservingSiblingFields: Bool
-    ) -> Self {
         Self(allowsPreviousPage: false) { current, incoming in
-            var result = preservingSiblingFields ? current : incoming
+            var result = current
             result[keyPath: collection] = orderedUniqueValues(
                 current[keyPath: collection] + incoming[keyPath: collection],
                 indexedBy: { $0[keyPath: index] }
@@ -197,58 +189,7 @@ nonisolated public struct RemoteSource<
         self.loadEntry = loadEntry
     }
 
-    /// Loads pages and accumulates one nested collection within the snapshot.
-    ///
-    /// Each incoming page supplies the fields outside the collection. Within
-    /// the collection, each index keeps its first position and latest value.
-    ///
-    /// - Parameters:
-    ///   - collection: The writable path of the collection that accumulates across pages.
-    ///   - index: The stable index of each accumulated entry.
-    ///   - firstPage: The operation that returns the initial page.
-    ///   - loadEntry: An optional lookup for individual indexed entries.
-    ///   - nextPage: The operation that fetches a page using the preceding cursor.
-    @available(
-        *, deprecated,
-        message: "Use pagination: .appending(_:indexedBy:) to accumulate while preserving sibling fields from the current snapshot."
-    )
-    public init<Element: Sendable, Index: Hashable & Sendable, Cursor: Sendable>(
-        accumulating collection: WritableKeyPath<Space.Snapshot, [Element]> & Sendable,
-        indexedBy index: KeyPath<Element, Index> & Sendable,
-        _ firstPage: @escaping @Sendable () async throws -> Page<Space.Snapshot, Cursor>,
-        loadEntry: (@Sendable (Space.Input) async throws -> Space.Value)? = nil,
-        nextPage: @escaping @Sendable (Cursor) async throws -> Page<Space.Snapshot, Cursor>
-    ) {
-        self.init(accumulating: collection, indexedBy: index, firstPage, loadEntry: loadEntry, page: nextPage)
-    }
 
-    /// Loads pages and accumulates one nested collection within the snapshot.
-    ///
-    /// Each incoming page supplies the fields outside the collection. Within
-    /// the collection, each index keeps its first position and latest value.
-    ///
-    /// - Parameters:
-    ///   - collection: The writable path of the collection that accumulates across pages.
-    ///   - index: The stable index of each accumulated entry.
-    ///   - firstPage: The operation that returns the initial page.
-    ///   - loadEntry: An optional lookup for individual indexed entries.
-    ///   - page: The operation that fetches the page identified by a next cursor.
-    @available(
-        *, deprecated,
-        message: "Use pagination: .appending(_:indexedBy:) to accumulate while preserving sibling fields from the current snapshot."
-    )
-    public init<Element: Sendable, Index: Hashable & Sendable, Cursor: Sendable>(
-        accumulating collection: WritableKeyPath<Space.Snapshot, [Element]> & Sendable,
-        indexedBy index: KeyPath<Element, Index> & Sendable,
-        _ firstPage: @escaping @Sendable () async throws -> Page<Space.Snapshot, Cursor>,
-        loadEntry: (@Sendable (Space.Input) async throws -> Space.Value)? = nil,
-        page: @escaping @Sendable (Cursor) async throws -> Page<Space.Snapshot, Cursor>
-    ) {
-        let pagination = PaginationMode<Space.Snapshot>.appending(
-            collection, indexedBy: index, preservingSiblingFields: false
-        )
-        self.init(pagination: pagination, firstPage, loadEntry: loadEntry, page: page)
-    }
 }
 
 private nonisolated func remoteSnapshot<

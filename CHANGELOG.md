@@ -1,5 +1,35 @@
 # Changelog
 
+## 3.0.0-beta.1
+
+Continuum 3.0 gives each bucket one writable local source, adds backward navigation for replacing pagination, and removes deprecated APIs.
+
+### Added
+
+- Use `.local` to read the backing store explicitly. Full snapshot loads return an optional, so a local miss can return `nil`. Indexed entry loads can also read directly from the store. [Loading guide](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.1/docs/loading.md)
+- Use replacing pagination to navigate forward and backward through whole snapshots or nested fields. Appending pagination grows collections and preserves sibling fields when it updates a nested collection. [Pagination guide](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.1/docs/pagination.md)
+
+### Changed
+
+- Each bucket or partition uses one writable local source. With no source declared, it gets an independent in-memory store. Automatic loads use the backing source and fetch remotely on a miss or when freshness requires validation. [Persistence guide](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.1/docs/persistence.md)
+- Cancelling a caller leaves shared load work running. The cancelled caller throws once that work settles. Automatic local hits and mutations that make no edit let concurrent reads continue. [Operation ordering](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.1/docs/operation-ordering.md)
+
+### Fixed
+
+- Relationship inputs publish a complete cached result during a refresh and surface superseded unresolved lookups through the composition’s error.
+- Server-confirmed edits stay published after a local write fails, including edits that clear the snapshot. Indexed edits that change an entry’s ID preserve its position when the replacement ID is new.
+- A local hit preserves a prior remote load error. A successful local load can clear a `missingRemoteSource` error so a composition can recover after a strict remote load.
+
+### Migration notes
+
+- Replace `.cached` with `.automatic`. Replace `.cachedThenRemote` with `.automatic` and `staleAfter: .zero` to refresh on every call while showing local data, or use `.remote` to fetch directly. Handle the optional result from `bucket.load()`. If you adopted `.localThenRemote` from an earlier development build, use `.remote` to keep its final behavior.
+- Replace a read-only `LocalSource` or multiple local sources with one writable `LocalSource { … } persist: { … }`. Use `.inMemory(initialValue:)` for a seed. Move standalone invalidation into `.inMemory(invalidationSignal:)`, or call `reset()` explicitly for a custom store.
+- Use `loadError` on buckets and load state. Compositions and external `UpdateSource` conformers still expose `error`. Convert two-argument `Mutate` handlers to one-argument handlers that return a `MutationPlan`.
+- Replace `RemoteSource(accumulating:indexedBy:…)` with `RemoteSource(pagination: .appending(…, indexedBy: …), …)`. The first page establishes sibling fields, and later pages update the selected collection.
+- `keys`, `values`, `elements`, `count`, and `isEmpty` are available on indexed buckets. For a singleton holding a collection, inspect `value?.isEmpty` or `value?.count` and use `isLoaded` to check snapshot availability.
+
+[Full changelog](https://github.com/mtzaquia/continuum/compare/v2.1.0...v3.0.0-beta.1)
+
 ## 2.1.0
 
 Typed mutation plans support optimistic and remote-first edits. Compositions can update error presentation while retaining the same value.

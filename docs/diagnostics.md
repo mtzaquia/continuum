@@ -45,6 +45,6 @@ snapshot counts, policies, and error type names. They exclude model values,
 partition keys, cursors, payloads, and free-form error descriptions. Use stable
 schema names rather than user-entered text for namespaces.
 
-Optional diagnostics are compiled out of Release builds. Configuring `staleAfter` with a local-only bucket or supplying multiple local sources emits a configuration warning at every diagnostic level.
+Optional diagnostics are compiled out of Release builds. Configuring `staleAfter` with a local-only bucket emits a configuration warning at every diagnostic level.
 
 [Loading](loading.md) · [Operation ordering](operation-ordering.md)

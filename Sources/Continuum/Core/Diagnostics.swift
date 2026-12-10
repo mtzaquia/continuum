@@ -117,7 +117,6 @@ nonisolated enum ContinuumLogEvent {
         established: Bool
     )
     case freshnessWithoutRemote(BucketLogIdentity, staleAfter: Duration)
-    case multipleLocalSources(BucketLogIdentity, count: Int)
     case loadReturnedMemory(BucketLogIdentity, count: Int, freshness: SnapshotFreshness)
     case loadRequiresValidation(BucketLogIdentity, freshness: SnapshotFreshness)
     case loadJoined(BucketLogIdentity, activeOperationID: String)
@@ -193,7 +192,6 @@ nonisolated enum ContinuumLogEvent {
             .trace
         case .loadRequested,
              .freshnessWithoutRemote,
-             .multipleLocalSources,
              .loadReturnedMemory,
              .loadRequiresValidation,
              .loadJoined,
@@ -218,7 +216,7 @@ nonisolated enum ContinuumLogEvent {
 
     var category: String {
         switch self {
-        case .bucketConfigured, .freshnessWithoutRemote, .multipleLocalSources:
+        case .bucketConfigured, .freshnessWithoutRemote:
             "lifecycle"
         case .loadRequested,
              .loadReturnedMemory,
@@ -258,7 +256,7 @@ nonisolated enum ContinuumLogEvent {
         switch self {
         case .bucketConfigured:
             "•"
-        case .freshnessWithoutRemote, .multipleLocalSources:
+        case .freshnessWithoutRemote:
             "⚠"
         case .loadRequested,
              .localSourceStarted,
@@ -328,8 +326,6 @@ nonisolated enum ContinuumLogEvent {
             staleAfter=\(continuumSeconds(staleAfter)) has no RemoteSource. \
             freshness validation is disabled \(bucket.rendered)
             """
-        case .multipleLocalSources(let bucket, let count):
-            "configured \(count) LocalSources. Combine them into one LocalSource \(bucket.rendered)"
         case .loadReturnedMemory(let bucket, let count, let freshness):
             "returned established memory \(bucket.rendered) count=\(count) \(freshness.rendered)"
         case .loadRequiresValidation(let bucket, let freshness):
@@ -591,12 +587,6 @@ private nonisolated extension LoadPolicy {
             "automatic"
         case .local:
             "local"
-        case .localThenRemote:
-            "local-then-remote"
-        case .cached:
-            "cached"
-        case .cachedThenRemote:
-            "cached-then-remote"
         case .remote:
             "remote"
         }

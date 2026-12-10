@@ -66,13 +66,18 @@ public protocol UpdateSource<Snapshot>: AnyObject, Observable {
 }
 
 public extension UpdateSource {
-    var error: (any Error)? { nil }
+    var error: (any Error)? { (self as? any SnapshotLoadErrorSource)?.loadError }
 
     func load(using policy: LoadPolicy) async {
         if let source = self as? any LoadableSource {
             await SourceLoadContext.load(source, using: policy)
         }
     }
+}
+
+@MainActor
+protocol SnapshotLoadErrorSource: AnyObject {
+    var loadError: (any Error)? { get }
 }
 
 // Keeps invalidation visible when Observation coalesces a reset and its replacement.
@@ -102,7 +107,7 @@ final class SourceLoadContext: Sendable {
     let policy: LoadPolicy
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    private init(policy: LoadPolicy) { self.policy = policy.effectivePolicy }
+    private init(policy: LoadPolicy) { self.policy = policy }
 
     @MainActor
     static func load(_ source: any LoadableSource, using policy: LoadPolicy) async {

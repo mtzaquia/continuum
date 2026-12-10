@@ -94,7 +94,7 @@ struct MutationTests {
 
     @Test("A returned optional nil is an established snapshot")
     func optionalServerSnapshot() async throws {
-        let bucket = Bucket(Key<Int?>("optional-response")) { LocalSource { .some(1) } }
+        let bucket = Bucket(Key<Int?>("optional-response")) { LocalSource.testStore { .some(1) } }
         try await bucket.load()
 
         try await bucket.mutate { mutation in
@@ -113,7 +113,7 @@ struct MutationTests {
     @Test("Mutations keep a prior load failure visible")
     func preservesLoadError() async throws {
         let bucket = Bucket(Key<Int>("mutation-load-error")) {
-            LocalSource { 1 }
+            LocalSource.testStore { 1 }
             RemoteSource { throw Failure.refresh }
         }
         try await bucket.load()
@@ -332,7 +332,7 @@ struct MutationTests {
 
     @Test("A later failure rolls back only unconfirmed edits in a live handler")
     func rollbackKeepsAcknowledgedEdit() async throws {
-        let bucket = Bucket(Key<Int>("confirmed-checkpoint")) { LocalSource { 1 } }
+        let bucket = Bucket(Key<Int>("confirmed-checkpoint")) { LocalSource.testStore { 1 } }
         try await bucket.load()
 
         let mutate: @MainActor (@escaping MutationAction<Key<Int>>) async throws -> Void = bucket.mutate
@@ -418,7 +418,6 @@ struct MutationTests {
     @Test("A committed snapshot clear discards the pagination cursor", arguments: SnapshotClear.allCases)
     func clearDiscardsPagination(_ clear: SnapshotClear) async throws {
         let bucket = Bucket(IndexedKey<Int, Int>("clear-pagination", indexedBy: { $0 })) {
-            LocalSource { [9] }
             RemoteSource {
                 Page(values: [1], next: 2)
             } nextPage: { cursor in
@@ -442,7 +441,7 @@ struct MutationTests {
         #expect(!bucket.isLoaded)
         #expect(!bucket.hasNextPage)
 
-        #expect(try await bucket.load(using: .cached) == [9])
+        #expect(try await bucket.load(using: .local) == nil)
         #expect(!bucket.hasNextPage)
         await #expect(throws: ContinuumError.self) { try await bucket.loadNext() }
 

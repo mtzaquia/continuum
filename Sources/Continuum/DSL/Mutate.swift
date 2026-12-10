@@ -53,19 +53,6 @@ public struct Mutate<Operation: Sendable, Space: ContinuumKeySpace>: Sendable {
     ) {
         self.plan = plan
     }
-
-    /// Creates a handler for one bucket or selected partition.
-    /// The handler runs in the mutation queue and can edit the snapshot, call a
-    /// service, or do both. A thrown error rolls back unconfirmed edits while
-    /// the handler still owns the snapshot.
-    @available(*, deprecated, message: "Use a Mutate handler that returns a MutationPlan.")
-    public init(
-        _ operation: @escaping @MainActor @Sendable (Operation, Mutation<Space>) async throws -> Void
-    ) {
-        plan = { request in
-            MutationPlan { mutation in try await operation(request, mutation) }
-        }
-    }
 }
 
 /// A mutation closure accepted by a bucket without a custom operation type.

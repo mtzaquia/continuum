@@ -10,9 +10,7 @@ Use `try await bucket.load(using:)` for the whole snapshot and `try await bucket
 
 An empty collection is a local hit. An optional payload that itself is `nil` is a hit when returned as `.some(nil)`. A local read error throws. A snapshot miss that ends locally returns `nil`. When the bucket publishes that miss, `latest` becomes `.reset` and `loadError` is cleared. A `.local` read can also return while an active refresh owns publication.
 
-For full snapshots, `.remote` throws `missingRemoteSource` if a remote source is absent. Continuum stores full remote results before publishing them. The deprecated `.localThenRemote` policy behaves like `.remote`. Use `.automatic` with `staleAfter` to show cached data before a remote refresh.
-
-Explicitly requiring a nonoptional snapshot selects the deprecated overload, which throws on a miss. The deprecated `.cached` and `.cachedThenRemote` policies can reuse the published snapshot. Use `.automatic` for normal loads, or `.local` to explicitly read the backing source. [Legacy sources](persistence.md#migrate-older-sources)
+For full snapshots, `.remote` throws `missingRemoteSource` if a remote source is absent. Continuum stores full remote results before publishing them. Use `.automatic` with `staleAfter` to show cached data before a remote refresh.
 
 ## Refresh stale snapshots
 

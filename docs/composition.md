@@ -32,7 +32,7 @@ await overview.load(using: .remote)
 try await repo.fundingSources[cardID].reset()
 ```
 
-`load(using:)` applies the policy to each source and loads independent sources concurrently. The deprecated `.localThenRemote` policy is forwarded as `.remote`. The same source loads once per top-level call, even across nested compositions. `isLoading` stays true while one or more calls are active. Before returning, `load` processes pending observations of the composition's inputs. When only errors change, it can update `error` without rerunning the transform.
+`load(using:)` applies the policy to each source and loads independent sources concurrently. The same source loads once per top-level call, even across nested compositions. `isLoading` stays true while one or more calls are active. Before returning, `load` processes pending observations of the composition's inputs. When only errors change, it can update `error` without rerunning the transform.
 
 Call reset, pagination, entry loading, and mutations on the source that owns the data. [Bucket loading policies](loading.md)
 

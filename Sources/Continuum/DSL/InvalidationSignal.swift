@@ -20,12 +20,8 @@
 //  SOFTWARE.
 //
 
-/// A bucket-wide invalidation expression retained for compatibility.
-///
-/// Each event calls ``Bucket/reset()``. For new memory sources, use
-/// ``LocalSource/inMemory(initialValue:invalidationSignal:)``. Await
-/// ``Bucket/reset()`` when the caller needs to wait for storage to clear.
-public struct InvalidationSignal: Sendable {
+/// Erases the event sequence used by an in-memory source.
+struct InvalidationSignal: Sendable {
     let observation:
         @Sendable @concurrent (
             @escaping @MainActor @Sendable () async -> Void,
@@ -36,7 +32,7 @@ public struct InvalidationSignal: Sendable {
     ///
     /// - Parameter events: A factory for the bucket's sendable event sequence.
     ///   An iteration failure is logged and ends the subscription.
-    public init<
+    init<
         Events: AsyncSequence & Sendable
     >(
         _ events: @escaping @Sendable () -> Events

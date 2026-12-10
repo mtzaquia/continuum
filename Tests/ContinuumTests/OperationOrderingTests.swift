@@ -404,11 +404,11 @@ struct OperationOrderingTests {
         #expect(try await bucket.loadNext() == [1, 2])
     }
 
-    @Test("Cached-then-remote waits for a pending mutation")
+    @Test("A remote load waits for a pending mutation")
     func refreshWaitsForMutation() async throws {
         let gate = OperationGate<Int>()
-        let bucket = Bucket(Key<Int>("ordering.cached-remote")) {
-            LocalSource { 0 }
+        let bucket = Bucket(Key<Int>("ordering.remote-after-mutation")) {
+            LocalSource.testStore { 0 }
             RemoteSource { 9 }
         }
         try await bucket.load()
@@ -420,7 +420,7 @@ struct OperationOrderingTests {
             }
         }
         await gate.started()
-        let refresh = Task { try await bucket.load(using: .cachedThenRemote) }
+        let refresh = Task { try await bucket.load(using: .remote) }
         await Task.yield()
         await gate.finish(2)
         _ = try await mutation.value
@@ -494,7 +494,7 @@ struct OperationOrderingTests {
         enum Failure: Error { case refresh }
         let gate = OperationGate<Result<Int, Failure>>()
         let bucket = Bucket(Key<Int>("ordering.refresh-error")) {
-            LocalSource { 1 }
+            LocalSource.testStore { 1 }
             RemoteSource { try await gate.wait().get() }
         }
         let query = Composition { Input(bucket) } transform: { $0 }

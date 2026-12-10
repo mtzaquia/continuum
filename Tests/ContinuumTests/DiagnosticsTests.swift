@@ -22,9 +22,8 @@ struct DiagnosticsTests {
     func eventLevels() {
         let error = SensitiveError(secret: "never-log-me")
         let normalEvents: [ContinuumLogEvent] = [
-            .loadRequested(identity, policy: .cached, established: false),
+            .loadRequested(identity, policy: .automatic, established: false),
             .freshnessWithoutRemote(identity, staleAfter: .seconds(30)),
-            .multipleLocalSources(identity, count: 2),
             .loadReturnedMemory(identity, count: 2, freshness: .unlimited),
             .loadRequiresValidation(identity, freshness: .unvalidated(staleAfter: .seconds(10))),
             .loadJoined(identity, activeOperationID: "AAAA1111"),
@@ -120,7 +119,7 @@ struct DiagnosticsTests {
         )
         let event = ContinuumLogEvent.loadRequested(
             identity,
-            policy: .cachedThenRemote,
+            policy: .remote,
             established: true
         )
 
@@ -130,7 +129,7 @@ struct DiagnosticsTests {
                 [load][op:12AB34CD] ⇢ requested \
                 bucket="posts\\n\\\"private\\\"\\\\archive" \
                 version=3 instance=FACE1234 \
-                policy=cached-then-remote established=true
+                policy=remote established=true
                 """
         )
     }

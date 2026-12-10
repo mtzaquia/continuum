@@ -68,7 +68,7 @@ struct FreshnessTests {
             ])
         )
         let related = Bucket(IndexedKey<Int, Int>("freshness.relationship.related", indexedBy: { $0 })) {
-            LocalSource { [1, 2] }
+            LocalSource.testStore { [1, 2] }
         }
         try await root.load()
         try await related.load()
@@ -99,7 +99,7 @@ struct FreshnessTests {
         #expect(service.calls == 1)
 
         let local = Bucket(Key<Int>("freshness.unlimited")) {
-            LocalSource { 7 }
+            LocalSource.testStore { 7 }
             RemoteSource { try await service.load() }
         }
         #expect(try await local.load() == 7)
@@ -119,12 +119,12 @@ struct FreshnessTests {
     @Test("Local-only buckets retain loaded and mutated snapshots without freshness validation")
     func localOnly() async throws {
         let local = Bucket(Key<Int>("freshness.local"), staleAfter: .zero) {
-            LocalSource { 7 }
+            LocalSource.testStore { 7 }
         }
         #expect(try await local.load() == 7)
         #expect(try await local.load() == 7)
         let memory = Bucket(Key<Int>("freshness.memory"), staleAfter: .zero) {
-            LocalSource { 0 }
+            LocalSource.testStore { 0 }
         }
         try await memory.load()
         try await memory.put(9)
@@ -239,8 +239,8 @@ struct FreshnessTests {
         #expect(service.calls == 1)
     }
 
-    @Test("Explicit refresh policies still reach remote and renew freshness")
-    func explicitPolicies() async throws {
+    @Test("Explicit remote refreshes renew freshness")
+    func explicitRemoteRefresh() async throws {
         let time = TestTime()
         let service = Service()
         let bucket = makePartition(time: time) {
@@ -248,7 +248,7 @@ struct FreshnessTests {
         }
         try await bucket.load()
         time.advance(by: .seconds(5))
-        #expect(try await bucket.load(using: .cachedThenRemote) == 2)
+        #expect(try await bucket.load(using: .remote) == 2)
         time.advance(by: .seconds(5))
         #expect(try await bucket.load() == 2)
         #expect(try await bucket.load(using: .remote) == 3)

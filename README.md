@@ -16,6 +16,12 @@ Continuum requires Swift 6.3 and supports iOS 17+ and macOS 14+. Add the package
 
 In Xcode, add the same repository URL and choose **Up to Next Major Version** starting at `2.1.0`. [Changelog](CHANGELOG.md) · [GitHub releases](https://github.com/mtzaquia/continuum/releases)
 
+To try the 3.0 prerelease, use the exact version `3.0.0-beta.1`. [Migration notes](CHANGELOG.md#300-beta1)
+
+```swift
+.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.1")
+```
+
 ## Five-minute start
 
 Use `Key<Value>` for one value or `IndexedKey<ID, Value>` for an ordered collection. In this example, a bucket loads posts and a composition turns them into titles. Replace the example `RemoteSource` closure with your client call.

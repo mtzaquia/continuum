@@ -41,12 +41,6 @@ public struct LoadState: Sendable {
     /// Continuation failures are reported separately by ``PaginationState``.
     public let loadError: (any Error)?
 
-    /// The loading error.
-    @available(*, deprecated, renamed: "loadError")
-    public var error: (any Error)? {
-        loadError
-    }
-
     init(
         isLoading: Bool = false,
         isLoaded: Bool = false,

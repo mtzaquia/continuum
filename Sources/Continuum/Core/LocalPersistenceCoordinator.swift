@@ -27,17 +27,10 @@ final class LocalPersistenceCoordinator<Space: ContinuumKeySpace> {
     private let access: LocalSource<Space>.Access
     private let logIdentity: BucketLogIdentity
     private let keySpace: Space
-    let usesLegacyPublication: Bool
-    let sourceCount: Int
-    let writableCount: Int
     private var tail: Task<Void, Never>?
 
-    init(accesses: [LocalSource<Space>.Access], keySpace: Space, logIdentity: BucketLogIdentity) {
-        let writers = accesses.compactMap(\.write)
-        sourceCount = accesses.count
-        writableCount = writers.count
-        usesLegacyPublication = accesses.count > 1 || writers.isEmpty
-        access = accesses.count == 1 ? accesses[0] : Self.combineLegacySources(accesses, writers: writers)
+    init(access: LocalSource<Space>.Access, keySpace: Space, logIdentity: BucketLogIdentity) {
+        self.access = access
         self.keySpace = keySpace
         self.logIdentity = logIdentity
     }
@@ -46,14 +39,13 @@ final class LocalPersistenceCoordinator<Space: ContinuumKeySpace> {
         _ snapshot: Space.Snapshot?,
         restoring: Bool = false
     ) async throws {
-        guard let write = access.write else { return }
+        let write = access.write
         let logIdentity = logIdentity
-        let writableCount = writableCount
         try await enqueue(ignoringCancellation: restoring) {
-            continuumDebug(.persistenceStarted(logIdentity, destinations: writableCount))
+            continuumDebug(.persistenceStarted(logIdentity, destinations: 1))
             try await write(snapshot)
             try Task.checkCancellation()
-            continuumDebug(.persistenceCompleted(logIdentity, destinations: writableCount))
+            continuumDebug(.persistenceCompleted(logIdentity, destinations: 1))
         }
     }
 
@@ -67,9 +59,9 @@ final class LocalPersistenceCoordinator<Space: ContinuumKeySpace> {
 
     func persistWithPublication(_ snapshot: Space.Snapshot) {
         guard let memory = access.memory else { return }
-        continuumDebug(.persistenceStarted(logIdentity, destinations: writableCount))
+        continuumDebug(.persistenceStarted(logIdentity, destinations: 1))
         memory.withLock { $0 = snapshot }
-        continuumDebug(.persistenceCompleted(logIdentity, destinations: writableCount))
+        continuumDebug(.persistenceCompleted(logIdentity, destinations: 1))
     }
 
     var inMemorySnapshot: Space.Snapshot? {
@@ -91,32 +83,6 @@ final class LocalPersistenceCoordinator<Space: ContinuumKeySpace> {
             }
             return snapshot
         }
-    }
-
-    // Existing configurations can still combine sources. New configurations
-    // use one read/write pair through the same serialization and load paths.
-    private static func combineLegacySources(
-        _ accesses: [LocalSource<Space>.Access],
-        writers: [@Sendable (Space.Snapshot?) async throws -> Void]
-    ) -> LocalSource<Space>.Access {
-        let write: (@Sendable (Space.Snapshot?) async throws -> Void)?
-        if writers.isEmpty {
-            write = nil
-        } else {
-            write = { snapshot in
-                for writer in writers {
-                    try Task.checkCancellation()
-                    try await writer(snapshot)
-                }
-            }
-        }
-        return .init(read: {
-            for access in accesses {
-                try Task.checkCancellation()
-                if let snapshot = try await access.read() { return snapshot }
-            }
-            return nil
-        }, write: write)
     }
 
     private func enqueue<Value: Sendable>(

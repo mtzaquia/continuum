@@ -11,7 +11,7 @@ struct LoadEntryTests {
         try await bucket.load()
         #expect(try await bucket.load(id: 1) == Entry(1, "old"))
         #expect(await service.calls.isEmpty)
-        #expect(try await bucket.load(id: 1, using: .cachedThenRemote) == Entry(1, "new"))
+        #expect(try await bucket.load(id: 1, using: .remote) == Entry(1, "new"))
         #expect(bucket.values == [Entry(2, "old"), Entry(1, "new")])
         #expect(await service.writes.last! == bucket.values)
         let writes = await service.writes.count
@@ -97,38 +97,37 @@ struct LoadEntryTests {
         #expect(value(bucket.latest) == [Entry(1, "new")])
     }
 
-    @Test("Duplicate ID requests share work; different IDs reconcile without losing changes")
+    @Test("Duplicate ID requests share work; different IDs have independent fetches")
     func coalescing() async throws {
         let gate = Gate()
         let bucket = gatedBucket(gate)
         try await bucket.load()
-        let first = Task { try await bucket.load(id: 1, using: .cachedThenRemote) }
+        let first = Task { try await bucket.load(id: 3) }
         await until { gate.calls.count == 1 }
-        let duplicate = Task { try await bucket.load(id: 1, using: .cachedThenRemote) }
-        let second = Task { try await bucket.load(id: 2, using: .cachedThenRemote) }
+        let duplicate = Task { try await bucket.load(id: 3) }
+        let second = Task { try await bucket.load(id: 4) }
         await until { gate.calls.count == 2 }
         #expect(bucket.values == [Entry(1, "old"), Entry(2, "old")])
-        gate.finish(2)
-        gate.finish(1)
-        #expect(try await first.value == Entry(1, "new"))
-        #expect(try await duplicate.value == Entry(1, "new"))
-        #expect(try await second.value == Entry(2, "new"))
-        #expect(gate.calls.sorted() == [1, 2])
-        #expect(bucket.values == [Entry(1, "new"), Entry(2, "new")])
+        gate.finish(4)
+        gate.finish(3)
+        #expect(try await first.value == Entry(3, "new"))
+        #expect(try await duplicate.value == Entry(3, "new"))
+        #expect(try await second.value == Entry(4, "new"))
+        #expect(gate.calls.sorted() == [3, 4])
+        #expect(bucket.values == [Entry(1, "old"), Entry(2, "old")])
     }
 
-    @Test("Remote entry loads supersede same-ID work without cancelling other IDs",
-          arguments: [LoadPolicy.remote, .localThenRemote])
-    func remoteReplacement(policy: LoadPolicy) async throws {
+    @Test("Remote entry loads supersede same-ID work without cancelling other IDs")
+    func remoteReplacement() async throws {
         let gate = Gate()
         let bucket = gatedBucket(gate)
         try await bucket.load()
-        let old = Task { try await bucket.load(id: 1, using: .cachedThenRemote) }
+        let old = Task { try await bucket.load(id: 1, using: .remote) }
         await until { gate.calls.count == 1 }
         let oldContinuation = gate.pending.removeValue(forKey: 1)!
         let other = Task { try await bucket.load(id: 2, using: .remote) }
         await until { gate.calls.count == 2 }
-        let replacement = Task { try await bucket.load(id: 1, using: policy) }
+        let replacement = Task { try await bucket.load(id: 1, using: .remote) }
         await until { gate.calls.count == 3 }
         gate.finish(1)
         #expect(try await replacement.value == Entry(1, "new"))

@@ -31,12 +31,12 @@ import os
 public struct LocalSource<Space: ContinuumKeySpace>: Sendable {
     struct Access: Sendable {
         let read: @Sendable () async throws -> Space.Snapshot?
-        let write: (@Sendable (Space.Snapshot?) async throws -> Void)?
+        let write: @Sendable (Space.Snapshot?) async throws -> Void
         let memory: OSAllocatedUnfairLock<Space.Snapshot?>?
 
         init(
             read: @escaping @Sendable () async throws -> Space.Snapshot?,
-            write: (@Sendable (Space.Snapshot?) async throws -> Void)?,
+            write: @escaping @Sendable (Space.Snapshot?) async throws -> Void,
             memory: OSAllocatedUnfairLock<Space.Snapshot?>? = nil
         ) {
             self.read = read
@@ -56,14 +56,6 @@ public struct LocalSource<Space: ContinuumKeySpace>: Sendable {
     ) {
         self.invalidationSignal = invalidationSignal
         self.bind = bind
-    }
-
-    /// Creates a read-only source with legacy bucket publication behavior.
-    @available(*, deprecated, message: "Supply a persist: closure for a custom store, or use LocalSource.inMemory(initialValue:) for an in-memory seed.")
-    public init(
-        _ operation: @escaping @Sendable () async throws -> Space.Snapshot?
-    ) {
-        self.init { _ in (Access(read: operation, write: nil), nil) }
     }
 
     /// Creates a custom store for the bucket's complete snapshot.

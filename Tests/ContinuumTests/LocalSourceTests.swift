@@ -24,7 +24,7 @@ struct LocalSourceTests {
         let key = Key<Int>("local.commit")
         let binding = LocalSource<Key<Int>>.inMemory(initialValue: 1).bind(key)
         let persistence = LocalPersistenceCoordinator(
-            accesses: [binding.access],
+            access: binding.access,
             keySpace: key,
             logIdentity: BucketLogIdentity(namespace: key.namespace, version: key.version)
         )
@@ -36,19 +36,14 @@ struct LocalSourceTests {
         #expect(try await persistence.read() == 3)
     }
 
-    @Test("An inferred load returns nil while a required snapshot still throws")
-    func overloadsOnLocalMiss() async throws {
-        let bucket = Bucket(Key<Int>("local.overloads"))
+    @Test("A load returns nil when no snapshot exists")
+    func noSnapshot() async throws {
+        let bucket = Bucket(Key<Int>("local.no-snapshot"))
         let inferred = try await bucket.load()
         #expect(inferred == nil)
         #expect(!bucket.isLoaded)
         #expect(bucket.loadError == nil)
         if case .reset = bucket.latest {} else { Issue.record("Expected an unloaded bucket") }
-
-        await #expect(throws: ContinuumError.self) {
-            let _: Int = try await bucket.load()
-        }
-        #expect(bucket.loadError == nil)
     }
 
     @Test("An optional nil value is a present snapshot")

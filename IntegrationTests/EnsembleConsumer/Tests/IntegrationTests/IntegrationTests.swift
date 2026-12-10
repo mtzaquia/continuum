@@ -14,9 +14,9 @@ enum Failure: Error { case test, edit }
 @Suite(.timeLimit(.minutes(1)))
 struct IntegrationTests {
     @MainActor @Test func directBucketBinding() async throws {
+        let remote = FirstSnapshot()
         let bucket = Bucket(Key<Int>("ensemble.direct")) {
-            LocalSource { 7 }
-            RemoteSource { throw Failure.test }
+            RemoteSource { try await remote.load() }
         }
         let model = Consumer(bucket) { _ = try? await bucket.load(using: .remote) }
         let data = model.data
@@ -84,7 +84,7 @@ struct IntegrationTests {
 
     @MainActor @Test func retainedBucketInComposition() async throws {
         let bucket = Bucket(Key<Int>("ensemble.required")) {
-            LocalSource { 7 }
+            LocalSource.inMemory(initialValue: 7)
             RemoteSource { throw Failure.test }
         }
         try await bucket.load()
@@ -122,7 +122,7 @@ struct IntegrationTests {
                 [NamedEntry]()
             } loadEntry: { id in NamedEntry(id: id, name: try await service.name(id)) }
         }
-        let posts = Bucket(Key<[Int]>("ensemble.posts")) { LocalSource { [1] } }
+        let posts = Bucket(Key<[Int]>("ensemble.posts")) { LocalSource.inMemory(initialValue: [1]) }
         let child = Composition {
             Input(posts).resolving(\.self, from: names)
         } transform: { $0.related[1]?.name ?? "" }
@@ -292,6 +292,16 @@ extension IntegrationTests {
     private func isSuccess(_ update: Update<Int>?) -> Bool {
         if case .result(.success)? = update { return true }
         return false
+    }
+}
+
+private actor FirstSnapshot {
+    private var snapshot: Int? = 7
+
+    func load() throws -> Int {
+        guard let snapshot else { throw Failure.test }
+        self.snapshot = nil
+        return snapshot
     }
 }
 

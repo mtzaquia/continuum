@@ -87,12 +87,12 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
 
     private enum LoadPlan {
         case automatic
-        case localThenRemote
+        case validate
         case remote
 
         var readsLocal: Bool {
             switch self {
-            case .automatic, .localThenRemote: true
+            case .automatic, .validate: true
             case .remote: false
             }
         }
@@ -205,7 +205,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     private var mutationIdentifier: UInt = 0
 
     @ObservationIgnored
-    private var invalidationTasks: [Task<Void, Never>] = []
+    private var invalidationTask: Task<Void, Never>?
 
     /// Creates an observable bucket with an initially empty in-memory source.
     ///
@@ -251,6 +251,10 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
             "staleAfter must be nonnegative."
         )
         precondition(
+            configuration.localSources.count <= 1,
+            "A data bucket accepts at most one LocalSource."
+        )
+        precondition(
             configuration.remoteSources.count <= 1,
             "A data bucket accepts at most one RemoteSource."
         )
@@ -259,10 +263,8 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
             "A data bucket accepts at most one Mutate handler."
         )
 
-        let localSources = configuration.localSources.isEmpty
-            ? [.inMemory()]
-            : configuration.localSources
-        let bindings = localSources.map { $0.bind(keySpace) }
+        let localSource = configuration.localSources.first ?? .inMemory()
+        let binding = localSource.bind(keySpace)
         let logIdentity = BucketLogIdentity(
             namespace: keySpace.namespace,
             version: keySpace.version
@@ -274,35 +276,30 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         remoteSource = configuration.remoteSources.first
         mutationHandler = configuration.mutations.first
         persistence = LocalPersistenceCoordinator(
-            accesses: bindings.map(\.access),
+            access: binding.access,
             keySpace: keySpace,
             logIdentity: logIdentity
         )
-        if bindings.count == 1, let initialSnapshot = bindings[0].initialSnapshot {
+        if let initialSnapshot = binding.initialSnapshot {
             latestUpdate = .result(.success(initialSnapshot))
         }
 
-        let signals = localSources.compactMap(\.invalidationSignal) + configuration.invalidationSignals
         continuumDebug(
             .bucketConfigured(
                 logIdentity,
-                localSources: persistence.sourceCount,
-                writableSources: persistence.writableCount,
+                localSources: 1,
+                writableSources: 1,
                 hasRemote: remoteSource != nil,
                 paginated: remoteSource?.isPaginated == true,
-                invalidationSignals: signals.count,
+                invalidationSignals: localSource.invalidationSignal == nil ? 0 : 1,
                 staleAfter: staleAfter
             )
         )
         if let staleAfter, remoteSource == nil {
             continuumWarning(.freshnessWithoutRemote(logIdentity, staleAfter: staleAfter))
         }
-        if localSources.count > 1 {
-            continuumWarning(.multipleLocalSources(logIdentity, count: localSources.count))
-        }
-
-        for signal in signals {
-            let task = Task { [weak self] in
+        if let signal = localSource.invalidationSignal {
+            invalidationTask = Task { [weak self] in
                 await signal.observation(
                     {
                         await self?.invalidate()
@@ -312,7 +309,6 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
                     }
                 )
             }
-            invalidationTasks.append(task)
         }
     }
 
@@ -324,9 +320,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         for cancel in mutationCancellations.values {
             cancel()
         }
-        for task in invalidationTasks {
-            task.cancel()
-        }
+        invalidationTask?.cancel()
     }
 
     /// The bucket's complete loading state.
@@ -355,12 +349,6 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     /// Page failures appear in ``pagination``.
     /// Compositions report this failure through ``Composition/error``.
     public var loadError: (any Error)? { loadFailure?.error }
-
-    /// The bucket's loading error as an update source.
-    @available(*, deprecated, renamed: "loadError")
-    public var error: (any Error)? {
-        loadError
-    }
 
     /// Returns the current value for one input without starting a load.
     ///
@@ -401,7 +389,6 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         using policy: LoadPolicy = .automatic
     ) async throws -> Space.Snapshot? {
         try Task.checkCancellation()
-        let policy = policy.effectivePolicy
         return try await ContinuumLogContext.withOperation {
             continuumDebug(
                 .loadRequested(
@@ -412,42 +399,13 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
             )
             switch policy {
             case .automatic:
-                return try await loadAutomatic(reusePublished: persistence.usesLegacyPublication)
+                return try await loadAutomatic()
             case .local:
                 return try await loadLocal()
-            case .cached:
-                return try await loadAutomatic(reusePublished: true)
-            case .cachedThenRemote:
-                return try await loadLocalThenRemote(reusePublished: true)
-            case .remote, .localThenRemote:
+            case .remote:
                 return try await loadRemote()
             }
         }
-    }
-
-    /// Loads a snapshot for callers that require a nonoptional result.
-    ///
-    /// - Parameter policy: How to select and refresh the snapshot.
-    /// - Returns: The loaded complete snapshot.
-    /// - Throws: A local miss or an error raised while loading.
-    @available(*, deprecated, message: "Use the optional-returning load(using:) overload and handle a local miss as nil.")
-    @_disfavoredOverload
-    @discardableResult
-    public func load(
-        using policy: LoadPolicy = .automatic
-    ) async throws -> Space.Snapshot {
-        let snapshot: Space.Snapshot? = try await load(using: policy)
-        guard let snapshot else {
-            switch policy {
-            case .cached:
-                throw ContinuumError.missingRemoteSource(namespace: keySpace.namespace)
-            case .automatic where persistence.usesLegacyPublication:
-                throw ContinuumError.missingRemoteSource(namespace: keySpace.namespace)
-            default:
-                throw ContinuumError.missingLocalData(namespace: keySpace.namespace)
-            }
-        }
-        return snapshot
     }
 
     func load(in context: SourceLoadContext) async {
@@ -527,7 +485,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
                     try requireCurrent(ownership)
                     // Clearing the source is still useful if its read fails.
                     do {
-                        storedSnapshot = .some(try await localCheckpoint(fallback: previousSnapshot.update.snapshot))
+                        storedSnapshot = .some(try await persistence.read())
                     } catch {
                         try requireCurrent(ownership)
                     }
@@ -548,7 +506,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     }
 }
 
-extension Bucket: UpdateSource, LoadableSource, CompositionResetSource {}
+extension Bucket: UpdateSource, LoadableSource, CompositionResetSource, SnapshotLoadErrorSource {}
 
 public extension Bucket where Space.Input == SingletonInput {
     /// The current singleton value without starting a load.
@@ -903,7 +861,7 @@ private extension Bucket {
 
                 if isOptimistic {
                     if !hasUnconfirmedEdit {
-                        storedRollbackPoint = try await localCheckpoint(fallback: rollbackPoint?.update.snapshot)
+                        storedRollbackPoint = try await persistence.read()
                         try requireCurrent(ownership)
                     }
                 } else if snapshot != nil, hasUnconfirmedEdit, self.snapshot == nil {
@@ -952,7 +910,7 @@ private extension Bucket {
         // Local reads can still return their results while this entry claims publication.
         publicationRevision &+= 1
         let updated = keySpace.normalized(keySpace.storing(value, in: previous))
-        let storedSnapshot = try await localCheckpoint(fallback: previous)
+        let storedSnapshot = try await persistence.read()
         try requireCurrent(ownership)
         do {
             try await persistence.persistBeforePublication(updated)
@@ -979,11 +937,6 @@ private extension Bucket {
             resetRevision &+= 1
             latestUpdate = .reset
         }
-    }
-
-    private func localCheckpoint(fallback: Space.Snapshot?) async throws -> Space.Snapshot? {
-        if persistence.usesLegacyPublication { return fallback }
-        return try await persistence.read()
     }
 
     private func rollback(
@@ -1026,16 +979,14 @@ private extension Bucket {
         }
     }
 
-    func loadAutomatic(reusePublished: Bool) async throws -> Space.Snapshot? {
-        if !reusePublished || !isLoaded || snapshotFreshness.requiresRemoteValidation {
-            try await waitForMutations()
-        }
+    func loadAutomatic() async throws -> Space.Snapshot? {
+        try await waitForMutations()
         let freshness = snapshotFreshness
         if freshness.requiresRemoteValidation {
             continuumDebug(.loadRequiresValidation(logIdentity, freshness: freshness))
-            return try await loadLocalThenRemote(reusePublished: reusePublished)
+            return try await loadValidatingRemote()
         }
-        let memoryHit = reusePublished || hasUnpersistedConfirmation ? snapshot : persistence.inMemorySnapshot
+        let memoryHit = hasUnpersistedConfirmation ? snapshot : persistence.inMemorySnapshot
         if let memoryHit {
             if case .missingRemoteSource? = loadFailure { loadFailure = nil }
             continuumDebug(
@@ -1131,7 +1082,7 @@ private extension Bucket {
         return .validated(age: lastRemoteLoad.duration(to: now()), staleAfter: staleAfter)
     }
 
-    func loadLocalThenRemote(reusePublished: Bool) async throws -> Space.Snapshot? {
+    func loadValidatingRemote() async throws -> Space.Snapshot? {
         try await waitForMutations()
         guard remoteSource != nil else {
             throw missingRemoteSource()
@@ -1163,7 +1114,7 @@ private extension Bucket {
             return try await resolve(current)?.snapshot
         }
 
-        let plan: LoadPlan = hasUnpersistedConfirmation || (reusePublished && isLoaded) ? .remote : .localThenRemote
+        let plan: LoadPlan = hasUnpersistedConfirmation ? .remote : .validate
         if !plan.readsLocal { nextGeneration() }
         let flight = makeLoadFlight(plan)
         return try await resolve(flight)?.snapshot
@@ -1215,7 +1166,7 @@ private extension Bucket {
             publicationRevision: publicationRevision,
             operationID: operationID,
             task: task,
-            continuesToRemote: plan == .localThenRemote
+            continuesToRemote: plan == .validate
         )
         completedLoad = nil
         inFlight = flight
@@ -1567,10 +1518,10 @@ public extension Bucket {
             }
             return value
         }
-        if policy.reusesPublishedEntry, let value = self[id] { return value }
+        if policy == .automatic, let value = self[id] { return value }
         let task: Task<Value, any Error>
-        if policy.replacesActiveLoad { entryTasks[id]?.task.cancel() }
-        if !policy.replacesActiveLoad, let existing = entryTasks[id]?.task {
+        if policy == .remote { entryTasks[id]?.task.cancel() }
+        if policy == .automatic, let existing = entryTasks[id]?.task {
             task = existing
         } else {
             task = Task { @MainActor [weak self] in
@@ -1579,7 +1530,7 @@ public extension Bucket {
                 try await waitForMutations()
                 if let flight = inFlight { _ = try await resolve(flight) }
                 try Task.checkCancellation()
-                if policy.reusesPublishedEntry, let value = self[id] { return value }
+                if policy == .automatic, let value = self[id] { return value }
                 let generation = generation
                 guard let loader = remoteSource?.loadEntry else {
                     throw ContinuumError.missingEntrySource(namespace: keySpace.namespace)
