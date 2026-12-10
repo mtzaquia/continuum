@@ -88,10 +88,16 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     private struct InFlight {
         let epoch: UInt
         let generation: UInt
+        let plan: LoadPlan
         let publicationRevision: UInt
         let operationID: String
         let task: Task<LoadOutcome?, any Error>
         var continuesToRemote = false
+    }
+
+    private struct EntryFlight {
+        let task: Task<Space.Value, any Error>
+        var isFetching = false
     }
 
     private struct PageFlight {
@@ -150,7 +156,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     private let logIdentity: BucketLogIdentity
 
     @ObservationIgnored
-    private var entryTasks: [Space.Input: Task<Space.Value, any Error>] = [:]
+    private var entryTasks: [Space.Input: EntryFlight] = [:]
 
     @ObservationIgnored
     private var inFlight: InFlight?
@@ -297,7 +303,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     }
 
     deinit {
-        for task in entryTasks.values { task.cancel() }
+        for entry in entryTasks.values { entry.task.cancel() }
         inFlight?.task.cancel()
         localInFlight?.cancel()
         pageInFlight?.task.cancel()
@@ -927,6 +933,8 @@ private extension Bucket {
         guard let previous = snapshot, keySpace.value(for: id, in: previous) != nil else { return }
         // A pending page captured an older collection. Keep its cursor for retry.
         cancelPageWork()
+        // Local reads can still return their results while this entry claims publication.
+        publicationRevision &+= 1
         let updated = keySpace.normalized(keySpace.storing(value, in: previous))
         let storedSnapshot = try await localCheckpoint(fallback: previous)
         try requireCurrent(ownership)
@@ -1067,7 +1075,7 @@ private extension Bucket {
             localInFlight = nil
             readingLocal = false
             try Task.checkCancellation()
-            if mayPublish, publicationRevision == revision, pageInFlight == nil {
+            if mayPublish, publicationRevision == revision, inFlight == nil, pageInFlight == nil {
                 switch result {
                 case .success(.some(let snapshot)):
                     loadError = nil
@@ -1133,6 +1141,7 @@ private extension Bucket {
         }
 
         let plan: LoadPlan = hasUnpersistedConfirmation || (reusePublished && isLoaded) ? .remote : .localThenRemote
+        if !plan.readsLocal { nextGeneration() }
         let flight = makeLoadFlight(plan)
         return try await resolve(flight)?.snapshot
     }
@@ -1154,29 +1163,20 @@ private extension Bucket {
     }
 
     private func makeLoadFlight(_ plan: LoadPlan) -> InFlight {
-        let generation = nextGeneration()
-        let publicationRevision = publicationRevision
         let remoteSource = remoteSource
         let keySpace = keySpace
         let persistence = persistence
         let logIdentity = logIdentity
         let operationID = currentOperationID
-        let task = Task<LoadOutcome?, any Error> { [weak self] in
-            if plan.readsLocal, let stored = try await persistence.read() {
-                let snapshot = keySpace.normalized(stored)
-                if case .automatic = plan {
-                    return LoadOutcome(snapshot: snapshot, origin: .local)
+        let task = Task<LoadOutcome?, any Error> {
+            if plan.readsLocal {
+                return try await persistence.read().map {
+                    LoadOutcome(snapshot: keySpace.normalized($0), origin: .local)
                 }
-                self?.publishCached(snapshot, generation: generation)
             }
 
             guard let remoteSource else {
-                if case .automatic = plan { return nil }
                 throw ContinuumError.missingRemoteSource(namespace: keySpace.namespace)
-            }
-            if case .automatic = plan, let self, self.generation == generation {
-                // A local miss is now a full remote reload.
-                cancelPageWork()
             }
             return try await Self.remoteOutcome(
                 from: remoteSource,
@@ -1188,10 +1188,13 @@ private extension Bucket {
         let flight = InFlight(
             epoch: mutationEpoch,
             generation: generation,
+            plan: plan,
             publicationRevision: publicationRevision,
             operationID: operationID,
-            task: task
+            task: task,
+            continuesToRemote: plan == .localThenRemote
         )
+        completedLoad = nil
         inFlight = flight
         loading = true
         return flight
@@ -1231,20 +1234,23 @@ private extension Bucket {
                 continue
             }
 
-            if case .success(.some(let outcome)) = result, outcome.origin == .local,
-               inFlight?.continuesToRemote == true, remoteSource != nil {
-                if publicationRevision == flight.publicationRevision {
-                    publishCached(outcome.snapshot, generation: flight.generation)
+            // Consecutive local flights can share a generation.
+            guard inFlight?.task == flight.task else { return try result.get() }
+
+            if flight.plan.readsLocal, case .success(let local) = result, remoteSource != nil,
+               local == nil || inFlight?.continuesToRemote == true {
+                if let local, publicationRevision == flight.publicationRevision {
+                    publishCached(local.snapshot, operationID: flight.operationID)
                 }
+                nextGeneration(preservingWaitingEntries: true)
+                cancelPageWork()
                 flight = ContinuumLogContext.withOperationID(flight.operationID) {
                     makeLoadFlight(.remote)
                 }
                 continue
             }
 
-            if inFlight?.generation == flight.generation {
-                finishLoad(result, flight: flight)
-            }
+            finishLoad(result, flight: flight)
             return try result.get()
         }
     }
@@ -1275,53 +1281,50 @@ private extension Bucket {
         return namespace == keySpace.namespace
     }
 
-    func nextGeneration() -> UInt {
+    func nextGeneration(preservingWaitingEntries: Bool = false) {
         localInFlight?.cancel()
         localInFlight = nil
         readingLocal = false
-        for task in entryTasks.values { task.cancel() }
-        entryTasks.removeAll()
+        for (id, entry) in entryTasks where !preservingWaitingEntries || entry.isFetching {
+            entry.task.cancel()
+            entryTasks[id] = nil
+        }
         completedLoad = nil
         generation &+= 1
-        return generation
     }
 
     func supersedeSourceWork() {
         inFlight?.task.cancel()
-        _ = nextGeneration()
+        nextGeneration()
         inFlight = nil
         cancelPageWork()
     }
 
-    func publishCached(_ snapshot: Space.Snapshot, generation: UInt) {
-        guard self.generation == generation,
-              inFlight?.generation == generation else {
-            return
-        }
-
+    private func publishCached(_ snapshot: Space.Snapshot, operationID: String) {
         latestUpdate = .result(.success(snapshot))
-        if let operationID = inFlight?.operationID {
-            ContinuumLogContext.withOperationID(operationID) {
-                continuumDebug(
-                    .cachedSnapshotPublished(
-                        logIdentity,
-                        count: snapshotCount(snapshot)
-                    )
+        ContinuumLogContext.withOperationID(operationID) {
+            continuumDebug(
+                .cachedSnapshotPublished(
+                    logIdentity,
+                    count: snapshotCount(snapshot)
                 )
-            }
+            )
         }
     }
 
     private func finishLoad(_ result: Result<LoadOutcome?, any Error>, flight: InFlight) {
         inFlight = nil
         completedLoad = result
+        loading = false
 
         ContinuumLogContext.withOperationID(flight.operationID) {
+            // Entry reconciliation or a page can claim publication during the local read.
+            if flight.plan.readsLocal, publicationRevision != flight.publicationRevision {
+                if case .failure(let error) = result { logLoadFailure(error, operation: "load") }
+                return
+            }
             switch result {
             case .success(.some(let outcome)):
-                // A page may have published while an automatic load read locally.
-                loading = false
-                if outcome.origin == .local, publicationRevision != flight.publicationRevision { return }
                 if outcome.origin == .remote {
                     persistence.persistWithPublication(outcome.snapshot)
                     hasUnpersistedConfirmation = false
@@ -1542,8 +1545,8 @@ public extension Bucket {
         }
         if policy.reusesPublishedEntry, let value = self[id] { return value }
         let task: Task<Value, any Error>
-        if policy.replacesActiveLoad { entryTasks[id]?.cancel() }
-        if !policy.replacesActiveLoad, let existing = entryTasks[id] {
+        if policy.replacesActiveLoad { entryTasks[id]?.task.cancel() }
+        if !policy.replacesActiveLoad, let existing = entryTasks[id]?.task {
             task = existing
         } else {
             task = Task { @MainActor [weak self] in
@@ -1557,6 +1560,7 @@ public extension Bucket {
                 guard let loader = remoteSource?.loadEntry else {
                     throw ContinuumError.missingEntrySource(namespace: keySpace.namespace)
                 }
+                entryTasks[id]?.isFetching = true
                 let wasMember = self[id] != nil
                 let value = try await loader(id)
                 try Task.checkCancellation()
@@ -1574,9 +1578,9 @@ public extension Bucket {
                 guard self.generation == generation else { throw CancellationError() }
                 return value
             }
-            entryTasks[id] = task
+            entryTasks[id] = EntryFlight(task: task)
         }
-        defer { if entryTasks[id] == task { entryTasks[id] = nil } }
+        defer { if entryTasks[id]?.task == task { entryTasks[id] = nil } }
         let value = try await task.value
         try Task.checkCancellation()
         return value

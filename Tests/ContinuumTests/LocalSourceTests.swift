@@ -214,14 +214,20 @@ struct LocalSourceTests {
         #expect(bucket.loadError == nil)
     }
 
-    @Test("An automatic in-memory hit leaves an active entry fetch running")
-    func inMemoryHitPreservesEntryFetch() async throws {
+    @Test("An automatic local hit leaves an active entry fetch running", arguments: [false, true])
+    func automaticHitPreservesEntryFetch(inMemory: Bool) async throws {
         let initial = Entry(id: 1, name: "Initial")
         let updated = Entry(id: 1, name: "Fetched")
+        let store = Store([initial])
         let (started, request) = AsyncStream<Void>.makeStream()
         let (response, deliver) = AsyncStream<Entry>.makeStream()
+        defer { deliver.finish() }
         let bucket = Bucket(IndexedKey<Int, Entry>("local.active-entry")) {
-            LocalSource.inMemory(initialValue: [initial])
+            if inMemory {
+                LocalSource.inMemory(initialValue: [initial])
+            } else {
+                LocalSource { await store.value } persist: { await store.write($0) }
+            }
             RemoteSource { [initial] } loadEntry: { _ in
                 request.yield(())
                 request.finish()
@@ -230,6 +236,7 @@ struct LocalSourceTests {
             }
         }
 
+        try await bucket.load()
         let fetch = Task { try await bucket.load(id: 1, using: .remote) }
         for await _ in started {}
         #expect(try await bucket.load()?.first?.name == "Initial")
@@ -237,6 +244,97 @@ struct LocalSourceTests {
         deliver.finish()
         #expect(try await fetch.value.name == "Fetched")
         #expect(bucket[1]?.name == "Fetched")
+    }
+
+    @Test("An automatic local hit leaves an earlier explicit local read running")
+    func automaticHitPreservesLocalRead() async throws {
+        let (reads, didRead) = AsyncStream<Void>.makeStream()
+        let (values, provideValue) = AsyncStream<Int>.makeStream()
+        let (loading, didRequestLoad) = AsyncStream<Void>.makeStream()
+        defer { provideValue.finish() }
+
+        let bucket = Bucket(Key<Int>("local.overlapping-reads")) {
+            LocalSource {
+                didRead.yield(())
+                for await value in values { return value }
+                throw Failure.rejected
+            } persist: { _ in }
+        }
+        var read = reads.makeAsyncIterator()
+        let local = Task { try await bucket.load(using: .local) }
+        _ = await read.next()
+        let automatic = Task {
+            didRequestLoad.finish()
+            return try await bucket.load()
+        }
+        for await _ in loading {}
+
+        provideValue.yield(1)
+        _ = await read.next()
+        provideValue.yield(2)
+        #expect(try await local.value == 1)
+        #expect(try await automatic.value == 2)
+        #expect(bucket.value == 2)
+    }
+
+    @Test("Remote fallback cancels an older fetch and lets an entry waiting for the snapshot proceed")
+    func remoteFallbackPreservesWaitingEntry() async throws {
+        let initial = Entry(id: 1, name: "Initial")
+        let replacement = Entry(id: 2, name: "Replacement")
+        let store = Store([initial])
+        let (readingLocal, didStartLocal) = AsyncStream<Void>.makeStream()
+        let (localGate, releaseLocal) = AsyncStream<Void>.makeStream()
+        let (readingRemote, didStartRemote) = AsyncStream<Void>.makeStream()
+        let (remoteGate, releaseRemote) = AsyncStream<Void>.makeStream()
+        let (fetchingOld, didStartOld) = AsyncStream<Void>.makeStream()
+        let (entryGate, releaseEntry) = AsyncStream<Void>.makeStream()
+        let (waiting, didRequestEntry) = AsyncStream<Void>.makeStream()
+        defer {
+            releaseLocal.finish()
+            releaseRemote.finish()
+            releaseEntry.finish()
+        }
+
+        let bucket = Bucket(IndexedKey<Int, Entry>("local.entry-replacement")) {
+            LocalSource {
+                if let stored = await store.value { return stored }
+                didStartLocal.finish()
+                for await _ in localGate {}
+                return nil
+            } persist: { await store.write($0) }
+            RemoteSource {
+                didStartRemote.finish()
+                for await _ in remoteGate {}
+                return [replacement]
+            } loadEntry: { id in
+                if id == initial.id {
+                    didStartOld.finish()
+                    for await _ in entryGate {}
+                    try Task.checkCancellation()
+                }
+                return Entry(id: id, name: "Fetched")
+            }
+        }
+        try await bucket.load()
+        let old = Task { try await bucket.load(id: 1, using: .remote) }
+        for await _ in fetchingOld {}
+        await store.write(nil)
+        let load = Task { try await bucket.load() }
+        for await _ in readingLocal {}
+        let next = Task {
+            didRequestEntry.finish()
+            return try await bucket.load(id: 2)
+        }
+        for await _ in waiting {}
+
+        releaseLocal.finish()
+        for await _ in readingRemote {}
+        releaseEntry.finish()
+        await #expect(throws: CancellationError.self) { try await old.value }
+        releaseRemote.finish()
+        #expect(try await load.value?.first?.name == "Replacement")
+        #expect(try await next.value.name == "Replacement")
+        #expect(bucket[2]?.name == "Replacement")
     }
 
     @Test("Automatic and local-then-remote loads re-read the custom source")
