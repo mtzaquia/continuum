@@ -53,6 +53,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         let update: Update<Space.Snapshot>
         let lastRemoteLoad: ContinuousClock.Instant?
         let pagination: RemotePageLinks<Space>?
+        let hasUnpersistedConfirmation: Bool
     }
 
     private struct LoadOutcome {
@@ -122,6 +123,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         didSet { publicationRevision &+= 1 }
     }
     @ObservationIgnored private var publicationRevision: UInt = 0
+    @ObservationIgnored private var hasUnpersistedConfirmation = false
     @ObservationIgnored private var localInFlight: Task<Space.Snapshot?, any Error>?
     private var readingLocal = false
     private(set) var resetRevision: UInt = 0
@@ -403,8 +405,8 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     ///
     /// Automatic loads read the local source and fetch remotely on a miss or
     /// when validation is due, if a remote source exists. A local-only read
-    /// can return while an active refresh owns publication. Remote snapshots
-    /// are stored before publication.
+    /// can return while an active refresh or an unpersisted confirmed edit
+    /// owns publication. Remote snapshots are stored before publication.
     ///
     /// - Parameter policy: How to select and refresh the snapshot.
     /// - Returns: The snapshot, or `nil` for a miss that ends locally. A
@@ -550,6 +552,7 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
                     try requireCurrent(ownership)
                     try await persistence.persist(nil)
                     try requireCurrent(ownership)
+                    hasUnpersistedConfirmation = false
                 } catch {
                     guard ownsState(ownership) else { throw CancellationError() }
                     let failure: any Error = Task.isCancelled ? CancellationError() : error
@@ -666,7 +669,12 @@ private extension Bucket {
     var snapshot: Space.Snapshot? { latestUpdate.snapshot }
 
     private var snapshotCheckpoint: SnapshotCheckpoint {
-        SnapshotCheckpoint(update: latestUpdate, lastRemoteLoad: lastRemoteLoad, pagination: paginationCheckpoint)
+        SnapshotCheckpoint(
+            update: latestUpdate,
+            lastRemoteLoad: lastRemoteLoad,
+            pagination: paginationCheckpoint,
+            hasUnpersistedConfirmation: hasUnpersistedConfirmation
+        )
     }
 
     private func publishFailure(_ error: any Error) {
@@ -883,11 +891,15 @@ private extension Bucket {
                 hasUnconfirmedEdit = isOptimistic
 
                 let normalized = snapshot.map(keySpace.normalized)
+                if !isOptimistic { hasUnpersistedConfirmation = true }
                 publishMutation(normalized)
-                if !hasUnconfirmedEdit {
-                    rollbackPoint = snapshotCheckpoint
+                defer {
+                    if !isOptimistic, ownsState(ownership) {
+                        rollbackPoint = snapshotCheckpoint
+                    }
                 }
                 try await persistence.persist(normalized)
+                if ownsState(ownership) { hasUnpersistedConfirmation = false }
             },
             remoteStarted: { [logIdentity] in
                 continuumDebug(.remoteMutationStarted(logIdentity, kind: .mutate))
@@ -922,6 +934,7 @@ private extension Bucket {
             try await persistence.persistBeforePublication(updated)
             try requireCurrent(ownership)
             persistence.persistWithPublication(updated)
+            hasUnpersistedConfirmation = false
             latestUpdate = .result(.success(updated))
         } catch {
             if ownsState(ownership) {
@@ -956,6 +969,7 @@ private extension Bucket {
     ) async {
         guard ownsState(ownership) else { return }
 
+        hasUnpersistedConfirmation = previous.hasUnpersistedConfirmation
         lastRemoteLoad = previous.lastRemoteLoad
         loading = false
         if snapshot == nil {
@@ -997,7 +1011,7 @@ private extension Bucket {
             continuumDebug(.loadRequiresValidation(logIdentity, freshness: freshness))
             return try await loadLocalThenRemote(reusePublished: reusePublished)
         }
-        let memoryHit = reusePublished ? snapshot : persistence.inMemorySnapshot
+        let memoryHit = reusePublished || hasUnpersistedConfirmation ? snapshot : persistence.inMemorySnapshot
         if let memoryHit {
             if hasMissingRemoteSourceError { loadError = nil }
             continuumDebug(
@@ -1008,6 +1022,10 @@ private extension Bucket {
                 )
             )
             return memoryHit
+        }
+        if hasUnpersistedConfirmation {
+            if hasMissingRemoteSourceError { publishLocalMiss() }
+            return nil
         }
 
         if let inFlight {
@@ -1035,7 +1053,7 @@ private extension Bucket {
     private func makeLocalFlight() -> Task<Space.Snapshot?, any Error> {
         let generation = generation
         let revision = publicationRevision
-        let mayPublish = inFlight == nil && pageInFlight == nil
+        let mayPublish = inFlight == nil && pageInFlight == nil && !hasUnpersistedConfirmation
         let persistence = persistence
         let keySpace = keySpace
         let task = Task<Space.Snapshot?, any Error> { [weak self] in
@@ -1114,7 +1132,7 @@ private extension Bucket {
             return try await resolve(current)?.snapshot
         }
 
-        let plan: LoadPlan = reusePublished && isLoaded ? .remote : .localThenRemote
+        let plan: LoadPlan = hasUnpersistedConfirmation || (reusePublished && isLoaded) ? .remote : .localThenRemote
         let flight = makeLoadFlight(plan)
         return try await resolve(flight)?.snapshot
     }
@@ -1306,6 +1324,7 @@ private extension Bucket {
                 if outcome.origin == .local, publicationRevision != flight.publicationRevision { return }
                 if outcome.origin == .remote {
                     persistence.persistWithPublication(outcome.snapshot)
+                    hasUnpersistedConfirmation = false
                     lastRemoteLoad = now()
                     paginationCheckpoint = outcome.pages
                     pageFailure = nil
@@ -1431,6 +1450,7 @@ private extension Bucket {
             switch result {
             case .success(let page):
                 persistence.persistWithPublication(page.snapshot)
+                hasUnpersistedConfirmation = false
                 paginationCheckpoint = page.pages
                 latestUpdate = .result(.success(page.snapshot))
                 continuumDebug(.paginationCompleted(

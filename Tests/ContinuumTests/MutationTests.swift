@@ -160,6 +160,140 @@ struct MutationTests {
         var snapshots: [Int?] = []
         for await snapshot in writes { snapshots.append(snapshot) }
         #expect(snapshots == (optimistic ? [2, 3] : [3]))
+        if fails {
+            #expect(try await bucket.load() == 3)
+            #expect(bucket.loadError as? Failure == .refresh)
+        }
+    }
+
+    @Test("A failed confirmed write protects the edit or clear from local reads", arguments: [false, true])
+    func failedConfirmationProtectsPublication(clear: Bool) async throws {
+        let store = ConfirmationStore()
+        let confirmed: Int? = clear ? nil : 2
+        let bucket = Bucket(Key<Int>("unpersisted-confirmation")) {
+            LocalSource { await store.value } persist: { try await store.write($0) }
+            Mutate { (value: Int?) in
+                .remote {
+                    await store.setRejectWrites(true)
+                    return value
+                } apply: { _, response in
+                    .update(response)
+                }
+            }
+        }
+        #expect(try await bucket.load() == 1)
+
+        guard case .completedWithPersistenceFailure(let error) = try await bucket.mutate(confirmed) else {
+            Issue.record("Expected a confirmed write failure")
+            return
+        }
+        #expect(error as? Failure == .persistence)
+        #expect(try await bucket.load() == confirmed)
+        #expect(try await bucket.load(using: .local) == 1)
+        #expect(bucket.value == confirmed)
+
+        await #expect(throws: ContinuumError.self) { try await bucket.load(using: .remote) }
+        #expect(try await bucket.load() == confirmed)
+        #expect(bucket.loadError == nil)
+        if clear {
+            guard case .reset = bucket.latest else {
+                Issue.record("Expected the confirmed clear to remain published")
+                return
+            }
+        }
+
+        await #expect(throws: Failure.persistence) { try await bucket.reset() }
+        #expect(try await bucket.load() == confirmed)
+        #expect(bucket.value == confirmed)
+
+        await store.setRejectWrites(false)
+        try await bucket.reset()
+        #expect(await store.value == nil)
+        try await store.write(4)
+        #expect(try await bucket.load() == 4)
+        #expect(bucket.value == 4)
+    }
+
+    @Test("Rollback preserves an unpersisted confirmation until a later write succeeds")
+    func rollbackKeepsUnpersistedConfirmation() async throws {
+        let store = ConfirmationStore()
+        let bucket = Bucket(Key<Int>("unpersisted-confirmation-rollback")) {
+            LocalSource { await store.value } persist: { try await store.write($0) }
+        }
+        try await bucket.load()
+        let confirmation = try await bucket.mutate { mutation in
+            try await mutation.update { _ in 2 } remote: {
+                await store.setRejectWrites(true)
+                return .updated(3)
+            }
+        }
+        guard case .completedWithPersistenceFailure = confirmation else {
+            Issue.record("Expected a confirmed write failure")
+            return
+        }
+        #expect(try await bucket.load() == 3)
+        #expect(await store.value == 2)
+
+        await store.setRejectWrites(false)
+        await #expect(throws: Failure.edit) {
+            try await bucket.mutate { mutation in
+                try await mutation.update { $0 + 1 } remote: { throw Failure.edit }
+            }
+        }
+        #expect(await store.value == 2)
+        #expect(try await bucket.load() == 3)
+
+        try await bucket.mutate { mutation in
+            try await mutation.update { $0 + 1 }
+        }
+        #expect(await store.value == 4)
+        try await store.write(5)
+        #expect(try await bucket.load() == 5)
+        #expect(bucket.value == 5)
+    }
+
+    @Test("A remote refresh keeps the confirmed edit visible until its snapshot is stored",
+          arguments: [LoadPolicy.automatic, .localThenRemote])
+    func remoteRefreshProtectsUnpersistedConfirmation(policy: LoadPolicy) async throws {
+        let store = ConfirmationStore()
+        let (loading, didStartLoad) = AsyncStream<Void>.makeStream()
+        let (resume, allowLoadToFinish) = AsyncStream<Void>.makeStream()
+        defer { allowLoadToFinish.finish() }
+
+        let bucket = Bucket(Key<Int>("unpersisted-confirmation-refresh"), staleAfter: .zero) {
+            LocalSource { await store.value } persist: { try await store.write($0) }
+            RemoteSource {
+                didStartLoad.finish()
+                for await _ in resume {}
+                return 3
+            }
+            Mutate { (_: Int) in
+                .remote {
+                    await store.setRejectWrites(true)
+                    return 2
+                } apply: { _, response in
+                    .update(response)
+                }
+            }
+        }
+        try await bucket.load(using: .local)
+        guard case .completedWithPersistenceFailure = try await bucket.mutate(0) else {
+            Issue.record("Expected a confirmed write failure")
+            return
+        }
+
+        await store.setRejectWrites(false)
+        let refresh = Task { try await bucket.load(using: policy) }
+        for await _ in loading {}
+        #expect(bucket.value == 2)
+        #expect(await store.value == 1)
+        allowLoadToFinish.finish()
+        #expect(try await refresh.value == 3)
+        #expect(await store.value == 3)
+
+        try await store.write(4)
+        #expect(try await bucket.load(using: .local) == 4)
+        #expect(bucket.value == 4)
     }
 
     @Test("A later failure rolls back only unconfirmed edits in a live handler")
@@ -396,7 +530,7 @@ struct MutationTests {
         #expect(await service.events == [.persist([confirmed]), .persist(nil)])
     }
 
-    private enum Failure: Error {
+    fileprivate enum Failure: Error {
         case refresh
         case edit
         case persistence
@@ -406,6 +540,20 @@ struct MutationTests {
         case local
         case acknowledged
         case remoteFirst
+    }
+}
+
+private actor ConfirmationStore {
+    private(set) var value: Int? = 1
+    private var rejectWrites = false
+
+    func setRejectWrites(_ rejectWrites: Bool) {
+        self.rejectWrites = rejectWrites
+    }
+
+    func write(_ value: Int?) throws {
+        if rejectWrites { throw MutationTests.Failure.persistence }
+        self.value = value
     }
 }
 
