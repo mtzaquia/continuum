@@ -23,7 +23,7 @@ Snapshot and entry loads default to `.automatic`. Choose an explicit policy when
 
 | Policy | Whole snapshot | One entry |
 | --- | --- | --- |
-| `.automatic` | Read `LocalSource`. Fetch remotely on a miss or when validation is due, if a remote source exists. | Check the published snapshot, then `LocalSource`. On a miss, use `loadEntry:` if configured. |
+| `.automatic` | Read `LocalSource`. Fetch remotely on a miss or when validation is due, if a remote source exists. | Check the published snapshot, then `LocalSource`. Skip storage while a confirmed mutation is unpersisted. On a miss, use `loadEntry:` if configured. |
 | `.local` | Read `LocalSource`. Publish unavailability on a miss when the read owns publication. | Read `LocalSource`. Throw `missingLocalData` if the entry is absent. |
 | `.remote` | Fetch directly from the remote source, replacing active reads. | Replace an active fetch for that ID and fetch with `loadEntry:`. |
 

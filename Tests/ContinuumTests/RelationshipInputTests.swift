@@ -97,6 +97,45 @@ struct RelationshipInputTests {
         #expect(screen.error == nil)
     }
 
+    @Test("A local miss after a related snapshot failure preserves resolved entries")
+    func localMissPreservesResolvedEntries() async throws {
+        let rootReads = RootLoads()
+        let entryLoads = RootLoads()
+        let posts = Bucket(
+            Key<[Post]>("relationship.retained.posts"),
+            local: LocalSource.testStore {
+                await rootReads.record()
+                let ids = await rootReads.count == 1 ? [1] : [1, 2]
+                return ids.map { Post(authorID: $0) }
+            }
+        )
+        let authors = Bucket(
+            IndexedKey<Int, Author>("relationship.retained.authors"),
+            remote: RemoteSource { throw LookupFailure.offline } loadEntry: { id in
+                await entryLoads.record()
+                return Author(id: id, name: "Author \(id)")
+            }
+        )
+        let screen = Composition {
+            Input(posts).resolving(\.authorID, from: authors)
+        } transform: { $0.related.keys.sorted() }
+
+        await screen.load()
+        try #require(snapshot(screen.latest) == [1])
+        await #expect(throws: LookupFailure.offline) { try await authors.load(using: .remote) }
+        #expect(!authors.isLoaded)
+
+        await screen.load(using: .local)
+        #expect(posts.value?.map(\.authorID) == [1, 2])
+        #expect(snapshot(screen.latest) == [1])
+        #expect(screen.error == nil)
+        #expect(await entryLoads.count == 1)
+
+        await screen.load()
+        #expect(snapshot(screen.latest) == [1, 2])
+        #expect(await entryLoads.count == 2)
+    }
+
     @Test("Remote root loads reuse local entries and fetch distinct missing IDs in parallel")
     func resolvesMissingEntries() async throws {
         let lookups = EntryLookups()

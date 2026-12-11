@@ -433,7 +433,7 @@ public final class Bucket<
                 return try await loadLocal()
             case .remote:
                 guard let remoteSource else {
-                    throw ContinuumError.missingRemoteSource(namespace: keySpace.namespace)
+                    preconditionFailure("An explicit remote load requires a remote source.")
                 }
                 return try await loadRemote(from: remoteSource)
             }
@@ -1119,8 +1119,12 @@ private extension Bucket {
     private func publishLocalMiss() {
         loading = false
         loadFailure = nil
-        if case .reset = latestUpdate { return }
-        publishMutation(nil)
+        if snapshot != nil {
+            publishMutation(nil)
+        } else if case .result(.failure) = latestUpdate {
+            // Clear the failure without invalidating entries resolved independently.
+            latestUpdate = .reset
+        }
     }
 
     private var snapshotFreshness: SnapshotFreshness {
@@ -1504,7 +1508,8 @@ public extension Bucket where Space: IndexedKeySpace {
     /// Loads and returns one indexed entry.
     ///
     /// Checks the published snapshot, then the local source. On a miss, uses
-    /// `loadEntry:` when configured. Entry lookups leave ``loadError`` intact.
+    /// `loadEntry:` when configured. Skips storage while a confirmed mutation
+    /// is unpersisted. Entry lookups leave ``loadError`` intact.
     ///
     /// - Parameter id: The index to load.
     /// - Returns: The matching value.
@@ -1564,7 +1569,10 @@ private extension Bucket where Space: IndexedKeySpace {
                 let generation = generation
                 if policy == .automatic {
                     if let value = self[id] { return value }
-                    if let value = try await readLocalEntry(id, generation: generation) { return value }
+                    if !hasUnpersistedConfirmation,
+                       let value = try await readLocalEntry(id, generation: generation) {
+                        return value
+                    }
                 }
                 guard let loader = remoteSource?.loadEntry else {
                     throw ContinuumError.missingLocalData(namespace: keySpace.namespace)

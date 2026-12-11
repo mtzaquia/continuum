@@ -69,6 +69,40 @@ struct LoadEntryTests {
         #expect(bucket.values == [Entry(2, "old"), Entry(1, "new")])
     }
 
+    @Test("Automatic lookup skips storage after a confirmed removal fails to persist")
+    func confirmedRemovalSkipsStaleStorage() async throws {
+        let removed = Entry(1, "Removed")
+        let retained = Entry(2, "Retained")
+        let service = Service(stored: [removed, retained])
+        let bucket = Bucket(
+            IndexedKey<Int, Entry>("confirmed-removal"),
+            local: LocalSource { await service.stored } persist: { try await service.persist($0) },
+            remote: RemoteSource { [retained] } loadEntry: { try await service.fetch($0) },
+            mutate: Mutate { (id: Int) in
+                .remote { id } apply: { entries, removedID in
+                    .update(entries.filter { $0.id != removedID })
+                }
+            }
+        )
+        try await bucket.load()
+        await service.failWrite(true)
+        guard case .completedWithPersistenceFailure(let error) = try await bucket.mutate(1) else {
+            Issue.record("Expected a confirmed write failure")
+            return
+        }
+        #expect(error as? Failure == .failed)
+        #expect(bucket.values == [retained])
+        #expect(await service.stored == [removed, retained])
+        await service.failFetch(true)
+
+        #expect(try await bucket.load(id: 2) == retained)
+        await #expect(throws: Failure.failed) { try await bucket.load(id: 1) }
+        #expect(await service.calls == [1])
+        #expect(try await bucket.load(id: 1, using: .local) == removed)
+        #expect(bucket.values == [retained])
+        #expect(bucket.loadError == nil)
+    }
+
     @Test("A failed entry lookup leaves the list unavailable and throws to the caller")
     func failedLookupWithoutList() async throws {
         let service = Service()

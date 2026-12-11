@@ -27,15 +27,8 @@ public enum ContinuumError: LocalizedError, Sendable {
     /// The local source has no snapshot or no matching entry.
     case missingLocalData(namespace: String)
 
-    /// The requested key space has no remote source from which to load a
-    /// snapshot.
-    case missingRemoteSource(namespace: String)
-
     /// The paginated key space has not loaded its initial remote page.
     case initialPageNotLoaded(namespace: String)
-
-    /// The indexed bucket has no indexed entry loader for a required fetch.
-    case missingEntrySource(namespace: String)
 
     /// The source returned an entry whose index differs from the requested index.
     case mismatchedEntryIdentity(namespace: String)
@@ -56,12 +49,8 @@ public enum ContinuumError: LocalizedError, Sendable {
 
         case .missingLocalData(let namespace):
             "The LocalSource has no matching data for bucket \(namespace.debugDescription)."
-        case .missingEntrySource(let namespace):
-            "No indexed entry loader is configured for data bucket \(namespace.debugDescription)."
         case .mismatchedEntryIdentity(let namespace):
             "The indexed entry loader returned a different index for data bucket \(namespace.debugDescription)."
-        case .missingRemoteSource(let namespace):
-            "No RemoteSource is configured for data bucket \(namespace.debugDescription)."
         case .initialPageNotLoaded(let namespace):
             "The initial remote page has not been loaded for data bucket \(namespace.debugDescription)."
         }

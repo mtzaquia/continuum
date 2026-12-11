@@ -10,11 +10,14 @@ When upgrading from v2.1, also review the [beta.1 migration notes](#300-beta1).
 - Use `load()` for automatic snapshot loading. `load(using:)` and `staleAfter:` require a remote source. After awaiting a snapshot or page load, read `latest` or a bucket accessor. A published local miss appears as `.reset`. [Loading guide](docs/loading.md)
 - Use `.remoteWhenAvailable` in place of `.remote` when loading a composition. Local-only inputs read local data. External inputs can adopt `loadForComposition(using:)` with `CompositionLoadPolicy`. [Composition guide](docs/composition.md#load-the-composition)
 - Use the value returned by `try await bucket.load(id:)` on an indexed bucket. Configure `loadEntry:` to enable explicit entry policies. [Entry lookups](docs/loading.md#load-one-indexed-entry)
+- Use the bucket's remote kind to determine which loading operations it supports. Remove handling for `missingRemoteSource` and `missingEntrySource`. An indexed lookup that misses locally and has no entry loader throws `missingLocalData`.
 - Use pagination operations on buckets with a paginated remote source. Previous-page operations require replacing pagination. Read both snapshot and page load failures through `loadError`. [Pagination guide](docs/pagination.md)
 
 ### Fixed
 
 - Restore the previous stored snapshot when a page write fails or is superseded before publication. Queued local operations wait for the restoration attempt to finish. [Operation ordering](docs/operation-ordering.md)
+- Keep resolved relationships when a local load clears an earlier failure on a related bucket that has no snapshot.
+- Skip stale storage on automatic entry lookups when a confirmed mutation has not been persisted.
 
 ## 3.0.0-beta.1
 
