@@ -1,18 +1,19 @@
 # Persist snapshots locally
 
-Omit `LocalSource` for an independent in-memory store per bucket or partition. Supply one `LocalSource { … } persist: { … }` to use your own store. Snapshot loads use that store. The bucket's published snapshot serves observation and supplies the input to local mutation edits.
+Omit `local:` for an independent in-memory store per bucket or partition. Pass a `LocalSource { … } persist: { … }` as `local:` to use your own store. Snapshot loads use that store. The bucket's published snapshot serves observation and supplies the input to local mutation edits.
 
 `LocalSource.inMemory(initialValue:)` normalizes, stores, and publishes the seed at construction. An omitted seed leaves the bucket unloaded. Reset clears the seed along with later writes.
 
 ```swift
-let posts = Bucket(IndexedKey<Post.ID, Post>("posts")) {
-  LocalSource {
+let posts = Bucket(
+  IndexedKey<Post.ID, Post>("posts"),
+  local: LocalSource {
     try await database.posts()
   } persist: { snapshot in
     try await database.replacePosts(with: snapshot)
-  }
-  RemoteSource { try await client.posts() }
-}
+  },
+  remote: RemoteSource { try await client.posts() }
+)
 ```
 
 Return `nil` from the read for absence and `[]` for a stored empty collection. The write replaces the entire normalized snapshot. A `nil` write clears it. A successful write should be visible to subsequent reads.

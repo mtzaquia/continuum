@@ -36,9 +36,10 @@ nonisolated struct Post: Identifiable, Sendable {
 
 @MainActor
 func showPostTitles() async {
-  let posts = Bucket(IndexedKey<Post.ID, Post>("posts")) {
-    RemoteSource { [Post(id: 1, title: "Hello, Continuum")] }
-  }
+  let posts = Bucket(
+    IndexedKey<Post.ID, Post>("posts"),
+    remote: RemoteSource { [Post(id: 1, title: "Hello, Continuum")] }
+  )
   let titles = Composition { Input(posts) } transform: { posts in
     posts.map(\.title)
   }
@@ -53,7 +54,7 @@ func showPostTitles() async {
 }
 ```
 
-A bucket uses an in-memory local source by default. Supply a custom `LocalSource` to read and write your own store. Call `load()` to read local data and refresh remotely when needed. Read `latest` under Swift Observation or iterate the bucket or composition with `for await`. A failed refresh can leave a usable value in `titles.latest` and report the failure in `titles.error`. Retain the bucket in your repository and the composition for as long as its derived value is needed. [Loading state](docs/loading.md#read-loading-state)
+A bucket uses an in-memory local source by default. Pass a custom `LocalSource` as `local:` to read and write your own store. Call `load()` to read local data and refresh remotely when needed. Read `latest` under Swift Observation or iterate the bucket or composition with `for await`. A failed refresh can leave a usable value in `titles.latest` and report the failure in `titles.error`. Retain the bucket in your repository and the composition for as long as its derived value is needed. [Loading state](docs/loading.md#read-loading-state)
 
 ## Documentation
 

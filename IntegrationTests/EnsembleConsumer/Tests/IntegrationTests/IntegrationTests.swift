@@ -15,9 +15,7 @@ enum Failure: Error { case test, edit }
 struct IntegrationTests {
     @MainActor @Test func directBucketBinding() async throws {
         let remote = FirstSnapshot()
-        let bucket = Bucket(Key<Int>("ensemble.direct")) {
-            RemoteSource { try await remote.load() }
-        }
+        let bucket = Bucket(Key<Int>("ensemble.direct"), remote: RemoteSource { try await remote.load() })
         let model = Consumer(bucket) { _ = try? await bucket.load(using: .remote) }
         let data = model.data
         var received = model.updates.makeAsyncIterator()
@@ -83,10 +81,11 @@ struct IntegrationTests {
     }
 
     @MainActor @Test func retainedBucketInComposition() async throws {
-        let bucket = Bucket(Key<Int>("ensemble.required")) {
-            LocalSource.inMemory(initialValue: 7)
-            RemoteSource { throw Failure.test }
-        }
+        let bucket = Bucket(
+            Key<Int>("ensemble.required"),
+            local: .inMemory(initialValue: 7),
+            remote: RemoteSource { throw Failure.test }
+        )
         try await bucket.load()
         let sibling = Source()
         sibling.update = .result(.success(1))
@@ -117,12 +116,13 @@ struct IntegrationTests {
 
     @MainActor @Test func relationshipResetFailureAndRetry() async throws {
         let service = RelationshipService()
-        let names = Bucket(IndexedKey<Int, NamedEntry>("ensemble.names")) {
-            RemoteSource {
+        let names = Bucket(
+            IndexedKey<Int, NamedEntry>("ensemble.names"),
+            remote: RemoteSource {
                 [NamedEntry]()
             } loadEntry: { id in NamedEntry(id: id, name: try await service.name(id)) }
-        }
-        let posts = Bucket(Key<[Int]>("ensemble.posts")) { LocalSource.inMemory(initialValue: [1]) }
+        )
+        let posts = Bucket(Key<[Int]>("ensemble.posts"), local: .inMemory(initialValue: [1]))
         let child = Composition {
             Input(posts).resolving(\.self, from: names)
         } transform: { $0.related[1]?.name ?? "" }
@@ -248,9 +248,11 @@ private nonisolated struct NamedEntry: Identifiable, Sendable { let id: Int; let
 extension IntegrationTests {
     @MainActor @Test func partitionRetryKeepsViewDataLoading() async throws {
         let remote = RetryRemote()
-        let buckets = PartitionedBucket(Key<Int>("ensemble.partition.retry"), partitionedBy: String.self) { _ in
-            RemoteSource { try await remote.load() }
-        }
+        let buckets = PartitionedBucket(
+            Key<Int>("ensemble.partition.retry"),
+            partitionedBy: String.self,
+            remote: { _ in RemoteSource { try await remote.load() } }
+        )
         let partition = buckets["selected"]
         let composition = Composition { Input(partition) } transform: { $0 }
 

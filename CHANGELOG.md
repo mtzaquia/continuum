@@ -22,6 +22,7 @@ Continuum 3.0 gives each bucket one writable local source, adds backward navigat
 
 ### Migration notes
 
+- Move bucket builder expressions to the `local:`, `remote:`, and `mutate:` initializer arguments. For a partitioned bucket, each argument takes a closure that receives the partition key.
 - Replace `.cached` with `.automatic`. Replace `.cachedThenRemote` with `.automatic` and `staleAfter: .zero` to refresh on every call while showing local data, or use `.remote` to fetch directly. Handle the optional result from `bucket.load()`. If you adopted `.localThenRemote` from an earlier development build, use `.remote` to keep its final behavior.
 - Replace a read-only `LocalSource` or multiple local sources with one writable `LocalSource { … } persist: { … }`. Use `.inMemory(initialValue:)` for a seed. Move standalone invalidation into `.inMemory(invalidationSignal:)`, or call `reset()` explicitly for a custom store.
 - Use `loadError` on buckets and load state. Compositions and external `UpdateSource` conformers still expose `error`. Convert two-argument `Mutate` handlers to one-argument handlers that return a `MutationPlan`.

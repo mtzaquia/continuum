@@ -7,15 +7,16 @@ Choose how `RemoteSource` applies a page to the bucket. Appending grows a list. 
 Array sources default to `.appending`. Give the source a first-page closure and a `page:` closure. When individual entries can load on demand, add `loadEntry:` before `page:`.
 
 ```swift
-let posts = Bucket(IndexedKey<Post.ID, Post>("posts")) {
-  RemoteSource {
+let posts = Bucket(
+  IndexedKey<Post.ID, Post>("posts"),
+  remote: RemoteSource {
     let page = try await client.posts(after: nil)
     return Page(values: page.posts, next: page.nextCursor)
   } page: { cursor in
     let page = try await client.posts(after: cursor)
     return Page(values: page.posts, next: page.nextCursor)
   }
-}
+)
 
 try await posts.load(using: .remote)
 if posts.hasNextPage {
@@ -30,15 +31,16 @@ A successful remote first page replaces the snapshot and establishes navigation.
 Use `.replacing` for a dashboard that displays one page, including any page-specific metadata. Return `next` and `previous` cursors for the available directions. The `page:` closure receives the cursor for either direction.
 
 ```swift
-let dashboard = Bucket(Key<Dashboard>("dashboard")) {
-  RemoteSource(pagination: .replacing) {
+let dashboard = Bucket(
+  Key<Dashboard>("dashboard"),
+  remote: RemoteSource(pagination: .replacing) {
     let page = try await client.dashboard()
     return Page(value: page.dashboard, next: page.nextCursor, previous: page.previousCursor)
   } page: { cursor in
     let page = try await client.dashboard(cursor: cursor)
     return Page(value: page.dashboard, next: page.nextCursor, previous: page.previousCursor)
   }
-}
+)
 
 try await dashboard.load()
 if dashboard.hasNextPage {
@@ -56,15 +58,16 @@ Each successful request replaces the snapshot and both links. In replacing mode,
 Pass a writable key path to update one field in a value-semantic snapshot. The first page establishes the entire snapshot. Subsequent requests still return `Page` values containing the parent snapshot, but the bucket takes only the selected field from those pages and keeps the current sibling values.
 
 ```swift
-let workflow = Bucket(Key<Workflow>("workflow")) {
-  RemoteSource(pagination: .appending(\.runs)) {
+let workflow = Bucket(
+  Key<Workflow>("workflow"),
+  remote: RemoteSource(pagination: .appending(\.runs)) {
     let page = try await client.workflow(after: nil)
     return Page(value: page.workflow, next: page.nextCursor)
   } page: { cursor in
     let page = try await client.workflow(after: cursor)
     return Page(value: page.workflow, next: page.nextCursor)
   }
-}
+)
 ```
 
 Nested `.appending(\.runs)` uses each `Identifiable` element’s `id`. Supply `indexedBy:` for another stable key or for elements without `Identifiable` conformance. Duplicate keys keep their first position and take the incoming value.

@@ -207,20 +207,10 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     @ObservationIgnored
     private var invalidationTask: Task<Void, Never>?
 
-    /// Creates an observable bucket with an initially empty in-memory source.
-    ///
-    /// - Parameter keySpace: The key whose atomic snapshot this bucket owns.
-    public convenience init(_ keySpace: Space)
-    where Operation == MutationAction<Space> {
-        self.init(keySpace, staleAfter: nil, configuration: .init())
-    }
-
     /// Creates an observable data bucket with configurable snapshot freshness.
     ///
-    /// The builder is typed by `keySpace`, so sources infer the complete
-    /// snapshot type without receiving the key again. A bucket has one local
-    /// source and at most one remote source. Omitting the local source creates
-    /// an independent in-memory store.
+    /// Omitting `local` creates an independent in-memory store. Mutations
+    /// are supplied as closures at the call site.
     ///
     /// With `staleAfter`, automatic loads validate stale or unvalidated local
     /// data remotely while keeping it readable. Only successful full remote
@@ -231,40 +221,59 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
     ///   - staleAfter: How long a successful full remote snapshot remains fresh.
     ///     Must be nonnegative. `nil` disables time-based validation. A bucket
     ///     without a remote source logs a warning and ignores this setting.
-    ///   - configuration: The sources attached to this bucket.
+    ///   - local: The writable local source for the complete snapshot.
+    ///   - remote: The optional remote source for the complete snapshot.
     public convenience init(
         _ keySpace: Space,
         staleAfter: Duration? = nil,
-        @BucketBuilder<Space> configuration: () -> BucketConfiguration<Space, Operation>
+        local: LocalSource<Space> = .inMemory(),
+        remote: RemoteSource<Space>? = nil
+    ) where Operation == MutationAction<Space> {
+        self.init(keySpace, staleAfter: staleAfter, local: local, remote: remote, mutate: nil)
+    }
+
+    /// Creates an observable data bucket with a typed mutation handler.
+    ///
+    /// Omitting `local` creates an independent in-memory store. Set
+    /// `staleAfter` to a nonnegative duration to validate stale snapshots
+    /// on automatic loads when a remote source is present.
+    ///
+    /// - Parameters:
+    ///   - keySpace: The key whose atomic snapshot this bucket owns.
+    ///   - staleAfter: How long a successful remote load remains fresh.
+    ///   - local: The writable local source for the complete snapshot.
+    ///   - remote: The optional remote source for the complete snapshot.
+    ///   - mutate: The handler for the bucket's operation type, if configured.
+    public convenience init(
+        _ keySpace: Space,
+        staleAfter: Duration? = nil,
+        local: LocalSource<Space> = .inMemory(),
+        remote: RemoteSource<Space>? = nil,
+        mutate: Mutate<Operation, Space>?
     ) {
-        self.init(keySpace, staleAfter: staleAfter, configuration: configuration())
+        self.init(
+            keySpace,
+            staleAfter: staleAfter,
+            now: { .now },
+            local: local,
+            remote: remote,
+            mutate: mutate
+        )
     }
 
     init(
         _ keySpace: Space,
         staleAfter: Duration? = nil,
-        now: @escaping @MainActor @Sendable () -> ContinuousClock.Instant = { .now },
-        configuration: BucketConfiguration<Space, Operation>
+        now: @escaping @MainActor @Sendable () -> ContinuousClock.Instant,
+        local: LocalSource<Space> = .inMemory(),
+        remote: RemoteSource<Space>? = nil,
+        mutate: Mutate<Operation, Space>? = nil
     ) {
         precondition(
             staleAfter.map { $0 >= .zero } ?? true,
             "staleAfter must be nonnegative."
         )
-        precondition(
-            configuration.localSources.count <= 1,
-            "A data bucket accepts at most one LocalSource."
-        )
-        precondition(
-            configuration.remoteSources.count <= 1,
-            "A data bucket accepts at most one RemoteSource."
-        )
-        precondition(
-            configuration.mutations.count <= 1,
-            "A data bucket accepts at most one Mutate handler."
-        )
-
-        let localSource = configuration.localSources.first ?? .inMemory()
-        let binding = localSource.bind(keySpace)
+        let binding = local.bind(keySpace)
         let logIdentity = BucketLogIdentity(
             namespace: keySpace.namespace,
             version: keySpace.version
@@ -273,8 +282,8 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
         self.staleAfter = staleAfter
         self.now = now
         self.logIdentity = logIdentity
-        remoteSource = configuration.remoteSources.first
-        mutationHandler = configuration.mutations.first
+        remoteSource = remote
+        mutationHandler = mutate
         persistence = LocalPersistenceCoordinator(
             access: binding.access,
             keySpace: keySpace,
@@ -291,14 +300,14 @@ public final class Bucket<Space: ContinuumKeySpace, Operation: Sendable>: Sendab
                 writableSources: 1,
                 hasRemote: remoteSource != nil,
                 paginated: remoteSource?.isPaginated == true,
-                invalidationSignals: localSource.invalidationSignal == nil ? 0 : 1,
+                invalidationSignals: local.invalidationSignal == nil ? 0 : 1,
                 staleAfter: staleAfter
             )
         )
         if let staleAfter, remoteSource == nil {
             continuumWarning(.freshnessWithoutRemote(logIdentity, staleAfter: staleAfter))
         }
-        if let signal = localSource.invalidationSignal {
+        if let signal = local.invalidationSignal {
             invalidationTask = Task { [weak self] in
                 await signal.observation(
                     {

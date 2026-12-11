@@ -68,20 +68,22 @@ final class DemoCatalog {
         let remote = DemoRemote()
         self.remote = remote
 
-        products = Bucket(CatalogData.products, staleAfter: .zero) {
-            LocalSource {
+        products = Bucket(
+            CatalogData.products,
+            staleAfter: .zero,
+            local: LocalSource {
                 await cache.load()
             } persist: { snapshot in
                 await cache.persist(snapshot)
-            }
-            RemoteSource {
+            },
+            remote: RemoteSource {
                 let page = try await remote.products(after: nil)
                 return Page(values: page.values, next: page.next)
             } nextPage: { cursor in
                 let page = try await remote.products(after: cursor)
                 return Page(values: page.values, next: page.next)
-            }
-            Mutate { (operation: CatalogMutation) in
+            },
+            mutate: Mutate { (operation: CatalogMutation) in
                 switch operation {
                 case .store(let product):
                     return .update { snapshot in
@@ -99,16 +101,17 @@ final class DemoCatalog {
                     }
                 }
             }
-        }
+        )
 
         recommendations = PartitionedBucket(
             CatalogData.recommendations,
-            partitionedBy: Shelf.self
-        ) { shelf in
-            RemoteSource {
-                try await remote.recommendations(for: shelf)
+            partitionedBy: Shelf.self,
+            remote: { shelf in
+                RemoteSource {
+                    try await remote.recommendations(for: shelf)
+                }
             }
-        }
+        )
     }
 
     func loadCatalog() async {

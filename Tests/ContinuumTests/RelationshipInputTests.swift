@@ -6,13 +6,16 @@ import Testing
 struct RelationshipInputTests {
     @Test("An indexed partition can supply an optional relationship from memory without an entry loader")
     func resolvesFromLocalPartition() async throws {
-        let posts = Bucket(Key<[Post]>("relationship.local.posts")) {
-            LocalSource.testStore { [Post(authorID: 1)] }
-            RemoteSource { throw LookupFailure.offline }
-        }
-        let authors = PartitionedBucket(IndexedKey<Int, Author>("relationship.local.authors"), partitionedBy: Int.self) { _ in
-            LocalSource.testStore { [Author(id: 1, name: "Local")] }
-        }[0]
+        let posts = Bucket(
+            Key<[Post]>("relationship.local.posts"),
+            local: LocalSource.testStore { [Post(authorID: 1)] },
+            remote: RemoteSource { throw LookupFailure.offline }
+        )
+        let authors = PartitionedBucket(
+            IndexedKey<Int, Author>("relationship.local.authors"),
+            partitionedBy: Int.self,
+            local: { _ in LocalSource.testStore { [Author(id: 1, name: "Local")] } }
+        )[0]
         try await posts.load()
         try await authors.load()
 
@@ -33,12 +36,14 @@ struct RelationshipInputTests {
 
     @Test("A missing related entry requires an entry loader")
     func missingEntryLoader() async throws {
-        let posts = Bucket(Key<[Post]>("relationship.missing.posts")) {
-            LocalSource.testStore { [Post(authorID: 2)] }
-        }
-        let authors = Bucket(IndexedKey<Int, Author>("relationship.missing.authors")) {
-            LocalSource.testStore { [Author(id: 1, name: "Local")] }
-        }
+        let posts = Bucket(
+            Key<[Post]>("relationship.missing.posts"),
+            local: LocalSource.testStore { [Post(authorID: 2)] }
+        )
+        let authors = Bucket(
+            IndexedKey<Int, Author>("relationship.missing.authors"),
+            local: LocalSource.testStore { [Author(id: 1, name: "Local")] }
+        )
         try await authors.load()
         let screen = Composition {
             Input(posts).resolving(\.authorID, from: authors)
@@ -63,12 +68,13 @@ struct RelationshipInputTests {
         let authors = makeAuthors(lookups)
         try await authors.load()
         let roots = RootLoads()
-        let posts = Bucket(Key<[Post]>("resolved.posts")) {
-            RemoteSource {
+        let posts = Bucket(
+            Key<[Post]>("resolved.posts"),
+            remote: RemoteSource {
                 await roots.record()
                 return [Post(authorID: 1), Post(authorID: 2), Post(authorID: 3), Post(authorID: 2)]
             }
-        }
+        )
         let child = Composition {
             Input(posts).resolving(\.authorID, from: authors)
         } transform: { $0 }
@@ -114,14 +120,16 @@ struct RelationshipInputTests {
         let (resume, allowRefreshToFinish) = AsyncStream<Void>.makeStream()
         defer { allowRefreshToFinish.finish() }
 
-        let posts = Bucket(Key<[Post]>("resolved.cached-refresh"), staleAfter: .zero) {
-            LocalSource { [Post(authorID: 1)] } persist: { _ in }
-            RemoteSource {
+        let posts = Bucket(
+            Key<[Post]>("resolved.cached-refresh"),
+            staleAfter: .zero,
+            local: LocalSource { [Post(authorID: 1)] } persist: { _ in },
+            remote: RemoteSource {
                 didStartRefresh.finish()
                 for await _ in resume {}
                 return [Post(authorID: 2)]
             }
-        }
+        )
         let screen = Composition {
             Input(posts).resolving(\.authorID, from: authors)
         } transform: { $0 }
@@ -157,14 +165,15 @@ struct RelationshipInputTests {
         let pages = RootLoads()
         let authors = makeAuthors(lookups)
         try await authors.load()
-        let posts = Bucket(Key<[Post]>("resolved.pages")) {
-            RemoteSource {
+        let posts = Bucket(
+            Key<[Post]>("resolved.pages"),
+            remote: RemoteSource {
                 Page(values: [Post(authorID: 1)], next: 1)
             } nextPage: { (_: Int) in
                 await pages.record()
                 return Page(values: [Post(authorID: 2), Post(authorID: 3)], next: nil)
             }
-        }
+        )
         let screen = Composition {
             Input(posts).resolving(\.authorID, from: authors)
         } transform: { $0.root.count }
@@ -203,9 +212,7 @@ struct RelationshipInputTests {
         let lookups = EntryLookups()
         let authors = makeAuthors(lookups)
         try await authors.load()
-        let posts = Bucket(Key<[Post]>("resolved.superseded")) {
-            LocalSource.inMemory(initialValue: [Post(authorID: 2)])
-        }
+        let posts = Bucket(Key<[Post]>("resolved.superseded"), local: .inMemory(initialValue: [Post(authorID: 2)]))
         let screen = Composition {
             Input(posts).resolving(\.authorID, from: authors)
         } transform: { $0 }
@@ -240,11 +247,12 @@ struct RelationshipInputTests {
     @Test("A composition load waits for the current page and keeps lookups for IDs already in flight")
     func pageArrivesDuringLoad() async throws {
         let lookups = EntryLookups()
-        let posts = Bucket(Key<[Post]>("resolved.overlap")) {
-            RemoteSource {
+        let posts = Bucket(
+            Key<[Post]>("resolved.overlap"),
+            remote: RemoteSource {
                 Page(values: [Post(authorID: 2)], next: 1)
             } nextPage: { (_: Int) in Page(values: [Post(authorID: 3)], next: nil) }
-        }
+        )
         let authors = makeAuthors(lookups)
         let screen = Composition {
             Input(posts).resolving(\.authorID, from: authors)
@@ -268,7 +276,7 @@ struct RelationshipInputTests {
     @Test("Resetting the root fences late relationship results")
     func resetDuringLookup() async throws {
         let lookups = EntryLookups()
-        let posts = Bucket(Key<[Post]>("resolved.reset")) { LocalSource.testStore { [Post(authorID: 2)] } }
+        let posts = Bucket(Key<[Post]>("resolved.reset"), local: LocalSource.testStore { [Post(authorID: 2)] })
         let authors = makeAuthors(lookups)
         let screen = Composition {
             Input(posts).resolving(\.authorID, from: authors)
@@ -286,7 +294,10 @@ struct RelationshipInputTests {
     @Test("Resetting an unloaded related bucket invalidates entries fetched by ID")
     func resetsUnloadedRelatedBucket() async throws {
         let lookups = EntryLookups()
-        let posts = Bucket(Key<[Post]>("relationship.reset.posts")) { LocalSource.testStore { [Post(authorID: 2)] } }
+        let posts = Bucket(
+            Key<[Post]>("relationship.reset.posts"),
+            local: LocalSource.testStore { [Post(authorID: 2)] }
+        )
         let authors = makeAuthors(lookups)
         let screen = Composition {
             Input(posts).resolving(\.authorID, from: authors)
@@ -318,12 +329,13 @@ struct RelationshipInputTests {
     }
 
     private func makeAuthors(_ lookups: EntryLookups) -> IdentifiedBucket<Author> {
-        Bucket(IndexedKey("resolved.authors")) {
-            LocalSource.testStore { [Author(id: 1, name: "Local")] }
-            RemoteSource {
+        Bucket(
+            IndexedKey("resolved.authors"),
+            local: LocalSource.testStore { [Author(id: 1, name: "Local")] },
+            remote: RemoteSource {
                 [Author]()
             } loadEntry: { try await lookups.load($0) }
-        }
+        )
     }
 }
 

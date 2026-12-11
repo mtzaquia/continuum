@@ -10,12 +10,13 @@ Pass a sendable event-sequence factory to `LocalSource.inMemory(invalidationSign
 import Continuum
 import Foundation
 
-let posts = Bucket(IndexedKey<Post.ID, Post>("posts")) {
-  LocalSource.inMemory(invalidationSignal: {
+let posts = Bucket(
+  IndexedKey<Post.ID, Post>("posts"),
+  local: .inMemory(invalidationSignal: {
     NotificationCenter.default.notifications(named: Notification.Name("accountDidChange"))
-  })
-  RemoteSource { try await client.posts() }
-}
+  }),
+  remote: RemoteSource { try await client.posts() }
+)
 ```
 
 Each created bucket subscribes for its lifetime. A reset failure is logged and later events can retry. Sequence completion ends the subscription, and an iteration failure is logged and ends it. [Diagnostics](diagnostics.md)

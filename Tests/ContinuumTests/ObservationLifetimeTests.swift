@@ -7,8 +7,9 @@ struct ObservationLifetimeTests {
     @Test("Accessed partitions live until their owning bucket is released")
     func partitionRetention() {
         var bucket: PartitionedValueBucket<Int, Int>? = PartitionedBucket(
-            Key<Int>("lifetime.partition"), partitionedBy: Int.self
-        ) { _ in }
+            Key<Int>("lifetime.partition"),
+            partitionedBy: Int.self
+        )
         weak var selected = bucket?[42]
         #expect(selected != nil)
         #expect(selected === bucket?[42])
@@ -36,7 +37,7 @@ struct ObservationLifetimeTests {
 
     @Test("A slow consumer retains each result already emitted by observation")
     func slowConsumerBuffersResults() async throws {
-        let bucket = Bucket(Key<Int>("lifetime.buffer")) { LocalSource.testStore { 1 } }
+        let bucket = Bucket(Key<Int>("lifetime.buffer"), local: LocalSource.testStore { 1 })
         try await bucket.load()
         let (evaluated, acknowledgement) = AsyncStream<Int>.makeStream()
         let composition = Composition { Input(bucket) } transform: { value in

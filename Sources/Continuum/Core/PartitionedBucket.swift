@@ -28,30 +28,70 @@
 public final class PartitionedBucket<Partition: Hashable & Sendable, Space: ContinuumKeySpace, Operation: Sendable> {
     /// The key space shared by the selected buckets.
     public let keySpace: Space
-    private let staleAfter: Duration?
-    private let configuration: @MainActor @Sendable (Partition) -> BucketConfiguration<Space, Operation>
+    private let makeBucket: @MainActor @Sendable (Partition) -> Bucket<Space, Operation>
     private var buckets: [Partition: Bucket<Space, Operation>] = [:]
 
-    /// Creates a container that configures each bucket on first access.
+    /// Creates a container whose buckets accept closure-based mutations.
+    ///
+    /// Each source factory receives the partition key when that bucket is
+    /// first accessed.
     ///
     /// - Parameters:
     ///   - keySpace: The key space shared by the selected buckets.
     ///   - partitionedBy: The identity type used to select a bucket.
     ///   - staleAfter: The freshness interval tracked independently by each
     ///     bucket. Pass `nil` for unlimited reuse, or a nonnegative duration.
-    ///   - configuration: Builds the sources and optional mutation handler
-    ///     for the requested partition key.
+    ///   - local: Creates the local source for a partition. Defaults to an
+    ///     independent in-memory store.
+    ///   - remote: Creates the optional remote source for a partition.
+    public convenience init(
+        _ keySpace: Space,
+        partitionedBy: Partition.Type,
+        staleAfter: Duration? = nil,
+        local: @escaping @MainActor @Sendable (Partition) -> LocalSource<Space> = { _ in .inMemory() },
+        remote: @escaping @MainActor @Sendable (Partition) -> RemoteSource<Space>? = { _ in nil }
+    ) where Operation == MutationAction<Space> {
+        self.init(
+            keySpace,
+            partitionedBy: partitionedBy,
+            staleAfter: staleAfter,
+            local: local,
+            remote: remote,
+            mutate: { _ in nil }
+        )
+    }
+
+    /// Creates a container whose buckets accept typed mutations.
+    ///
+    /// The factories receive the partition key when each bucket is first accessed.
+    ///
+    /// - Parameters:
+    ///   - keySpace: The key space shared by the selected buckets.
+    ///   - partitionedBy: The identity type used to select a bucket.
+    ///   - staleAfter: The freshness interval for each bucket.
+    ///   - local: Creates the local source for a partition. Defaults to an
+    ///     independent in-memory store.
+    ///   - remote: Creates the optional remote source for a partition.
+    ///   - mutate: Creates the optional typed mutation handler for a partition.
     public init(
         _ keySpace: Space,
         partitionedBy _: Partition.Type,
         staleAfter: Duration? = nil,
-        @BucketBuilder<Space> configuration:
-            @escaping @MainActor @Sendable (Partition) -> BucketConfiguration<Space, Operation>
+        local: @escaping @MainActor @Sendable (Partition) -> LocalSource<Space> = { _ in .inMemory() },
+        remote: @escaping @MainActor @Sendable (Partition) -> RemoteSource<Space>? = { _ in nil },
+        mutate: @escaping @MainActor @Sendable (Partition) -> Mutate<Operation, Space>?
     ) {
         precondition(staleAfter.map { $0 >= .zero } ?? true, "staleAfter must be nonnegative.")
         self.keySpace = keySpace
-        self.staleAfter = staleAfter
-        self.configuration = configuration
+        makeBucket = { partition in
+            Bucket(
+                keySpace,
+                staleAfter: staleAfter,
+                local: local(partition),
+                remote: remote(partition),
+                mutate: mutate(partition)
+            )
+        }
     }
 
     /// Returns the bucket for this key, creating it on first access.
@@ -60,7 +100,7 @@ public final class PartitionedBucket<Partition: Hashable & Sendable, Space: Cont
     /// bucket until it is released.
     public subscript(partition: Partition) -> Bucket<Space, Operation> {
         if let bucket = buckets[partition] { return bucket }
-        let bucket = Bucket(keySpace, staleAfter: staleAfter, configuration: configuration(partition))
+        let bucket = makeBucket(partition)
         buckets[partition] = bucket
         return bucket
     }

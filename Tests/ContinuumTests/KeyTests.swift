@@ -105,30 +105,30 @@ private protocol BucketRepository {
 
 @MainActor
 private struct AliasRepository: BucketRepository {
-    let options: ValueBucket<Bool> = Bucket(Key("options")) {
-        RemoteSource { true }
-    }
+    let options: ValueBucket<Bool> = Bucket(Key("options"), remote: RemoteSource { true })
     let optionsByRegion: PartitionedValueBucket<String, [String]> = PartitionedBucket(
-        Key("options-by-region"), partitionedBy: String.self
-    ) { region in
-        RemoteSource { [region] }
-    }
-    let cards: IdentifiedBucket<Card> = Bucket(IndexedKey("cards")) {
-        RemoteSource { [Card(id: 1, code: "standard")] }
-    }
+        Key("options-by-region"),
+        partitionedBy: String.self,
+        remote: { region in RemoteSource { [region] } }
+    )
+    let cards: IdentifiedBucket<Card> = Bucket(
+        IndexedKey("cards"),
+        remote: RemoteSource { [Card(id: 1, code: "standard")] }
+    )
     let cardsByRegion: PartitionedIdentifiedBucket<String, Card> = PartitionedBucket(
-        IndexedKey("cards-by-region"), partitionedBy: String.self
-    ) { region in
-        RemoteSource { [Card(id: 2, code: region)] }
-    }
-    let cardsByCode: IndexedBucket<String, Card> = Bucket(IndexedKey("cards-by-code", indexedBy: \.code)) {
-        RemoteSource { [Card(id: 1, code: "standard")] }
-    }
+        IndexedKey("cards-by-region"),
+        partitionedBy: String.self,
+        remote: { region in RemoteSource { [Card(id: 2, code: region)] } }
+    )
+    let cardsByCode: IndexedBucket<String, Card> = Bucket(
+        IndexedKey("cards-by-code", indexedBy: \.code),
+        remote: RemoteSource { [Card(id: 1, code: "standard")] }
+    )
     let itemsByRegion: PartitionedIndexedBucket<String, String, Item> = PartitionedBucket(
-        IndexedKey("items-by-region", indexedBy: { $0.code }), partitionedBy: String.self
-    ) { region in
-        RemoteSource { [Item(code: region)] }
-    }
+        IndexedKey("items-by-region", indexedBy: { $0.code }),
+        partitionedBy: String.self,
+        remote: { region in RemoteSource { [Item(code: region)] } }
+    )
 }
 
 private nonisolated enum CardOperation: Sendable { case clear }
@@ -144,32 +144,36 @@ private protocol MutableBucketRepository {
 
 @MainActor
 private struct MutableAliasRepository: MutableBucketRepository {
-    let cards: MutableIdentifiedBucket<Card, CardOperation> = Bucket(IndexedKey("cards")) {
-        RemoteSource { [Card(id: 1, code: "standard")] }
-        Mutate { (_: CardOperation) in .update { _ in [] } }
-    }
+    let cards: MutableIdentifiedBucket<Card, CardOperation> = Bucket(
+        IndexedKey("cards"),
+        remote: RemoteSource { [Card(id: 1, code: "standard")] },
+        mutate: Mutate { (_: CardOperation) in .update { _ in [] } }
+    )
     let cardsByRegion: PartitionedMutableIdentifiedBucket<String, Card, CardOperation> = PartitionedBucket(
-        IndexedKey("cards-by-region"), partitionedBy: String.self
-    ) { region in
-        RemoteSource { [Card(id: 1, code: region)] }
-        Mutate { (_: CardOperation) in .update { _ in [] } }
-    }
-    let option: MutableValueBucket<Bool, OptionOperation> = Bucket(Key("option")) {
-        RemoteSource { false }
-        Mutate { (operation: OptionOperation) in
+        IndexedKey("cards-by-region"),
+        partitionedBy: String.self,
+        remote: { region in RemoteSource { [Card(id: 1, code: region)] } },
+        mutate: { _ in Mutate { (_: CardOperation) in .update { _ in [] } } }
+    )
+    let option: MutableValueBucket<Bool, OptionOperation> = Bucket(
+        Key("option"),
+        remote: RemoteSource { false },
+        mutate: Mutate { (operation: OptionOperation) in
             switch operation {
             case let .set(value): return .update { _ in value }
             }
         }
-    }
+    )
     let optionsByRegion: PartitionedMutableValueBucket<String, Bool, OptionOperation> = PartitionedBucket(
-        Key("options-by-region"), partitionedBy: String.self
-    ) { _ in
-        RemoteSource { false }
-        Mutate { (operation: OptionOperation) in
-            switch operation {
-            case let .set(value): return .update { _ in value }
+        Key("options-by-region"),
+        partitionedBy: String.self,
+        remote: { _ in RemoteSource { false } },
+        mutate: { _ in
+            Mutate { (operation: OptionOperation) in
+                switch operation {
+                case let .set(value): return .update { _ in value }
+                }
             }
         }
-    }
+    )
 }

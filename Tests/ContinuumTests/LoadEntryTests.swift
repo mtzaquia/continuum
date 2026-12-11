@@ -50,17 +50,16 @@ struct LoadEntryTests {
 
     @Test("Missing loaders and incorrect identities throw without changing the collection")
     func invalidConfigurationAndIdentity() async throws {
-        let bucket = Bucket(IndexedKey<Int, Entry>("entries")) {
-            RemoteSource { [Entry(1, "old")] }
-        }
+        let bucket = Bucket(IndexedKey<Int, Entry>("entries"), remote: RemoteSource { [Entry(1, "old")] })
         try await bucket.load()
         #expect(try await bucket.load(id: 1) == Entry(1, "old"))
         await #expect(throws: ContinuumError.self) { try await bucket.load(id: 2) }
-        let invalid = Bucket(IndexedKey<Int, Entry>("invalid")) {
-            RemoteSource {
+        let invalid = Bucket(
+            IndexedKey<Int, Entry>("invalid"),
+            remote: RemoteSource {
                 [Entry(1, "old")]
             } loadEntry: { (_: Int) in Entry(2, "wrong") }
-        }
+        )
         try await invalid.load()
         await #expect(throws: ContinuumError.self) { try await invalid.load(id: 1, using: .remote) }
         #expect(invalid.values == [Entry(1, "old")])
@@ -71,10 +70,11 @@ struct LoadEntryTests {
     @Test("Entry fetches preserve the collection load error through failure and success")
     func failures() async throws {
         let service = Service()
-        let bucket = Bucket(IndexedKey<Int, Entry>("entries")) {
-            LocalSource { [Entry(1, "old")] } persist: { try await service.persist($0) }
-            RemoteSource { throw Failure.refresh } loadEntry: { try await service.fetch($0) }
-        }
+        let bucket = Bucket(
+            IndexedKey<Int, Entry>("entries"),
+            local: LocalSource { [Entry(1, "old")] } persist: { try await service.persist($0) },
+            remote: RemoteSource { throw Failure.refresh } loadEntry: { try await service.fetch($0) }
+        )
         try await bucket.load()
         await #expect(throws: Failure.refresh) { try await bucket.load(using: .remote) }
         let old = bucket.values
@@ -142,12 +142,13 @@ struct LoadEntryTests {
     func replacementDuringPersistence() async throws {
         let writes = WriteGate()
         let gate = Gate()
-        let bucket = Bucket(IndexedKey<Int, Entry>("replacing-write")) {
-            LocalSource { Optional<[Entry]>.none } persist: { try await writes.persist($0) }
-            RemoteSource {
+        let bucket = Bucket(
+            IndexedKey<Int, Entry>("replacing-write"),
+            local: LocalSource { Optional<[Entry]>.none } persist: { try await writes.persist($0) },
+            remote: RemoteSource {
                 [Entry(1, "old")]
             } loadEntry: { try await gate.fetch($0) }
-        }
+        )
         try await bucket.load()
         writes.block = true
         let old = Task { try await bucket.load(id: 1, using: .remote) }
@@ -185,15 +186,16 @@ struct LoadEntryTests {
 
     @Test("Entry refresh preserves pagination")
     func pagination() async throws {
-        let bucket = Bucket(IndexedKey<Int, Entry>("paged")) {
-            RemoteSource {
+        let bucket = Bucket(
+            IndexedKey<Int, Entry>("paged"),
+            remote: RemoteSource {
                 Page(value: [Entry(1, "old")], next: 2)
             } loadEntry: { id in
                 Entry(id, "new")
             } nextPage: { cursor in
                 Page(value: [Entry(cursor, "page")], next: nil)
             }
-        }
+        )
         try await bucket.load()
         try await bucket.load(id: 1, using: .remote)
         #expect(bucket.hasNextPage)
@@ -204,11 +206,15 @@ struct LoadEntryTests {
 
     @Test("Selected indexed partitions support entry loading")
     func partition() async throws {
-        let bucket = PartitionedBucket(IndexedKey<Int, Entry>("partitioned"), partitionedBy: String.self) { query in
-            RemoteSource {
-                [Entry(1, query)]
-            } loadEntry: { id in Entry(id, query) }
-        }
+        let bucket = PartitionedBucket(
+            IndexedKey<Int, Entry>("partitioned"),
+            partitionedBy: String.self,
+            remote: { query in
+                RemoteSource {
+                    [Entry(1, query)]
+                } loadEntry: { id in Entry(id, query) }
+            }
+        )
         let selected = bucket["query"]
         #expect(try await selected.load(id: 1) == Entry(1, "query"))
         #expect(!selected.isLoaded)
@@ -217,12 +223,13 @@ struct LoadEntryTests {
     @Test("Reset waits for an entry write and prevents late publication or persistence resurrection")
     func resetDuringPersistence() async throws {
         let writes = WriteGate()
-        let bucket = Bucket(IndexedKey<Int, Entry>("persisting")) {
-            LocalSource { Optional<[Entry]>.none } persist: { try await writes.persist($0) }
-            RemoteSource {
+        let bucket = Bucket(
+            IndexedKey<Int, Entry>("persisting"),
+            local: LocalSource { Optional<[Entry]>.none } persist: { try await writes.persist($0) },
+            remote: RemoteSource {
                 [Entry(1, "old")]
             } loadEntry: { id in Entry(id, "new") }
-        }
+        )
         try await bucket.load()
         writes.block = true
         let load = Task { try await bucket.load(id: 1, using: .remote) }
@@ -240,13 +247,14 @@ struct LoadEntryTests {
     @Test("Entry reconciliation cancels an older page and preserves its cursor for retry")
     func pendingPage() async throws {
         let gate = Gate()
-        let bucket = Bucket(IndexedKey<Int, Entry>("pending-page")) {
-            RemoteSource {
+        let bucket = Bucket(
+            IndexedKey<Int, Entry>("pending-page"),
+            remote: RemoteSource {
                 Page(value: [Entry(1, "old")], next: 2)
             } loadEntry: { id in Entry(id, "new") } nextPage: { cursor in
                 Page(value: [try await gate.fetch(cursor)], next: Optional<Int>.none)
             }
-        }
+        )
         try await bucket.load()
         let page = Task { try await bucket.loadNext() }
         await until { gate.calls.count == 1 }
@@ -302,12 +310,13 @@ private actor Service {
     func failWrite(_ enabled: Bool) { writeFails = enabled }
 }
 private func makeBucket(_ service: Service) -> IndexedBucket<Int, Entry> {
-    Bucket(IndexedKey<Int, Entry>("entries")) {
-        LocalSource { Optional<[Entry]>.none } persist: { try await service.persist($0) }
-        RemoteSource {
+    Bucket(
+        IndexedKey<Int, Entry>("entries"),
+        local: LocalSource { Optional<[Entry]>.none } persist: { try await service.persist($0) },
+        remote: RemoteSource {
             [Entry(2, "old"), Entry(1, "old")]
         } loadEntry: { try await service.fetch($0) }
-    }
+    )
 }
 @Observable private final class Gate {
     var calls: [Int] = []
@@ -321,11 +330,12 @@ private func makeBucket(_ service: Service) -> IndexedBucket<Int, Entry> {
     func finish(_ id: Int) { pending.removeValue(forKey: id)?.resume(returning: Entry(id, "new")) }
 }
 private func gatedBucket(_ gate: Gate) -> IndexedBucket<Int, Entry> {
-    Bucket(IndexedKey<Int, Entry>("gated")) {
-        RemoteSource {
+    Bucket(
+        IndexedKey<Int, Entry>("gated"),
+        remote: RemoteSource {
             [Entry(1, "old"), Entry(2, "old")]
         } loadEntry: { try await gate.fetch($0) }
-    }
+    )
 }
 private func until(_ condition: @escaping @MainActor () -> Bool) async {
     while !Task.isCancelled {

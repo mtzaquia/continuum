@@ -5,28 +5,17 @@ import Testing
 struct FreshnessTests {
     @Test("Configured bucket initializers default to unlimited cache reuse")
     func defaultFreshness() async throws {
-        typealias Configuration = BucketConfiguration<Key<Int>, MutationAction<Key<Int>>>
-        let makeBucket: @MainActor (Key<Int>, () -> Configuration) -> ValueBucket<Int> = { key, configuration in
-            Bucket(key, configuration: configuration)
-        }
-        let makePartitioned: @MainActor (
-            Key<Int>,
-            String.Type,
-            @escaping @MainActor @Sendable (String) -> Configuration
-        ) -> PartitionedValueBucket<String, Int> = { key, partition, configuration in
-            PartitionedBucket(key, partitionedBy: partition, configuration: configuration)
-        }
         let service = Service()
-        let configuration = Configuration(remoteSources: [
-            RemoteSource { try await service.load() },
-        ])
+        let remote = RemoteSource<Key<Int>> { try await service.load() }
 
-        let bucket = makeBucket(Key<Int>("freshness.original"), { configuration })
+        let bucket = Bucket(Key<Int>("freshness.original"), remote: remote)
         #expect(try await bucket.load() == 1)
         #expect(try await bucket.load() == 1)
 
-        let partitions = makePartitioned(
-            Key<Int>("freshness.original.partitions"), String.self, { _ in configuration }
+        let partitions = PartitionedBucket(
+            Key<Int>("freshness.original.partitions"),
+            partitionedBy: String.self,
+            remote: { _ in remote }
         )
         #expect(try await partitions["first"].load() == 2)
         #expect(try await partitions["first"].load() == 2)
@@ -36,9 +25,7 @@ struct FreshnessTests {
     func freshnessBoundary() async throws {
         let time = TestTime()
         let service = Service()
-        let bucket = makePartition(time: time) {
-            RemoteSource { try await service.load() }
-        }
+        let bucket = makePartition(time: time, remote: RemoteSource { try await service.load() })
 
         #expect(try await bucket.load() == 1)
         time.advance(by: .seconds(9))
@@ -63,13 +50,12 @@ struct FreshnessTests {
             Key<[Int]>("freshness.relationship.root"),
             staleAfter: .seconds(10),
             now: { time.instant },
-            configuration: BucketConfiguration(remoteSources: [
-                RemoteSource { [try await service.load()] },
-            ])
+            remote: RemoteSource { [try await service.load()] }
         )
-        let related = Bucket(IndexedKey<Int, Int>("freshness.relationship.related", indexedBy: { $0 })) {
-            LocalSource.testStore { [1, 2] }
-        }
+        let related = Bucket(
+            IndexedKey<Int, Int>("freshness.relationship.related", indexedBy: { $0 }),
+            local: LocalSource.testStore { [1, 2] }
+        )
         try await root.load()
         try await related.load()
         let composition = Composition {
@@ -90,18 +76,17 @@ struct FreshnessTests {
     func unlimited() async throws {
         let time = TestTime()
         let service = Service()
-        let remote = makePartition(time: time, staleAfter: nil) {
-            RemoteSource { try await service.load() }
-        }
+        let remote = makePartition(time: time, staleAfter: nil, remote: RemoteSource { try await service.load() })
         #expect(try await remote.load() == 1)
         time.advance(by: .seconds(1_000_000))
         #expect(try await remote.load() == 1)
         #expect(service.calls == 1)
 
-        let local = Bucket(Key<Int>("freshness.unlimited")) {
-            LocalSource.testStore { 7 }
-            RemoteSource { try await service.load() }
-        }
+        let local = Bucket(
+            Key<Int>("freshness.unlimited"),
+            local: LocalSource.testStore { 7 },
+            remote: RemoteSource { try await service.load() }
+        )
         #expect(try await local.load() == 7)
         #expect(service.calls == 1)
     }
@@ -109,23 +94,21 @@ struct FreshnessTests {
     @Test("Zero freshness validates every cached load through the public API")
     func zeroDuration() async throws {
         let service = Service()
-        let bucket = Bucket(Key<Int>("freshness.zero"), staleAfter: .zero) {
-            RemoteSource { try await service.load() }
-        }
+        let bucket = Bucket(
+            Key<Int>("freshness.zero"),
+            staleAfter: .zero,
+            remote: RemoteSource { try await service.load() }
+        )
         #expect(try await bucket.load() == 1)
         #expect(try await bucket.load() == 2)
     }
 
     @Test("Local-only buckets retain loaded and mutated snapshots without freshness validation")
     func localOnly() async throws {
-        let local = Bucket(Key<Int>("freshness.local"), staleAfter: .zero) {
-            LocalSource.testStore { 7 }
-        }
+        let local = Bucket(Key<Int>("freshness.local"), staleAfter: .zero, local: LocalSource.testStore { 7 })
         #expect(try await local.load() == 7)
         #expect(try await local.load() == 7)
-        let memory = Bucket(Key<Int>("freshness.memory"), staleAfter: .zero) {
-            LocalSource.testStore { 0 }
-        }
+        let memory = Bucket(Key<Int>("freshness.memory"), staleAfter: .zero, local: LocalSource.testStore { 0 })
         try await memory.load()
         try await memory.put(9)
         #expect(try await memory.load() == 9)
@@ -135,10 +118,12 @@ struct FreshnessTests {
     func localValidation() async throws {
         let gate = RemoteGate()
         let service = Service(snapshot: 7)
-        let bucket = Bucket(Key<Int>("freshness.disk"), staleAfter: .seconds(10)) {
-            LocalSource { await service.snapshot } persist: { try await service.persist($0) }
-            RemoteSource { try await gate.load() }
-        }
+        let bucket = Bucket(
+            Key<Int>("freshness.disk"),
+            staleAfter: .seconds(10),
+            local: LocalSource { await service.snapshot } persist: { try await service.persist($0) },
+            remote: RemoteSource { try await gate.load() }
+        )
         let loading = Task { try await bucket.load() }
         await until { gate.pending != nil }
         #expect(bucket.value == 7)
@@ -155,9 +140,7 @@ struct FreshnessTests {
     func sharedRefresh() async throws {
         let time = TestTime()
         let gate = RemoteGate()
-        let bucket = makePartition(time: time) {
-            RemoteSource { try await gate.load() }
-        }
+        let bucket = makePartition(time: time, remote: RemoteSource { try await gate.load() })
         let initial = Task { try await bucket.load() }
         await until { gate.pending != nil }
         gate.finish(with: .success(1))
@@ -180,9 +163,7 @@ struct FreshnessTests {
     func failedRefresh() async throws {
         let time = TestTime()
         let service = Service()
-        let bucket = makePartition(time: time) {
-            RemoteSource { try await service.load() }
-        }
+        let bucket = makePartition(time: time, remote: RemoteSource { try await service.load() })
         try await bucket.load()
         time.advance(by: .seconds(10))
         service.failLoad = true
@@ -203,10 +184,11 @@ struct FreshnessTests {
     func persistenceFailure() async throws {
         let time = TestTime()
         let service = Service()
-        let bucket = makePartition(time: time) {
-            LocalSource { await service.snapshot } persist: { try await service.persist($0) }
-            RemoteSource { try await service.load() }
-        }
+        let bucket = makePartition(
+            time: time,
+            local: LocalSource { await service.snapshot } persist: { try await service.persist($0) },
+            remote: RemoteSource { try await service.load() }
+        )
         try await bucket.load()
         time.advance(by: .seconds(10))
         service.failWrites = true
@@ -222,13 +204,14 @@ struct FreshnessTests {
         let time = TestTime()
         let gate = RemoteGate()
         let service = Service()
-        let bucket = makePartition(time: time) {
-            LocalSource { await service.snapshot } persist: { snapshot in
+        let bucket = makePartition(
+            time: time,
+            local: LocalSource { await service.snapshot } persist: { snapshot in
                 _ = try await gate.load()
                 try await service.persist(snapshot)
-            }
-            RemoteSource { try await service.load() }
-        }
+            },
+            remote: RemoteSource { try await service.load() }
+        )
         let initial = Task { try await bucket.load() }
         await until { gate.pending != nil }
         time.advance(by: .seconds(20))
@@ -243,9 +226,7 @@ struct FreshnessTests {
     func explicitRemoteRefresh() async throws {
         let time = TestTime()
         let service = Service()
-        let bucket = makePartition(time: time) {
-            RemoteSource { try await service.load() }
-        }
+        let bucket = makePartition(time: time, remote: RemoteSource { try await service.load() })
         try await bucket.load()
         time.advance(by: .seconds(5))
         #expect(try await bucket.load(using: .remote) == 2)
@@ -260,9 +241,7 @@ struct FreshnessTests {
     func failedExplicitRefresh() async throws {
         let time = TestTime()
         let service = Service()
-        let bucket = makePartition(time: time) {
-            RemoteSource { try await service.load() }
-        }
+        let bucket = makePartition(time: time, remote: RemoteSource { try await service.load() })
         try await bucket.load()
         time.advance(by: .seconds(5))
         service.failLoad = true
@@ -278,10 +257,11 @@ struct FreshnessTests {
     func resetFreshness() async throws {
         let time = TestTime()
         let service = Service(snapshot: 7)
-        let bucket = makePartition(time: time) {
-            LocalSource { await service.snapshot } persist: { try await service.persist($0) }
-            RemoteSource { try await service.load() }
-        }
+        let bucket = makePartition(
+            time: time,
+            local: LocalSource { await service.snapshot } persist: { try await service.persist($0) },
+            remote: RemoteSource { try await service.load() }
+        )
         try await bucket.load()
         time.advance(by: .seconds(5))
         service.failWrites = true
@@ -300,12 +280,8 @@ struct FreshnessTests {
     func independentIntervals() async throws {
         let time = TestTime()
         let service = Service()
-        let first = makePartition(time: time) {
-            RemoteSource { try await service.load() }
-        }
-        let second = makePartition(time: time) {
-            RemoteSource { try await service.load() }
-        }
+        let first = makePartition(time: time, remote: RemoteSource { try await service.load() })
+        let second = makePartition(time: time, remote: RemoteSource { try await service.load() })
         try await first.load()
         time.advance(by: .seconds(5))
         try await second.load()
@@ -323,10 +299,9 @@ struct FreshnessTests {
         let bucket = PartitionedBucket(
             Key<Int>("freshness.partitions"),
             partitionedBy: String.self,
-            staleAfter: .zero
-        ) { _ in
-            RemoteSource { try await service.load() }
-        }
+            staleAfter: .zero,
+            remote: { _ in RemoteSource { try await service.load() } }
+        )
         #expect(try await bucket["first"].load() == 1)
         #expect(try await bucket["second"].load() == 2)
         #expect(try await bucket["first"].load() == 3)
@@ -343,11 +318,9 @@ struct FreshnessTests {
             key,
             staleAfter: .seconds(10),
             now: { time.instant },
-            configuration: BucketConfiguration(remoteSources: [
-                RemoteSource {
-                    Page(values: [try await service.load()], next: 1)
-                } loadEntry: { (id: Int) in id } nextPage: { (_: Int) in Page(values: [2], next: Optional<Int>.none) },
-            ])
+            remote: RemoteSource {
+                Page(values: [try await service.load()], next: 1)
+            } loadEntry: { (id: Int) in id } nextPage: { (_: Int) in Page(values: [2], next: Optional<Int>.none) }
         )
         try await bucket.load()
         time.advance(by: .seconds(2))
@@ -368,9 +341,7 @@ struct FreshnessTests {
         let time = TestTime()
         let gate = RemoteGate()
         let service = Service()
-        let bucket = makePartition(time: time) {
-            RemoteSource { try await service.load() }
-        }
+        let bucket = makePartition(time: time, remote: RemoteSource { try await service.load() })
         try await bucket.load()
         time.advance(by: .seconds(10))
         let mutation = Task {
@@ -392,14 +363,15 @@ struct FreshnessTests {
     private func makePartition(
         time: TestTime,
         staleAfter: Duration? = .seconds(10),
-        @BucketBuilder<Key<Int>> configuration:
-            () -> BucketConfiguration<Key<Int>, MutationAction<Key<Int>>>
+        local: LocalSource<Key<Int>> = .inMemory(),
+        remote: RemoteSource<Key<Int>>? = nil
     ) -> Bucket<Key<Int>, MutationAction<Key<Int>>> {
         Bucket(
             Key<Int>("freshness.test"),
             staleAfter: staleAfter,
             now: { time.instant },
-            configuration: configuration()
+            local: local,
+            remote: remote
         )
     }
 

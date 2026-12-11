@@ -7,16 +7,22 @@ struct OperationOrderingTests {
           arguments: [LoadPolicy.automatic, .local, .remote])
     func cancelledSnapshotCaller(policy: LoadPolicy) async throws {
         let source = OperationGate<Int>()
-        let bucket = Bucket(Key<Int>("ordering.cancelled-snapshot-caller"), staleAfter: policy == .automatic ? .zero : nil) {
-            if policy != .remote {
-                LocalSource { await source.wait() } persist: { _ in }
-            }
-            if policy == .automatic {
-                RemoteSource { 8 }
-            } else if policy == .remote {
-                RemoteSource { await source.wait() }
-            }
+        let local: LocalSource<Key<Int>> = if policy == .remote {
+            .inMemory()
+        } else {
+            LocalSource { await source.wait() } persist: { _ in }
         }
+        let remote: RemoteSource<Key<Int>>? = switch policy {
+        case .automatic: RemoteSource { 8 }
+        case .remote: RemoteSource { await source.wait() }
+        case .local: nil
+        }
+        let bucket = Bucket(
+            Key<Int>("ordering.cancelled-snapshot-caller"),
+            staleAfter: policy == .automatic ? .zero : nil,
+            local: local,
+            remote: remote
+        )
 
         let caller = Task { try await bucket.load(using: policy) }
         await source.started()
@@ -33,13 +39,14 @@ struct OperationOrderingTests {
     func cancelledPageCallers() async throws {
         let source = OperationGate<[Int]>()
         let (joining, didRequestJoin) = AsyncStream<Void>.makeStream()
-        let bucket = Bucket(IndexedKey<Int, Int>("ordering.cancelled-page-callers", indexedBy: { $0 })) {
-            RemoteSource {
+        let bucket = Bucket(
+            IndexedKey<Int, Int>("ordering.cancelled-page-callers", indexedBy: { $0 }),
+            remote: RemoteSource {
                 Page(values: [1], next: 2)
             } nextPage: { _ in
                 Page(values: await source.wait(), next: Optional<Int>.none)
             }
-        }
+        )
         try await bucket.load()
         let first = Task { try await bucket.loadNext() }
         await source.started()
@@ -62,10 +69,11 @@ struct OperationOrderingTests {
     @Test("An obsolete disk write completes before reset clears persistence")
     func resetFencesPersistence() async throws {
         let disk = OrderedDisk()
-        let bucket = Bucket(Key<Int>("ordering.reset")) {
-            LocalSource { await disk.value } persist: { await disk.write($0) }
-            RemoteSource { 1 }
-        }
+        let bucket = Bucket(
+            Key<Int>("ordering.reset"),
+            local: LocalSource { await disk.value } persist: { await disk.write($0) },
+            remote: RemoteSource { 1 }
+        )
         await disk.write(9)
         try await bucket.load()
         let load = Task { try await bucket.load(using: .remote) }
@@ -84,10 +92,11 @@ struct OperationOrderingTests {
     @Test("A cached read waits for reset to finish clearing disk")
     func cachedReadWaitsForReset() async throws {
         let disk = OrderedDisk(blockReset: true)
-        let bucket = Bucket(Key<Int>("ordering.cached-reset")) {
-            LocalSource { await disk.value } persist: { await disk.write($0) }
-            RemoteSource { 7 }
-        }
+        let bucket = Bucket(
+            Key<Int>("ordering.cached-reset"),
+            local: LocalSource { await disk.value } persist: { await disk.write($0) },
+            remote: RemoteSource { 7 }
+        )
         await disk.write(9)
         try await bucket.load()
         let reset = Task { try await bucket.reset() }
@@ -104,10 +113,11 @@ struct OperationOrderingTests {
         let gate = OperationGate<Int>()
         let disk = OrderedDisk()
         let (refreshRequested, requested) = AsyncStream<Void>.makeStream()
-        let bucket = Bucket(Key<Int>("ordering.store-refresh")) {
-            LocalSource { 0 } persist: { await disk.write($0) }
-            RemoteSource { await disk.value ?? -1 }
-        }
+        let bucket = Bucket(
+            Key<Int>("ordering.store-refresh"),
+            local: LocalSource { 0 } persist: { await disk.write($0) },
+            remote: RemoteSource { await disk.value ?? -1 }
+        )
         try await bucket.load()
         let mutation = Task {
             try await bucket.mutate { mutation in
@@ -137,10 +147,11 @@ struct OperationOrderingTests {
     @Test("Mutations that skip snapshot edits let the active load publish", arguments: NonEditingPlan.allCases)
     func nonEditingMutationKeepsActiveLoad(_ plan: NonEditingPlan) async throws {
         let source = OperationGate<[Int]>()
-        let bucket = Bucket(IndexedKey<Int, Int>("ordering.non-editing", indexedBy: { $0 })) {
-            LocalSource.inMemory(initialValue: plan == .declinedEdit ? [1] : nil)
-            RemoteSource { await source.wait() }
-            Mutate { (plan: NonEditingPlan) in
+        let bucket = Bucket(
+            IndexedKey<Int, Int>("ordering.non-editing", indexedBy: { $0 }),
+            local: .inMemory(initialValue: plan == .declinedEdit ? [1] : nil),
+            remote: RemoteSource { await source.wait() },
+            mutate: Mutate { (plan: NonEditingPlan) in
                 switch plan {
                 case .endpointOnly:
                     .remote {}
@@ -158,7 +169,7 @@ struct OperationOrderingTests {
                     }
                 }
             }
-        }
+        )
         let composition = Composition { Input(bucket) } transform: { $0.count }
         let policy: LoadPolicy = plan == .declinedEdit ? .remote : .automatic
         let loading = Task { await composition.load(using: policy) }
@@ -182,15 +193,16 @@ struct OperationOrderingTests {
     func remoteFirstEditOverlapsLoad(loadFinishesFirst: Bool) async throws {
         let source = OperationGate<Int>()
         let endpoint = OperationGate<Int>()
-        let bucket = Bucket(Key<Int>("ordering.remote-first")) {
-            LocalSource.inMemory(initialValue: 1)
-            RemoteSource { await source.wait() }
-            Mutate { (_: Int) in
+        let bucket = Bucket(
+            Key<Int>("ordering.remote-first"),
+            local: .inMemory(initialValue: 1),
+            remote: RemoteSource { await source.wait() },
+            mutate: Mutate { (_: Int) in
                 .remote { await endpoint.wait() } apply: { snapshot, response in
                     .update(snapshot + response)
                 }
             }
-        }
+        )
         let load = Task { try await bucket.load(using: .remote) }
         await source.started()
         let mutation = Task { try await bucket.mutate(0) }
@@ -219,10 +231,11 @@ struct OperationOrderingTests {
         let source = OperationGate<Int>()
         let endpoint = OperationGate<Void>()
         let disk = OrderedDisk()
-        let bucket = Bucket(Key<Int>("ordering.rollback-after-load")) {
-            LocalSource { await disk.value } persist: { await disk.write($0) }
-            RemoteSource { await source.wait() }
-        }
+        let bucket = Bucket(
+            Key<Int>("ordering.rollback-after-load"),
+            local: LocalSource { await disk.value } persist: { await disk.write($0) },
+            remote: RemoteSource { await source.wait() }
+        )
         let load = Task { try await bucket.load(using: .remote) }
         await source.started()
         let mutation = Task {
@@ -246,9 +259,7 @@ struct OperationOrderingTests {
     func resetFencesReadReplacement() async throws {
         let oldSource = OperationGate<Int>()
         let source = SessionSource(old: oldSource)
-        let bucket = Bucket(Key<Int>("ordering.session-load")) {
-            RemoteSource { await source.load() }
-        }
+        let bucket = Bucket(Key<Int>("ordering.session-load"), remote: RemoteSource { await source.load() })
         let old = Task { try await bucket.load(using: .remote) }
         await oldSource.started()
 
@@ -293,10 +304,11 @@ struct OperationOrderingTests {
     func cancellationRestoresState() async throws {
         let gate = OperationGate<Int>()
         let disk = OrderedDisk()
-        let bucket = Bucket(Key<Int>("ordering.cancel")) {
-            LocalSource { await disk.value } persist: { await disk.write($0) }
-            RemoteSource { 9 }
-        }
+        let bucket = Bucket(
+            Key<Int>("ordering.cancel"),
+            local: LocalSource { await disk.value } persist: { await disk.write($0) },
+            remote: RemoteSource { 9 }
+        )
         try await bucket.load()
         let mutation = Task {
             try await bucket.mutate { mutation in
@@ -320,14 +332,15 @@ struct OperationOrderingTests {
     func paginationWaitsForStore() async throws {
         let gate = OperationGate<Int>()
         let pageEntered = OperationGate<Void>()
-        let bucket = Bucket(IndexedKey<Int, Int>("ordering.store-page", indexedBy: { $0 })) {
-            RemoteSource {
+        let bucket = Bucket(
+            IndexedKey<Int, Int>("ordering.store-page", indexedBy: { $0 }),
+            remote: RemoteSource {
                 Page(values: [1], next: 1)
             } nextPage: { (_: Int) in
                 await pageEntered.finish(())
                 return Page(values: [3], next: Optional<Int>.none)
             }
-        }
+        )
         try await bucket.load()
         let mutation = Task {
             try await bucket.mutate { mutation in
@@ -352,10 +365,11 @@ struct OperationOrderingTests {
     func queuedMutationFollowsRollback() async throws {
         let gate = OperationGate<Void>()
         let disk = OrderedDisk()
-        let bucket = Bucket(Key<Int>("ordering.cancel-queued")) {
-            LocalSource { await disk.value } persist: { await disk.write($0) }
-            RemoteSource { 9 }
-        }
+        let bucket = Bucket(
+            Key<Int>("ordering.cancel-queued"),
+            local: LocalSource { await disk.value } persist: { await disk.write($0) },
+            remote: RemoteSource { 9 }
+        )
         try await bucket.load()
         let first = Task {
             try await bucket.mutate { mutation in
@@ -385,12 +399,13 @@ struct OperationOrderingTests {
     @Test("A cancelled reset restores persistence and the pagination checkpoint")
     func cancelledResetRestoresPagination() async throws {
         let disk = PageDisk()
-        let bucket = Bucket(IndexedKey<Int, Int>("ordering.cancel-reset", indexedBy: { $0 })) {
-            LocalSource { await disk.value } persist: { await disk.write($0) }
-            RemoteSource {
+        let bucket = Bucket(
+            IndexedKey<Int, Int>("ordering.cancel-reset", indexedBy: { $0 }),
+            local: LocalSource { await disk.value } persist: { await disk.write($0) },
+            remote: RemoteSource {
                 Page(values: [1], next: 1)
             } nextPage: { (_: Int) in Page(values: [2], next: Optional<Int>.none) }
-        }
+        )
         try await bucket.load()
         let reset = Task { try await bucket.reset() }
         await disk.resetGate.started()
@@ -407,10 +422,11 @@ struct OperationOrderingTests {
     @Test("A remote load waits for a pending mutation")
     func refreshWaitsForMutation() async throws {
         let gate = OperationGate<Int>()
-        let bucket = Bucket(Key<Int>("ordering.remote-after-mutation")) {
-            LocalSource.testStore { 0 }
-            RemoteSource { 9 }
-        }
+        let bucket = Bucket(
+            Key<Int>("ordering.remote-after-mutation"),
+            local: LocalSource.testStore { 0 },
+            remote: RemoteSource { 9 }
+        )
         try await bucket.load()
         let mutation = Task {
             try await bucket.mutate { mutation in
@@ -432,9 +448,11 @@ struct OperationOrderingTests {
     func retryPreservesStreamFailure(retryFails: Bool) async throws {
         enum Failure: Error { case initial, retry }
         let gate = OperationGate<Result<Int, Failure>>()
-        let bucket = PartitionedBucket(Key<Int>("ordering.retry"), partitionedBy: String.self) { _ in
-            RemoteSource { try await gate.wait().get() }
-        }
+        let bucket = PartitionedBucket(
+            Key<Int>("ordering.retry"),
+            partitionedBy: String.self,
+            remote: { _ in RemoteSource { try await gate.wait().get() } }
+        )
         let partition = bucket["selected"]
         let composition = Composition { Input(partition) } transform: { $0 }
         let firstLoad = Task { await composition.load(using: .remote) }
@@ -493,10 +511,11 @@ struct OperationOrderingTests {
     func retryPreservesRefreshError() async throws {
         enum Failure: Error { case refresh }
         let gate = OperationGate<Result<Int, Failure>>()
-        let bucket = Bucket(Key<Int>("ordering.refresh-error")) {
-            LocalSource.testStore { 1 }
-            RemoteSource { try await gate.wait().get() }
-        }
+        let bucket = Bucket(
+            Key<Int>("ordering.refresh-error"),
+            local: LocalSource.testStore { 1 },
+            remote: RemoteSource { try await gate.wait().get() }
+        )
         let query = Composition { Input(bucket) } transform: { $0 }
         await query.load()
 

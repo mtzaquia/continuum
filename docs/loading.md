@@ -26,11 +26,12 @@ Set `staleAfter` on `Bucket` or `PartitionedBucket` to validate snapshots on aut
 Configure `loadEntry:` beside the complete snapshot loader.
 
 ```swift
-let authors: IdentifiedBucket<Author> = Bucket(IndexedKey("authors")) {
-  RemoteSource {
+let authors: IdentifiedBucket<Author> = Bucket(
+  IndexedKey("authors"),
+  remote: RemoteSource {
     try await client.authors()
   } loadEntry: { id in try await client.author(id: id) }
-}
+)
 
 let author = try await authors.load(id: authorID)
 ```

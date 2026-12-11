@@ -25,9 +25,10 @@ enum PostEdit: Sendable {
   case rename(Post.ID, title: String)
 }
 
-let posts = Bucket(IndexedKey<Post.ID, Post>("posts")) {
-  RemoteSource { try await client.posts() }
-  Mutate { (edit: PostEdit) in
+let posts = Bucket(
+  IndexedKey<Post.ID, Post>("posts"),
+  remote: RemoteSource { try await client.posts() },
+  mutate: Mutate { (edit: PostEdit) in
     switch edit {
     case let .rename(id, title):
       return .update(id: id) { post in
@@ -37,7 +38,7 @@ let posts = Bucket(IndexedKey<Post.ID, Post>("posts")) {
       }
     }
   }
-}
+)
 
 try await posts.load()
 try await posts.mutate(.rename(postID, title: "Draft"))
