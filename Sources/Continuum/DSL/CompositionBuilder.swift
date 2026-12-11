@@ -54,13 +54,13 @@ public struct Input<Value: Sendable> {
         self.loadSource = loadSource
     }
 
-    /// Supplies `nil` for an unavailable or failed input and retains its errors.
+    /// Supplies the available value or `nil` if unavailable, and retains input errors.
     @_disfavoredOverload
     public func optional() -> Input<Value?> {
         optional { $0 }
     }
 
-    /// Relaxes an optional snapshot while keeping a single optional layer.
+    /// Relaxes an optional snapshot while keeping a single optional layer and retaining input errors.
     public func optional<Wrapped: Sendable>() -> Input<Wrapped?> where Value == Wrapped? {
         optional { $0 }
     }

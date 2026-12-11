@@ -19,7 +19,7 @@ let overview = Composition {
 | `Input(source)` | Observe an `UpdateSource` and forward composition load requests to it. |
 | `Input(source, loads: false)` | Observe a source without loading it through this input. |
 | `Input { expression }` | Read an always-available value and track the observable properties it reads. |
-| `.optional()` | Supply `nil` when the input is unavailable or failed. Its error still contributes to `Composition.error`. |
+| `.optional()` | Supply the available value, or `nil` when the input is unavailable. Any input error still contributes to `Composition.error`. |
 
 An available required input supplies its value, including an empty collection or a domain `nil`. An unavailable required input makes the output unavailable. The input's error can be reported with either availability state. `.optional()` keeps a single optional layer when the value is already optional.
 

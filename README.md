@@ -16,19 +16,15 @@ Continuum requires Swift 6.3 and supports iOS 17+ and macOS 14+. Add the package
 
 In Xcode, add the same repository URL and choose **Up to Next Major Version** starting at `2.1.0`. Use the examples for your installed version. [v2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) · [GitHub releases](https://github.com/mtzaquia/continuum/releases)
 
-To install the published 3.0 prerelease, use the exact version `3.0.0-beta.1`. [Beta.1 guide](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.1#readme) · [Beta.1 migration notes](CHANGELOG.md#300-beta1)
+To install the 3.0 prerelease, pin `3.0.0-beta.2` in Swift Package Manager or select **Exact Version** in Xcode. [Beta.2 release](https://github.com/mtzaquia/continuum/releases/tag/v3.0.0-beta.2) · [Beta.2 migration notes](CHANGELOG.md#300-beta2)
 
 ```swift
-.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.1")
+.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.2")
 ```
 
 ## Five-minute start
 
-This example uses the unreleased API in this checkout. Add it as a local package dependency to try it from another project, using the path to your checkout. [Unreleased migration notes](CHANGELOG.md#unreleased)
-
-```swift
-.package(path: "../Continuum")
-```
+This example uses the 3.0.0-beta.2 API.
 
 Use `Key<Value>` for one value or `IndexedKey<ID, Value>` for an ordered collection. In this example, a bucket loads posts and a composition turns them into titles. Replace the example `RemoteSource` closure with your client call.
 

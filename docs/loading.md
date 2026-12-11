@@ -71,10 +71,10 @@ A remote response must match the requested ID. If the stored snapshot contains t
 
 Indexed buckets expose `keys`, `values`, `elements`, `count`, and `isEmpty`. A `Key<Value>` bucket exposes an `Availability<Value>` through `value`, even when `Value` is a collection. Use `if case .available(let items) = bucket.value` to inspect a singleton collection. The subscript and `value(for:)` use the same cases for individual entries. Custom collection key spaces can expose the collection accessors by conforming to `IndexedKeySpace`.
 
-Use `optionalValue` when an optional projection is convenient, such as `bucket[id].optionalValue?.name`. For an optional payload, match `.available(nil)` and `.unavailable` directly to preserve the distinction.
+Use `optionalValue` when an optional projection is convenient, such as `bucket[id].optionalValue?.name`. A payload of type `T?` gives `optionalValue` the type `T??`. Match `.available(nil)` and `.unavailable` directly when the distinction matters.
 
 A failed refresh or page load throws and keeps an established snapshot visible. Publishing a local hit clears a previous local read error and preserves a remote load error. A successful remote snapshot or page load clears the load error. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)
 
-Switch on `latest.value` to distinguish `.available(snapshot)` from `.unavailable`. An optional snapshot can be `.available(nil)`. `latest.error` carries a failed first load or a failed refresh alongside either value state. Bucket iteration delivers the same pair when the error changes. A reset, local miss, or mutation clear publishes `.unavailable` with no error.
+Switch on `latest.value` to distinguish `.available(snapshot)` from `.unavailable`. An optional snapshot can be `.available(nil)`. A failed first load leaves `latest.value` unavailable and sets `latest.error`. If a retry also fails, `latest` remains unavailable and carries the retry's error. Bucket iteration delivers the value and error together. When a reset, local miss, or mutation clears the snapshot, it publishes `.unavailable` with no error.
 
 To load several sources together, use [`Composition.load(using:)`](composition.md#load-the-composition).

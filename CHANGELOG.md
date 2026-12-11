@@ -1,29 +1,41 @@
 # Changelog
 
-## Unreleased
+## 3.0.0-beta.2
 
-When upgrading from v2.1, also review the [beta.1 migration notes](#300-beta1).
+Continuum 3.0 gives buckets typed source capabilities and publishes snapshot availability and load errors together.
 
-### Migration notes
+### Added
 
-- Switch on `Update.value` using `.available(snapshot)` and `.unavailable`. Read the paired error from `Update.error` on `latest` or each sequence element. External `UpdateSource` implementations publish the same pair. Replace `Bucket.loadError` and `LoadState.loadError` with `Bucket.error`.
-- Use `Availability` for local reads and writes, in-memory seeds, and whole-snapshot mutation edits and confirmations. Switch on the same cases for bucket values, subscripts, and mutation snapshots. An optional payload of `nil` is `.available(nil)`. [Persistence](docs/persistence.md) · [Mutations](docs/remote-mutations.md)
-- Use `Availability.optionalValue` for convenient optional reads. Match the availability cases when an optional payload of `nil` must stay distinct from absence. [Loading guide](docs/loading.md#read-loading-state)
-- Update custom `ContinuumKeySpace` conformers to return `Availability` from `value(for:in:)` and accept snapshot availability in `storing(_:in:)` and `removing(_:from:)`. Removal also returns snapshot availability.
-- Move bucket builder expressions to `local:`, `remote:`, and `mutate:`. Partitioned buckets take factories that receive the partition key. Add the inferred remote kind to explicit bucket type annotations. [Source configuration](docs/loading.md#configure-sources)
-- Use `load()` for automatic snapshot loading. `load(using:)` and `staleAfter:` require a remote source. After awaiting a snapshot or page load, read `latest` or a bucket accessor. A published local miss makes the snapshot unavailable. [Loading guide](docs/loading.md)
-- Use `.remoteWhenAvailable` in place of `.remote` when loading a composition. Local-only inputs read local data. External inputs can adopt `loadForComposition(using:)` with `CompositionLoadPolicy`. [Composition guide](docs/composition.md#load-the-composition)
-- Use the value returned by `try await bucket.load(id:)` on an indexed bucket. Configure `loadEntry:` to enable explicit entry policies. [Entry lookups](docs/loading.md#load-one-indexed-entry)
-- Use the bucket's remote kind to determine which loading operations it supports. Remove handling for `missingRemoteSource` and `missingEntrySource`. An indexed lookup that misses locally and has no entry loader throws `missingLocalData`.
-- Use pagination operations on buckets with a paginated remote source. Previous-page operations require replacing pagination. Read both snapshot and page load failures through `Bucket.error`. [Pagination guide](docs/pagination.md)
+- Use `.local` to load a snapshot from storage on a remote-backed bucket. Indexed entry lookups can also read storage directly when an explicit entry policy is available. [Loading guide](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/loading.md)
+- Use replacing pagination to navigate forward and backward through whole snapshots or nested fields. Appending pagination grows collections and preserves sibling fields when it updates a nested collection. [Pagination guide](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/pagination.md)
+- Read values with `Availability.optionalValue`. For a payload of type `T?`, this returns `T??`, preserving the difference between `.available(nil)` and `.unavailable`. [Loading state](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/loading.md#read-loading-state)
+
+### Changed
+
+- Each bucket or partition has one writable local source and supports one remote source. Omitting `local:` creates an independent in-memory store. The remote source's type controls policy selection, freshness, explicit entry policies, and page navigation. [Source configuration](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/loading.md#configure-sources)
+- Snapshot and page loads are asynchronous and return no value. Read the resulting state from the bucket. Indexed `load(id:)` returns the entry and throws failures directly to the caller. Automatic entry lookups check published data and local storage before using the entry loader. [Entry lookups](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/loading.md#load-one-indexed-entry)
+- A failed snapshot or page load publishes its error with the current availability. An established value stays visible on refresh failure, and a failed initial load or retry publishes `.unavailable` with that attempt's error. [Loading state](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/loading.md#read-loading-state)
+- A page request before the first remote page throws `initialPageNotLoaded` and preserves the current update. [Start navigation](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/pagination.md#start-or-restart-navigation)
+- Cancelling a caller leaves shared load work running. The cancelled caller throws once that work settles. Automatic local hits and mutations that make no edit let concurrent reads continue. [Operation ordering](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/operation-ordering.md)
 
 ### Fixed
 
-- Restore the previous stored snapshot when a page write fails or is superseded before publication. Queued local operations wait for the restoration attempt to finish. [Operation ordering](docs/operation-ordering.md)
-- Treat a page request before the first remote page as a call-order error. It throws `initialPageNotLoaded` to the caller and preserves the published update.
-- Keep resolved relationships when a local load clears an earlier failure on a related bucket that has no snapshot.
-- Clear stale load errors when a mutation clears the snapshot. A failed or cancelled optimistic clear restores the prior snapshot and its error.
-- Skip stale storage on automatic entry lookups when a confirmed mutation has not been persisted.
+- Relationship inputs can publish a complete cached result during a refresh and report superseded unresolved lookups through the composition's error. A local miss on a related bucket without a snapshot preserves previously resolved entries. [Related entries](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/composition.md#resolve-related-entries)
+- An edit that clears the snapshot clears its load error. Rolling back an optimistic clear restores the snapshot and its error. A server-confirmed replacement after an optimistic clear restores the earlier error and page cursor. [Mutation guide](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/remote-mutations.md)
+- A server-confirmed edit stays published when its local write fails, including when it clears the snapshot. Automatic entry lookups skip stale storage while a confirmation is unpersisted. An indexed edit that gives an entry a new ID keeps its position when that ID is unused. [Mutation guide](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/remote-mutations.md)
+- A failed or superseded page write attempts to restore the previous stored snapshot before queued local work resumes. A local cache hit preserves a prior remote load error. [Operation ordering](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/operation-ordering.md)
+
+### Migration notes
+
+- Replace bucket builders with `local:`, `remote:`, and `mutate:`. For partitions, pass factories that receive the partition key. Add the remote kind to explicit bucket type annotations. Move standalone invalidation to `.inMemory(invalidationSignal:)` or call `reset()` for custom storage. [Partitioned buckets](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/partitioning.md) · [Invalidation](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/invalidation.md)
+- Use one writable `LocalSource { … } persist: { … }` for custom storage. Use `Availability` for local reads and writes, in-memory seeds, and whole-snapshot mutation edits and confirmations. Replace legacy two-argument `Mutate` handlers with a one-argument handler that returns a `MutationPlan`. [Persistence](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/persistence.md) · [Mutations](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/remote-mutations.md)
+- Replace `.cached` with `.automatic`. To replace `.cachedThenRemote`, configure `staleAfter: .zero` for automatic local-first validation or call `load(using: .remote)` for a direct remote fetch. Use `load()` on a local-only bucket. For composition loads, use `.remoteWhenAvailable` in place of `.remote`. [Load policies](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/loading.md#select-a-load-policy) · [Composition policies](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/composition.md#load-the-composition)
+- Switch on `Update.value` using `.available(snapshot)` and `.unavailable`. Read `Update.error` for that emission. Replace `Bucket.loadError`, `LoadState.loadError`, and `PaginationState.error` with `Bucket.error`. External `UpdateSource` conformers publish the value and error together and can implement `loadForComposition(using:)` with `CompositionLoadPolicy`. [External sources](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/composition.md#observe-an-external-source)
+- Use `Availability` when reading bucket values and subscripts. Use `keys`, `values`, `elements`, `count`, and `isEmpty` on indexed buckets. For custom `ContinuumKeySpace` conformers, update `value(for:in:)`, `storing(_:in:)`, and `removing(_:from:)` to use availability, and adopt `IndexedKeySpace` if the collection supports indexed operations. [Loading state](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/loading.md#read-loading-state)
+- Configure `loadEntry:` to enable explicit entry policies. An indexed lookup that misses locally without an entry loader now throws `missingLocalData`. Remote loading and pagination are checked by the bucket's type, so `missingRemoteSource`, `missingPaginatedRemoteSource`, and `missingEntrySource` have been removed. [Source configuration](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/loading.md#configure-sources)
+- Replace `RemoteSource(accumulating:indexedBy:…)` with `RemoteSource(pagination: .appending(…, indexedBy: …), …)`. Use a `page:` closure for cursor requests and `.replacing` for previous-page navigation. [Pagination guide](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/pagination.md)
+
+[Full changelog](https://github.com/mtzaquia/continuum/compare/v2.1.0...v3.0.0-beta.2)
 
 ## 3.0.0-beta.1
 
