@@ -27,7 +27,7 @@ Snapshot and entry loads default to `.automatic`. Choose an explicit policy when
 | `.local` | Read `LocalSource`. Publish unavailability on a miss when the read owns publication. | Read `LocalSource`. Throw `missingLocalData` if the entry is absent. |
 | `.remote` | Fetch directly from the remote source, replacing active reads. | Replace an active fetch for that ID and fetch with `loadEntry:`. |
 
-Both `.available([])` and `.available(nil)` are local hits for their respective payload types. A local read error throws. When the bucket publishes a local miss, the snapshot becomes unavailable and `loadError` clears. A `.local` read can finish while an active refresh owns publication.
+Both `.available([])` and `.available(nil)` are local hits for their respective payload types. A local read error throws. When the bucket publishes a local miss, the snapshot becomes unavailable and `error` clears. A `.local` read can finish while an active refresh owns publication.
 
 Continuum stores full remote results before publishing them.
 
@@ -56,7 +56,7 @@ let stored = try await authors.load(id: authorID, using: .local)
 let refreshed = try await authors.load(id: authorID, using: .remote)
 ```
 
-A remote response must match the requested ID. If the stored snapshot contains the entry, the bucket replaces it in place. After persistence succeeds, it also replaces the matching published entry if present. For an ID absent from storage, the lookup only returns the value. Entry lookup errors throw to the caller and preserve `loadError`. [Resolve related entries](composition.md#resolve-related-entries)
+A remote response must match the requested ID. If the stored snapshot contains the entry, the bucket replaces it in place. After persistence succeeds, it also replaces the matching published entry if present. For an ID absent from storage, the lookup only returns the value. Entry lookup errors throw to the caller and preserve `error`. [Resolve related entries](composition.md#resolve-related-entries)
 
 ## Read loading state
 
@@ -66,13 +66,15 @@ A remote response must match the requested ID. If the stored snapshot contains t
 | `availability` | Track whether a snapshot is present independently of errors. |
 | `isLoaded` | Tell an established snapshot, including an empty array, from an unavailable one. |
 | `isLoading` | Track full snapshot loading, including refreshes. |
-| `loadError` | Observe snapshot and page load failures, including persistence during a load. |
+| `error` | Observe snapshot and page load failures, including persistence during a load. |
 | `pagination` | Track continuation progress and availability on a paginated bucket. |
 
 Indexed buckets expose `keys`, `values`, `elements`, `count`, and `isEmpty`. A `Key<Value>` bucket exposes an `Availability<Value>` through `value`, even when `Value` is a collection. Use `if case .available(let items) = bucket.value` to inspect a singleton collection. The subscript and `value(for:)` use the same cases for individual entries. Custom collection key spaces can expose the collection accessors by conforming to `IndexedKeySpace`.
 
+Use `optionalValue` when an optional projection is convenient, such as `bucket[id].optionalValue?.name`. For an optional payload, match `.available(nil)` and `.unavailable` directly to preserve the distinction.
+
 A failed refresh or page load throws and keeps an established snapshot visible. Publishing a local hit clears a previous local read error and preserves a remote load error. A successful remote snapshot or page load clears the load error. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)
 
-Switch on `latest.value` to distinguish `.available(snapshot)` from `.unavailable`. An optional snapshot can be `.available(nil)`. `latest.error` carries a failed first load or a failed refresh alongside either value state. Bucket iteration delivers the same pair when the error changes. Reset publishes `.unavailable` with no error.
+Switch on `latest.value` to distinguish `.available(snapshot)` from `.unavailable`. An optional snapshot can be `.available(nil)`. `latest.error` carries a failed first load or a failed refresh alongside either value state. Bucket iteration delivers the same pair when the error changes. A reset, local miss, or mutation clear publishes `.unavailable` with no error.
 
 To load several sources together, use [`Composition.load(using:)`](composition.md#load-the-composition).

@@ -89,7 +89,7 @@ Use `.replacing(\.runs)` to show one page of runs at a time while preserving the
 
 Paginated buckets expose `pagination.isLoading` and `pagination.hasNextPage`. Replacing buckets also expose `pagination.hasPreviousPage`. Use the bucket's direction-specific loading properties when each control needs its own progress indicator.
 
-A failed page fetch or write keeps the current snapshot and cursors. Read the failure through `loadError` and retry by requesting the same direction. [Loading state](loading.md#read-loading-state)
+A failed page fetch or write keeps the current snapshot and cursors. Read the failure through `error` and retry by requesting the same direction. [Loading state](loading.md#read-loading-state)
 
 Both directions use the latest committed page. A mutation that clears the snapshot also clears its links. If an optimistic clear rolls back or the server supplies a replacement snapshot, navigation resumes from the restored links. [Concurrent navigation and persistence](operation-ordering.md) · [Remote mutations](remote-mutations.md)
 

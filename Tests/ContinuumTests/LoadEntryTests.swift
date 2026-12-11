@@ -100,7 +100,7 @@ struct LoadEntryTests {
         #expect(await service.calls == [1])
         #expect(try await bucket.load(id: 1, using: .local) == removed)
         #expect(bucket.values == [retained])
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
     }
 
     @Test("A failed entry lookup leaves the list unavailable and throws to the caller")
@@ -109,12 +109,12 @@ struct LoadEntryTests {
         let bucket = makeBucket(service)
         await service.failFetch(true)
         await #expect(throws: Failure.self) { try await bucket.load(id: 1) }
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
         #expect(isReset(bucket.latest))
         await service.failFetch(false)
         #expect(try await bucket.load(id: 1) == Entry(1, "new"))
         #expect(bucket[1] == .unavailable)
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
         #expect(isReset(bucket.latest))
     }
 
@@ -133,7 +133,7 @@ struct LoadEntryTests {
         try await invalid.load()
         await #expect(throws: ContinuumError.self) { try await invalid.load(id: 1, using: .remote) }
         #expect(invalid.values == [Entry(1, "old")])
-        #expect(invalid.loadError == nil)
+        #expect(invalid.error == nil)
         #expect(value(invalid.latest) == invalid.values)
     }
 
@@ -150,7 +150,7 @@ struct LoadEntryTests {
         let old = bucket.values
         await service.failFetch(true)
         await #expect(throws: Failure.failed) { try await bucket.load(id: 1, using: .remote) }
-        #expect(bucket.loadError as? Failure == .refresh)
+        #expect(bucket.error as? Failure == .refresh)
         #expect(value(bucket.latest) == old)
         await service.failFetch(false)
         await service.failWrite(true)
@@ -160,10 +160,10 @@ struct LoadEntryTests {
         #expect(value(bucket.latest) == old)
         #expect(await service.writes.last! == old)
         #expect(try await bucket.load(id: 1) == Entry(1, "old"))
-        #expect(bucket.loadError as? Failure == .refresh)
+        #expect(bucket.error as? Failure == .refresh)
         await service.failWrite(false)
         #expect(try await bucket.load(id: 1, using: .remote) == Entry(1, "new"))
-        #expect(bucket.loadError as? Failure == .refresh)
+        #expect(bucket.error as? Failure == .refresh)
         #expect(value(bucket.latest) == [Entry(1, "new")])
     }
 
@@ -190,7 +190,7 @@ struct LoadEntryTests {
 
         await #expect(throws: Failure.refresh) { try await refresh.value }
         #expect(try await lookup.value == Entry(1, "Stored"))
-        #expect(bucket.loadError as? Failure == .refresh)
+        #expect(bucket.error as? Failure == .refresh)
         #expect(await service.calls.isEmpty)
     }
 

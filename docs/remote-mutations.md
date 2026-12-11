@@ -16,6 +16,8 @@ Endpoint-only actions and skipped edits leave active reads running. If the bucke
 
 Load a custom source to publish its snapshot before editing it. In-memory seeds publish at construction. Both an empty collection and an available `nil` payload are editable. A whole-snapshot edit returns `.available(snapshot)` to publish a snapshot or `.unavailable` to clear it.
 
+A clear also clears the bucket's load error. Rolling back an optimistic clear restores the prior snapshot and its error. A server-confirmed replacement after an optimistic clear restores the earlier load error and page cursor.
+
 ## Declare a typed handler
 
 A `Mutate` handler maps an operation to a `MutationPlan` at the front of the mutation queue. The handler is synchronous and nonthrowing. Put asynchronous or throwing work in the plan's closures.

@@ -407,8 +407,8 @@ struct CompositionTests {
         #expect(success(await current.next()) == 11)
 
         await composition.load(using: .remoteWhenAvailable)
-        #expect(partition.loadError is TestError)
-        #expect(sibling.loadError == nil)
+        #expect(partition.error is TestError)
+        #expect(sibling.error == nil)
         #expect((composition.error as? CompositionError)?.errors.count == 1)
         #expect((composition.error as? CompositionError)?.errors.first is TestError)
         #expect(success(composition.latest) == 11)
@@ -907,12 +907,12 @@ struct CompositionTests {
         #expect(bucket.latest.error is TestError)
         try await bucket.load(using: .automatic)
         #expect(bucket.value == .available(1))
-        #expect(bucket.loadError is TestError)
+        #expect(bucket.error is TestError)
         #expect(success(try await firstUpdate(bucket)) == 1)
         try await bucket.put(2)
         #expect(success(await iterator.next()) == 2)
         #expect(success(bucket.latest) == 2)
-        #expect(bucket.loadError is TestError)
+        #expect(bucket.error is TestError)
         try await bucket.reset()
         #expect(isReset(await iterator.next()))
     }
@@ -1232,7 +1232,7 @@ private nonisolated struct ErrorTransition: Sendable {
 }
 
 private func success<T>(_ update: Update<T>?) -> T? {
-    update?.value.testPayload
+    update?.value.optionalValue
 }
 private func isReset<T>(_ update: Update<T>?) -> Bool {
     update?.isIdle == true

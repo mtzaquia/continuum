@@ -8,7 +8,7 @@ struct LocalSourceTests {
         let bucket = Bucket(Key<Int>("local.default"), remote: RemoteSource { 3 })
         try await bucket.load(using: .local)
         #expect(bucket.latest.value == .unavailable)
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
         try await bucket.load()
         #expect(bucket.latest.value == .available(3))
         try await bucket.put(4)
@@ -17,7 +17,7 @@ struct LocalSourceTests {
         try await bucket.reset()
         try await bucket.load(using: .local)
         #expect(bucket.latest.value == .unavailable)
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
         try await bucket.load()
         #expect(bucket.latest.value == .available(3))
     }
@@ -45,7 +45,7 @@ struct LocalSourceTests {
         try await bucket.load()
         #expect(bucket.latest.value == .unavailable)
         #expect(!bucket.isLoaded)
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
         if case .unavailable = bucket.latest.value, bucket.latest.error == nil {} else { Issue.record("Expected an unloaded bucket") }
     }
 
@@ -63,7 +63,7 @@ struct LocalSourceTests {
         #expect(fetched == .available(nil))
         #expect(stored == .available(nil))
         #expect(bucket.isLoaded)
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
     }
 
     @Test("A custom source persists available nil and reset clears it")
@@ -168,7 +168,7 @@ struct LocalSourceTests {
         await #expect(throws: CancellationError.self) { try await refresh.value }
         try await bucket.load(using: .local)
         #expect(bucket.latest.value == .unavailable)
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
         signal.finish()
     }
 
@@ -222,7 +222,7 @@ struct LocalSourceTests {
         try await bucket.load()
         #expect(bucket.latest.value == .available((inMemory ? 1 : 2)))
         #expect(bucket.value == .available((inMemory ? 1 : 2)))
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
     }
 
     @Test("A local hit preserves a remote load error until a remote refresh succeeds",
@@ -245,12 +245,12 @@ struct LocalSourceTests {
         try await bucket.load(using: policy)
         #expect(bucket.latest.value == .available(2))
         #expect(bucket.value == .available(2))
-        #expect(bucket.loadError as? Failure == .rejected)
+        #expect(bucket.error as? Failure == .rejected)
 
         await remote.write(3)
         try await bucket.load(using: .remote)
         #expect(bucket.latest.value == .available(3))
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
     }
 
     @Test("A successful local read clears a previous local read error",
@@ -273,13 +273,13 @@ struct LocalSourceTests {
         await store.write(nil)
         await #expect(throws: Failure.rejected) { try await bucket.load(using: failedPolicy) }
         #expect(bucket.value == .available(1))
-        #expect(bucket.loadError as? Failure == .rejected)
+        #expect(bucket.error as? Failure == .rejected)
 
         await store.write(2)
         try await bucket.load(using: recoveryPolicy)
         #expect(bucket.latest.value == .available(2))
         #expect(bucket.value == .available(2))
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
     }
 
     @Test("Local loading reads custom storage and skips remote validation")
@@ -301,7 +301,7 @@ struct LocalSourceTests {
         try await bucket.load(using: .local)
         #expect(bucket.latest.value == .unavailable)
         #expect(!bucket.isLoaded)
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
         try await bucket.load()
         #expect(bucket.latest.value == .available(9))
         #expect(await store.value == 9)
@@ -328,7 +328,7 @@ struct LocalSourceTests {
         await #expect(throws: ContinuumError.self) {
             try await bucket.load(id: 3, using: .local)
         }
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
     }
 
     @Test("An automatic local hit leaves an active entry fetch running", arguments: [false, true])
@@ -359,7 +359,7 @@ struct LocalSourceTests {
         let fetch = Task { try await bucket.load(id: 1, using: .remote) }
         for await _ in started {}
         try await bucket.load()
-        #expect(bucket.latest.value.testPayload?.first?.name == "Initial")
+        #expect(bucket.latest.value.optionalValue?.first?.name == "Initial")
         deliver.yield(updated)
         deliver.finish()
         #expect(try await fetch.value.name == "Fetched")

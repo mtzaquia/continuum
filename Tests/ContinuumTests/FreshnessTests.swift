@@ -81,7 +81,7 @@ struct FreshnessTests {
         await composition.load(using: .remoteWhenAvailable)
         #expect(composition.latest.value == .available([3, 2, 7]))
         #expect(composition.error == nil)
-        #expect(local.loadError == nil)
+        #expect(local.error == nil)
     }
 
     @Test("A relationship input forwards cached loads so its root applies freshness")
@@ -224,14 +224,14 @@ struct FreshnessTests {
         #expect(bucket.value == .available(1))
         #expect(bucket.isLoaded)
         #expect(!bucket.isLoading)
-        #expect(bucket.loadError is Failure)
+        #expect(bucket.error is Failure)
         if case .available(1) = bucket.latest.value {} else {
             Issue.record("Expected the retained snapshot as the latest outcome")
         }
         service.failLoad = false
         try await bucket.load()
         #expect(bucket.latest.value == .available(3))
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
     }
 
     @Test("Persistence must succeed before freshness restarts")
@@ -308,7 +308,7 @@ struct FreshnessTests {
         await #expect(throws: Failure.self) { try await bucket.load(using: .remote) }
         try await bucket.load()
         #expect(bucket.latest.value == .available(1))
-        #expect(bucket.loadError is Failure)
+        #expect(bucket.error is Failure)
         service.failLoad = false
         time.advance(by: .seconds(5))
         try await bucket.load()

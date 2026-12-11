@@ -19,7 +19,7 @@ struct OperationOrderingTests {
             await #expect(throws: CancellationError.self) { try await caller.value }
             #expect(bucket.value == .available((policy == .automatic ? 8 : 7)))
             #expect(!bucket.isLoading)
-            #expect(bucket.loadError == nil)
+            #expect(bucket.error == nil)
         }
 
         switch policy {
@@ -144,7 +144,7 @@ struct OperationOrderingTests {
         _ = try await mutation.value
         try await refresh.value
         #expect(bucket.value == .available(2))
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
         #expect(await disk.writes == [4, 2, 2])
     }
 
@@ -329,7 +329,7 @@ struct OperationOrderingTests {
         await gate.finish(0)
         await #expect(throws: CancellationError.self) { try await mutation.value }
         #expect(bucket.value == .available(9))
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
         #expect(await disk.writes == [9, 4, 9])
     }
 
@@ -418,7 +418,7 @@ struct OperationOrderingTests {
         await disk.resetGate.finish(())
         await #expect(throws: CancellationError.self) { try await reset.value }
         #expect(bucket.values == [1])
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
         #expect(bucket.hasNextPage)
         #expect(await disk.writes == [[1], nil, [1]])
         try await bucket.loadNext()
@@ -475,7 +475,7 @@ struct OperationOrderingTests {
         let retry = Task { await composition.load(using: .remoteWhenAvailable) }
         await gate.started()
         #expect(partition.isLoading)
-        #expect(partition.loadError as? Failure == .initial)
+        #expect(partition.error as? Failure == .initial)
         if case .unavailable = partition.latest.value, partition.latest.error as? Failure == .initial {
             var joinedDuringRetry = partition.makeAsyncIterator()
             if let replayed = await joinedDuringRetry.next(), case .unavailable = replayed.value {
@@ -509,7 +509,7 @@ struct OperationOrderingTests {
             Issue.record("Expected an explicit reset to clear the retry outcome")
             return
         }
-        #expect(partition.loadError == nil)
+        #expect(partition.error == nil)
         #expect(composition.error == nil)
     }
 
@@ -535,7 +535,7 @@ struct OperationOrderingTests {
         let retry = Task { await query.load(using: .remoteWhenAvailable) }
         await gate.started()
         #expect(query.isLoading)
-        #expect(bucket.loadError as? Failure == .refresh)
+        #expect(bucket.error as? Failure == .refresh)
         let retainedError = query.error as? CompositionError
         #expect(retainedError?.errors.first as? Failure == .refresh)
         if case .available(let value) = query.latest.value {

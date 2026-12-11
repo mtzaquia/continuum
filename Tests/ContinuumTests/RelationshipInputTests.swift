@@ -30,7 +30,7 @@ struct RelationshipInputTests {
         await screen.load(using: .remoteWhenAvailable)
         #expect(snapshot(screen.latest) == "Local")
         #expect(screen.error == nil)
-        #expect(posts.loadError == nil)
+        #expect(posts.error == nil)
     }
 
     @Test("A missing related entry requires an entry loader")
@@ -126,7 +126,7 @@ struct RelationshipInputTests {
         #expect(!authors.isLoaded)
 
         await screen.load(using: .local)
-        #expect(posts.value.testPayload?.map(\.authorID) == [1, 2])
+        #expect(posts.value.optionalValue?.map(\.authorID) == [1, 2])
         #expect(snapshot(screen.latest) == [1])
         #expect(screen.error == nil)
         #expect(await entryLoads.count == 1)
@@ -255,14 +255,14 @@ struct RelationshipInputTests {
         #expect(snapshot(screen.latest) == 1)
 
         try await posts.loadNext()
-        #expect(posts.value.testPayload?.count == 3)
+        #expect(posts.value.optionalValue?.count == 3)
         await lookups.waitForCalls(2)
         await lookups.finish(2, with: .success("Two"))
         await lookups.finish(3, with: .failure(.offline))
         await waitUntil { screen.error != nil }
         #expect(snapshot(screen.latest) == 1)
         #expect((screen.error as? CompositionError)?.errors.first as? LookupFailure == .offline)
-        #expect(authors.loadError == nil)
+        #expect(authors.error == nil)
         #expect(!posts.hasNextPage)
 
         try await authors.mutate { mutation in
@@ -307,7 +307,7 @@ struct RelationshipInputTests {
             return
         }
         #expect(!screen.isLoading)
-        #expect(authors.loadError == nil)
+        #expect(authors.error == nil)
         #expect(await lookups.calls == [2])
 
         let retry = Task { await screen.load() }

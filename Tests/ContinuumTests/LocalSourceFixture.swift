@@ -26,7 +26,7 @@ extension LocalSource {
         _ read: @escaping @Sendable () async throws -> Space.Snapshot?,
         persist: @escaping @Sendable (Space.Snapshot?) async throws -> Void
     ) -> Self {
-        Self { try await Availability(fixture: read()) } persist: { try await persist($0.testPayload) }
+        Self { try await Availability(fixture: read()) } persist: { try await persist($0.optionalValue) }
     }
 }
 
@@ -41,10 +41,5 @@ private actor FixtureStore<Snapshot: Sendable> {
 extension Availability {
     init(fixture: Value?) {
         if let fixture { self = .available(fixture) } else { self = .unavailable }
-    }
-
-    var testPayload: Value? {
-        guard case .available(let value) = self else { return nil }
-        return .some(value)
     }
 }

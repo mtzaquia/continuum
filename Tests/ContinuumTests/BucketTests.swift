@@ -512,7 +512,7 @@ struct BucketTests {
         )
         #expect(labels.isLoaded == false)
         #expect(labels.isEmpty)
-        #expect(labels.loadError == nil)
+        #expect(labels.error == nil)
     }
 
     @Test("An authoritative remote identifier replaces the submitted entry")
@@ -616,7 +616,7 @@ struct BucketTests {
         )
         #expect(labels.values == [existing])
         #expect(labels.isLoaded)
-        #expect(labels.loadError == nil)
+        #expect(labels.error == nil)
         if case .available(let snapshot) = labels.latest.value {
             #expect(snapshot == [existing])
         } else { Issue.record("Expected the snapshot restored by rollback") }
@@ -643,7 +643,7 @@ struct BucketTests {
         }
         #expect(await writes.snapshots.isEmpty)
         #expect(count.value == .unavailable)
-        #expect(count.loadError == nil)
+        #expect(count.error == nil)
         if case .unavailable = count.latest.value, count.latest.error == nil {} else { Issue.record("Expected the original unavailable outcome") }
     }
 
@@ -684,7 +684,7 @@ struct BucketTests {
 
         #expect(await writes.snapshots == [[], [existing]])
         #expect(labels.values == [existing])
-        #expect(labels.loadError == nil)
+        #expect(labels.error == nil)
     }
 
     @Test("A local failure rolls back before requesting the remote store")
@@ -718,7 +718,7 @@ struct BucketTests {
         #expect(await remoteStores.value == 0)
         #expect(await localWrites.value == 2)
         #expect(labels.values == [existing])
-        #expect(labels.loadError == nil)
+        #expect(labels.error == nil)
     }
 
     @Test("Removing a singleton persists an absent snapshot")
@@ -830,7 +830,7 @@ struct BucketTests {
 
         #expect(labels.isLoaded == false)
         #expect(labels.isEmpty)
-        #expect(labels.loadError is TestError)
+        #expect(labels.error is TestError)
         #expect(labels.latest.value == .unavailable)
         #expect(labels.latest.error is TestError)
         let failed = await waitingUpdate.value
@@ -839,6 +839,27 @@ struct BucketTests {
             return
         }
         #expect(failed?.error is TestError)
+    }
+
+    @Test("Initial load and retry failures each publish unavailability with their error")
+    func initialLoadRetryFailure() async {
+        let attempts = Counter()
+        let bucket = Bucket(
+            TestData.count,
+            remote: RemoteSource {
+                await attempts.increment()
+                if await attempts.value == 1 { throw TestError.failed }
+                throw TestError.refresh
+            }
+        )
+
+        for expectedError in [TestError.failed, .refresh] {
+            await #expect(throws: expectedError) { try await bucket.load() }
+
+            let latest = bucket.latest
+            #expect(latest.value == .unavailable)
+            #expect(latest.error as? TestError == expectedError)
+        }
     }
 
     @Test("A remote persistence failure retains an established empty snapshot")
@@ -852,7 +873,7 @@ struct BucketTests {
         #expect(publishedSnapshot(of: labels.latest)?.isEmpty == true)
         await #expect(throws: TestError.self) { try await labels.load(using: .remote) }
         #expect(labels.isLoaded)
-        #expect(labels.loadError is TestError)
+        #expect(labels.error is TestError)
         if case .available(let snapshot) = labels.latest.value {
             #expect(snapshot.isEmpty)
         } else { Issue.record("Expected the empty local snapshot") }
@@ -920,7 +941,7 @@ struct BucketTests {
         #expect(labels.isEmpty)
         #expect(labels.isLoaded)
         #expect(labels.isLoading == false)
-        #expect(labels.loadError == nil)
+        #expect(labels.error == nil)
     }
 
     @Test("A cached empty snapshot resolves from memory")
@@ -1142,7 +1163,7 @@ struct BucketTests {
         #expect(publishedSnapshot(of: labels.latest)?.map(\.text) == ["remote"])
         #expect(labels.keys == [2])
         #expect(labels.isLoading == false)
-        #expect(labels.loadError == nil)
+        #expect(labels.error == nil)
         #expect(await local.value == 1)
         #expect(await remote.loadCount == 1)
     }
@@ -1167,7 +1188,7 @@ struct BucketTests {
         #expect(labels[1].map(\.text) == .available("cached"))
         #expect(labels.isLoaded)
         #expect(labels.isLoading == false)
-        #expect(labels.loadError is TestError)
+        #expect(labels.error is TestError)
     }
 
     @Test("A failed refresh preserves the established snapshot")
@@ -1188,7 +1209,7 @@ struct BucketTests {
         #expect(labels.isLoaded)
         #expect(labels.isLoading == false)
         #expect(labels[1].map(\.text) == .available("existing"))
-        #expect(labels.loadError != nil)
+        #expect(labels.error != nil)
     }
 
     @Test("Paginated remote pages append in order and replace duplicates")
@@ -1231,7 +1252,7 @@ struct BucketTests {
 
         #expect(first?.map(\.id) == [1, 2])
         #expect(labels.hasNextPage)
-        #expect(labels.loadError == nil)
+        #expect(labels.error == nil)
 
         try await labels.loadNext()
         let merged = try #require(publishedSnapshot(of: labels.latest))
@@ -1241,7 +1262,7 @@ struct BucketTests {
         #expect(labels.keys == [1, 2, 3])
         #expect(labels.hasNextPage == false)
         #expect(labels.isLoadingNextPage == false)
-        #expect(labels.loadError == nil)
+        #expect(labels.error == nil)
         let persisted = await writes.snapshots
         #expect(persisted.count == 2)
         #expect(persisted[0]?.map(\.id) == [1, 2])
@@ -1363,7 +1384,7 @@ struct BucketTests {
         )
         try await labels.load()
         await #expect(throws: TestError.refresh) { try await labels.load(using: .remote) }
-        #expect(labels.loadError as? TestError == .refresh)
+        #expect(labels.error as? TestError == .refresh)
 
         await #expect(throws: TestError.failed) {
             try await labels.loadNext()
@@ -1372,12 +1393,12 @@ struct BucketTests {
         #expect(labels.keys == [1])
         #expect(labels.hasNextPage)
         #expect(labels.isLoadingNextPage == false)
-        #expect(labels.loadError as? TestError == .failed)
+        #expect(labels.error as? TestError == .failed)
         #expect(labels.latest.error as? TestError == .failed)
 
         try await labels.load()
         #expect(labels.hasNextPage)
-        #expect(labels.loadError as? TestError == .failed)
+        #expect(labels.error as? TestError == .failed)
         #expect(await refreshes.value == 2)
 
         try await labels.loadNext()
@@ -1385,7 +1406,7 @@ struct BucketTests {
 
         #expect(recovered.map(\.id) == [1, 2])
         #expect(labels.hasNextPage == false)
-        #expect(labels.loadError == nil)
+        #expect(labels.error == nil)
         #expect(await attempts.value == 2)
 
         try await labels.load()
@@ -1423,13 +1444,13 @@ struct BucketTests {
         await #expect(throws: TestError.failed) { try await page.value }
         #expect(labels.values == [first])
         #expect(labels.isLoading)
-        #expect(labels.loadError as? TestError == .failed)
+        #expect(labels.error as? TestError == .failed)
 
         await local.complete(load: 1, with: [cached])
         try await read.value
         #expect(labels.values == [cached])
         #expect(!labels.isLoading)
-        #expect(labels.loadError as? TestError == .failed)
+        #expect(labels.error as? TestError == .failed)
     }
 
     @Test("Appending follows the next cursor when the source returns both cursors")
@@ -1448,7 +1469,7 @@ struct BucketTests {
         let forward = Task { try await bucket.loadNext() }
         await next.waitForLoads(1)
 
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
         #expect(bucket.isLoadingNextPage)
         #expect(bucket.value == .available([2]))
 
@@ -1533,11 +1554,11 @@ struct BucketTests {
         #expect(await writes.snapshots.last == .some([2]))
         #expect(bucket.hasPreviousPage)
         #expect(bucket.hasNextPage)
-        #expect(bucket.loadError as? TestError == .failed)
+        #expect(bucket.error as? TestError == .failed)
 
         try await bucket.loadPrevious()
         #expect(bucket.value == .available([1]))
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
         #expect(!bucket.hasPreviousPage)
         #expect(await attempts.value == 2)
     }
@@ -1575,7 +1596,7 @@ struct BucketTests {
         #expect(await previous.loadCount == 1)
         #expect(bucket.value == .available([1]))
         #expect(!bucket.pagination.isLoading)
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
     }
 
     @Test("A superseded page restores storage before the replacement can write", arguments: [false, true])
@@ -1618,12 +1639,12 @@ struct BucketTests {
             #expect(await writes.snapshots == [[2], [3], [2]])
             #expect(bucket.hasPreviousPage)
             #expect(bucket.hasNextPage)
-            #expect(bucket.loadError as? TestError == .failed)
+            #expect(bucket.error as? TestError == .failed)
         } else {
             try await backward.value
             #expect(bucket.value == .available([1]))
             #expect(await writes.snapshots == [[2], [3], [2], [1]])
-            #expect(bucket.loadError == nil)
+            #expect(bucket.error == nil)
         }
     }
 
@@ -1693,7 +1714,7 @@ struct BucketTests {
         #expect(snapshots[2] == [existing])
         #expect(labels.values == [existing])
         #expect(labels.hasNextPage)
-        #expect(labels.loadError == nil)
+        #expect(labels.error == nil)
     }
 
     @Test("A remote initial page prevents an obsolete next page from publishing")
@@ -1825,7 +1846,7 @@ struct BucketTests {
         #expect(paginated.isLoaded == hasLocalSnapshot)
         #expect(paginated.latest.value == local)
         #expect(paginated.latest.error as? TestError == (hasLoadError ? .failed : nil))
-        #expect(paginated.loadError as? TestError == (hasLoadError ? .failed : nil))
+        #expect(paginated.error as? TestError == (hasLoadError ? .failed : nil))
     }
 
     enum NestedAppend: Sendable, CaseIterable {
@@ -1994,7 +2015,7 @@ struct BucketTests {
 
         #expect(labels.isLoaded == false)
         #expect(labels.isEmpty)
-        #expect(labels.loadError == nil)
+        #expect(labels.error == nil)
     }
 
     @Test("A failed reset restores the snapshot and its prior load error")
@@ -2022,7 +2043,7 @@ struct BucketTests {
 
         #expect(labels.values == [existing])
         #expect(labels.isLoaded)
-        #expect(labels.loadError as? TestError == .refresh)
+        #expect(labels.error as? TestError == .refresh)
         var update = await updates.next()
         if case .unavailable? = update?.value, update?.error == nil { update = await updates.next() }
         guard case .available(let snapshot)? = (update)?.value else {

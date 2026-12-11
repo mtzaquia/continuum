@@ -36,6 +36,16 @@ nonisolated public enum Availability<Value: Sendable>: Sendable {
         return false
     }
 
+    /// The available value wrapped in an optional, or `nil` when unavailable.
+    ///
+    /// If `Value` is `T?`, this property returns `T??`. Switch on availability
+    /// when a present `nil` and an unavailable value must stay distinct.
+    /// Flattening the optional result loses that distinction.
+    public var optionalValue: Value? {
+        guard case .available(let value) = self else { return nil }
+        return .some(value)
+    }
+
     /// Transforms an available value and propagates unavailability.
     public func map<Mapped: Sendable>(_ transform: (Value) throws -> Mapped) rethrows -> Availability<Mapped> {
         switch self {

@@ -32,11 +32,11 @@ struct IntegrationTests {
         if case .available(7)? = (await received.next())?.value {} else {
             Issue.record("A failed refresh must deliver the retained value to Ensemble")
         }
-        #expect(bucket.loadError is Failure)
+        #expect(bucket.error is Failure)
         if case .success = data.phase {} else { Issue.record("The refresh must leave ViewData successful") }
         try await bucket.load()
         #expect(bucket.value == .available(7))
-        #expect(bucket.loadError is Failure)
+        #expect(bucket.error is Failure)
 
         let (failureGate, allowFailure) = AsyncStream<Void>.makeStream()
         let edit = Task {
@@ -57,7 +57,7 @@ struct IntegrationTests {
         }
         if case .available(7) = data.latestValue {} else { Issue.record("Expected the restored presentation") }
         if case .success = data.phase {} else { Issue.record("Expected the binding to remain successful") }
-        #expect(bucket.loadError as? Failure == .test)
+        #expect(bucket.error as? Failure == .test)
 
         let lateModel = Consumer(bucket)
         let lateData = lateModel.data
@@ -100,7 +100,7 @@ struct IntegrationTests {
         data.connect()
         _ = await received.next()
         await data.reload()
-        #expect(bucket.loadError is Failure)
+        #expect(bucket.error is Failure)
         let aggregate = composition.error as? CompositionError
         #expect(aggregate?.errors.count == 1)
         #expect(aggregate?.errors.first is Failure)

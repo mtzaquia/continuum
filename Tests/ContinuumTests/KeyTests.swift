@@ -3,6 +3,17 @@ import Testing
 
 @Suite("Keys")
 struct KeyTests {
+    @Test("An optional value projection preserves the outer availability layer")
+    func optionalAvailabilityProjection() {
+        #expect(Availability.available(1).optionalValue == 1)
+        #expect(Availability<Int>.unavailable.optionalValue == nil)
+
+        let presentNil: Int?? = Availability<Int?>.available(nil).optionalValue
+        let absent: Int?? = Availability<Int?>.unavailable.optionalValue
+        #expect(presentNil == .some(nil))
+        #expect(absent == nil)
+    }
+
     @Test("Singleton keys use namespace and version identity")
     func singletonIdentity() {
         let first = Key<Int>("settings.launch-count")

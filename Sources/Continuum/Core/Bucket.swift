@@ -55,6 +55,7 @@ public final class Bucket<
 
     private struct SnapshotCheckpoint {
         let value: Availability<Space.Snapshot>
+        let loadFailure: LoadFailure?
         let lastRemoteLoad: ContinuousClock.Instant?
         let pagination: RemotePageLinks<Space>?
         let hasUnpersistedConfirmation: Bool
@@ -376,9 +377,10 @@ public final class Bucket<
     ///
     /// Publishing a local hit clears a local read error and preserves a remote
     /// load error. A successful remote snapshot or page load clears the error.
-    /// Entry loads preserve the error. Reset clears it.
+    /// Clearing the snapshot clears the error. Entry loads preserve it.
+    /// Mutation failures throw to the caller or appear in the mutation result.
     /// Compositions report this failure through ``Composition/error``.
-    public var loadError: (any Error)? { loadFailure?.error }
+    public var error: (any Error)? { loadFailure?.error }
 
     /// Returns a published member without starting a load.
     ///
@@ -393,13 +395,10 @@ public final class Bucket<
     }
 
     /// The current snapshot availability and load error.
-    public var latest: Update<Space.Snapshot> { .init(value: availability, error: loadError) }
+    public var latest: Update<Space.Snapshot> { .init(value: availability, error: error) }
 
     /// The snapshot availability, tracked separately from load errors.
     public var availability: Availability<Space.Snapshot> { publishedValue }
-
-    /// The current ``loadError`` as an update source.
-    public var error: (any Error)? { loadError }
 
     /// Loads the complete snapshot using automatic source selection.
     ///
@@ -505,7 +504,7 @@ public final class Bucket<
     /// Reset revokes ownership from earlier work and clears the published
     /// snapshot before suspending. It removes local data after outstanding
     /// local writes finish. Failure or cancellation restores the previous
-    /// publication and attempts to restore the prior local value.
+    /// publication and load error and attempts to restore the prior local value.
     ///
     /// - Throws: An error raised by a writable ``LocalSource``. Cancellation
     ///   and source-generation checks prevent superseded work from publishing.
@@ -513,13 +512,11 @@ public final class Bucket<
         try Task.checkCancellation()
         let queued = ContinuumLogContext.withOperation {
             let previousSnapshot = snapshotCheckpoint
-            let previousLoadFailure = loadFailure
 
             logSupersededWork(replacement: BucketMutationKind.resetLocal.rawValue)
             supersedeMutations()
             supersedeSourceWork()
             let ownership = MutationOwnership(epoch: mutationEpoch, generation: generation)
-            loadFailure = nil
             publishMutation(.unavailable)
 
             return enqueue(kind: .resetLocal) { [self] _ in
@@ -539,7 +536,6 @@ public final class Bucket<
                 } catch {
                     guard ownsState(ownership) else { throw CancellationError() }
                     let failure: any Error = Task.isCancelled ? CancellationError() : error
-                    loadFailure = previousLoadFailure
                     await rollback(to: previousSnapshot, storedSnapshot: storedSnapshot, ownership: ownership)
                     throw failure
                 }
@@ -687,6 +683,7 @@ private extension Bucket {
     private var snapshotCheckpoint: SnapshotCheckpoint {
         SnapshotCheckpoint(
             value: publishedValue,
+            loadFailure: loadFailure,
             lastRemoteLoad: lastRemoteLoad,
             pagination: paginationCheckpoint,
             hasUnpersistedConfirmation: hasUnpersistedConfirmation
@@ -906,8 +903,9 @@ private extension Bucket {
                         try requireCurrent(ownership)
                     }
                 } else if snapshot.isAvailable, hasUnconfirmedEdit, !availability.isAvailable {
-                    // A replacement can restore the page cursor hidden by an optimistic clear.
+                    // A confirmed replacement restores the load state hidden by an optimistic clear.
                     paginationCheckpoint = rollbackPoint?.pagination
+                    loadFailure = rollbackPoint?.loadFailure
                 }
                 hasUnconfirmedEdit = isOptimistic
 
@@ -983,6 +981,7 @@ private extension Bucket {
     private func publishMutation(_ snapshot: Availability<Space.Snapshot>) {
         loading = false
         if !snapshot.isAvailable {
+            loadFailure = nil
             lastRemoteLoad = nil
             paginationCheckpoint = nil
             // An explicit reset also invalidates derived entries when this bucket is empty.
@@ -999,6 +998,7 @@ private extension Bucket {
         guard ownsState(ownership) else { return }
 
         hasUnpersistedConfirmation = previous.hasUnpersistedConfirmation
+        loadFailure = previous.loadFailure
         lastRemoteLoad = previous.lastRemoteLoad
         loading = false
         if !availability.isAvailable {
@@ -1120,9 +1120,10 @@ private extension Bucket {
 
     private func publishLocalMiss() {
         loading = false
-        loadFailure = nil
         if availability.isAvailable {
             publishMutation(.unavailable)
+        } else {
+            loadFailure = nil
         }
     }
 
@@ -1501,7 +1502,7 @@ public extension Bucket where Space: IndexedKeySpace {
     ///
     /// Checks the published snapshot, then the local source. On a miss, uses
     /// `loadEntry:` when configured. Skips storage while a confirmed mutation
-    /// is unpersisted. Entry lookups leave ``loadError`` intact.
+    /// is unpersisted. Entry lookups leave ``error`` intact.
     ///
     /// - Parameter id: The index to load.
     /// - Returns: The matching value.
@@ -1519,7 +1520,7 @@ public extension Bucket where Space: IndexedKeySpace, Remote: RemoteEntryLoading
     /// loader in order. `.local` reads directly from storage. `.remote`
     /// starts with the entry loader. A fetched value replaces a matching
     /// member in storage and updates it in the published snapshot if present
-    /// there as well. Entry lookups leave ``loadError`` intact.
+    /// there as well. Entry lookups leave ``error`` intact.
     ///
     /// - Parameters:
     ///   - id: The index to load.

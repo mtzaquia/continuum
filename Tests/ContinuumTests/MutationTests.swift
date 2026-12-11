@@ -126,14 +126,14 @@ struct MutationTests {
         try await bucket.mutate { mutation in
             try await mutation.update { _ in .available(2) }
         }
-        #expect(bucket.loadError as? Failure == .refresh)
+        #expect(bucket.error as? Failure == .refresh)
         #expect(bucket.value == .available(2))
 
         await #expect(throws: Failure.edit) {
             try await bucket.mutate { mutation in
                 try await mutation.update { _ in .available(3) } remote: {
                     #expect(bucket.value == .available(3))
-                    #expect(bucket.loadError as? Failure == .refresh)
+                    #expect(bucket.error as? Failure == .refresh)
                     throw Failure.edit
                 }
             }
@@ -142,6 +142,70 @@ struct MutationTests {
         #expect(bucket.value == .available(2))
         #expect(bucket.latest.error as? Failure == .refresh)
         #expect((composition.error as? CompositionError)?.errors.first as? Failure == .refresh)
+    }
+
+    @Test("An optimistic or confirmed clear emits one unavailable update with no error", arguments: [false, true])
+    func mutationClearDropsLoadError(remoteFirst: Bool) async throws {
+        let bucket = Bucket(
+            Key<Int>("clear-after-refresh-failure"),
+            local: .inMemory(initialValue: .available(1)),
+            remote: RemoteSource { throw Failure.refresh },
+            mutate: Mutate { (remoteFirst: Bool) in
+                if remoteFirst {
+                    return .remote {} apply: { _, _ in .update(.unavailable) }
+                }
+                return .update { _ in .unavailable }
+            }
+        )
+        await #expect(throws: Failure.refresh) { try await bucket.load(using: .remote) }
+        var updates = bucket.makeAsyncIterator()
+        let before = try #require(await updates.next())
+        #expect(before.value == .available(1))
+        #expect(before.error as? Failure == .refresh)
+
+        try await bucket.mutate(remoteFirst)
+        #expect(bucket.latest.value == .unavailable)
+        #expect(bucket.latest.error == nil)
+        #expect(bucket.error == nil)
+        let cleared = try #require(await updates.next())
+        #expect(cleared.value == .unavailable)
+        #expect(cleared.error == nil)
+
+        // A subsequent load failure identifies the next update in the stream.
+        await #expect(throws: Failure.refresh) { try await bucket.load(using: .remote) }
+        let next = try #require(await updates.next())
+        #expect(next.value == .unavailable)
+        #expect(next.error as? Failure == .refresh)
+    }
+
+    @Test("An optimistic clear restores the prior load error on rollback or replacement",
+          arguments: [false, true])
+    func optimisticClearRestoresLoadError(reject: Bool) async throws {
+        let bucket = Bucket(
+            Key<Int>("clear-recovery-after-refresh-failure"),
+            local: .inMemory(initialValue: .available(1)),
+            remote: RemoteSource { throw Failure.refresh }
+        )
+        await #expect(throws: Failure.refresh) { try await bucket.load(using: .remote) }
+
+        let edit: MutationAction<Key<Int>> = { mutation in
+            try await mutation.update { _ in .unavailable } remote: {
+                #expect(bucket.latest.value == .unavailable)
+                #expect(bucket.error == nil)
+                if reject { throw Failure.edit }
+                return .updated(.available(2))
+            }
+        }
+        if reject {
+            await #expect(throws: Failure.edit) { try await bucket.mutate(edit) }
+        } else {
+            try await bucket.mutate(edit)
+        }
+        #expect(bucket.latest.value == .available(reject ? 1 : 2))
+        #expect(bucket.latest.error as? Failure == .refresh)
+        #expect(bucket.error as? Failure == .refresh)
+        try await bucket.load(using: .local)
+        #expect(bucket.latest.value == .available(reject ? 1 : 2))
     }
 
     @Test("The confirmed value stays visible when its local write settles", arguments: [false, true], [false, true])
@@ -189,7 +253,7 @@ struct MutationTests {
             Issue.record("Expected the persistence outcome to match the confirmed write")
         }
         #expect(bucket.value == .available(3))
-        #expect(bucket.loadError as? Failure == .refresh)
+        #expect(bucket.error as? Failure == .refresh)
         observedUpdate.finish()
         var updatesIterator = updates.makeAsyncIterator()
         #expect(await updatesIterator.next() == nil)
@@ -201,7 +265,7 @@ struct MutationTests {
         if fails {
             try await bucket.load()
             #expect(bucket.value == .available(3))
-            #expect(bucket.loadError as? Failure == .refresh)
+            #expect(bucket.error as? Failure == .refresh)
         }
     }
 
@@ -236,7 +300,7 @@ struct MutationTests {
         await composition.load(using: .local)
         #expect(await store.value == 1)
         #expect(bucket.value == confirmed)
-        #expect(bucket.loadError == nil)
+        #expect(bucket.error == nil)
         if clear {
             guard case .unavailable = bucket.latest.value, bucket.latest.error == nil else {
                 Issue.record("Expected the confirmed clear to remain published")
