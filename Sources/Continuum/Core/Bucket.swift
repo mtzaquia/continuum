@@ -1420,35 +1420,31 @@ private extension Bucket where Remote: PaginatedRemoteKind {
         let persistence = persistence
         let operationID = currentOperationID
         let task = Task<Void, any Error> { [weak self] in
-            let result: Result<RemoteSnapshot<Space>, any Error>
             do {
                 try Task.checkCancellation()
                 let page = try await fetch()
                 try Task.checkCancellation()
                 let snapshot = keySpace.normalized(apply(establishedSnapshot, page.snapshot))
                 self?.lastPersistingPage = identifier
-                try await persistence.persistBeforePublication(snapshot)
-                try Task.checkCancellation()
-                result = .success(RemoteSnapshot(snapshot: snapshot, pages: page.pages))
+                try await persistence.persistPage(snapshot) { [weak self] in
+                    try Task.checkCancellation()
+                    guard let self, pageInFlight?.identifier == identifier else { throw CancellationError() }
+                    setPageFlight(nil)
+                    persistence.persistWithPublication(snapshot)
+                    hasUnpersistedConfirmation = false
+                    paginationCheckpoint = page.pages
+                    loadFailure = nil
+                    latestUpdate = .result(.success(snapshot))
+                    continuumDebug(.paginationCompleted(
+                        logIdentity,
+                        count: snapshotCount(snapshot),
+                        hasNextPage: page.pages?.next != nil,
+                        direction: direction.rawValue
+                    ))
+                }
             } catch {
-                result = .failure(error)
-            }
-            guard let self, pageInFlight?.identifier == identifier else { throw CancellationError() }
-            setPageFlight(nil)
-            switch result {
-            case .success(let page):
-                persistence.persistWithPublication(page.snapshot)
-                hasUnpersistedConfirmation = false
-                paginationCheckpoint = page.pages
-                loadFailure = nil
-                latestUpdate = .result(.success(page.snapshot))
-                continuumDebug(.paginationCompleted(
-                    logIdentity,
-                    count: snapshotCount(page.snapshot),
-                    hasNextPage: page.pages?.next != nil,
-                    direction: direction.rawValue
-                ))
-            case .failure(let error):
+                guard let self, pageInFlight?.identifier == identifier else { throw CancellationError() }
+                setPageFlight(nil)
                 recordPageFailure(error, direction: direction)
                 throw error
             }
@@ -1504,7 +1500,7 @@ extension Bucket: AsyncSequence {
     }
 }
 
-public extension Bucket {
+public extension Bucket where Space: IndexedKeySpace {
     /// Loads and returns one indexed entry.
     ///
     /// Checks the published snapshot, then the local source. On a miss, uses
@@ -1514,13 +1510,12 @@ public extension Bucket {
     /// - Returns: The matching value.
     /// - Throws: A missing local entry when there is no remote entry loader,
     ///   a mismatched response ID, or a source, persistence, or cancellation error.
-    func load<ID, Value>(id: ID) async throws -> Value
-    where Space == IndexedKey<ID, Value> {
+    func load(id: Space.Input) async throws -> Space.Value {
         try await loadEntryValue(id: id, using: .automatic)
     }
 }
 
-public extension Bucket where Remote: RemoteEntryLoadingKind {
+public extension Bucket where Space: IndexedKeySpace, Remote: RemoteEntryLoadingKind {
     /// Loads and returns one indexed entry using the selected source.
     ///
     /// `.automatic` checks the published snapshot, local source, and entry
@@ -1535,15 +1530,13 @@ public extension Bucket where Remote: RemoteEntryLoadingKind {
     /// - Returns: The matching value.
     /// - Throws: A missing local entry for `.local`, a mismatched response ID,
     ///   or a source, persistence, or cancellation error.
-    func load<ID, Value>(id: ID, using policy: LoadPolicy) async throws -> Value
-    where Space == IndexedKey<ID, Value> {
+    func load(id: Space.Input, using policy: LoadPolicy) async throws -> Space.Value {
         try await loadEntryValue(id: id, using: policy)
     }
 }
 
-private extension Bucket {
-    func loadEntryValue<ID, Value>(id: ID, using policy: LoadPolicy) async throws -> Value
-    where Space == IndexedKey<ID, Value> {
+private extension Bucket where Space: IndexedKeySpace {
+    func loadEntryValue(id: Space.Input, using policy: LoadPolicy) async throws -> Space.Value {
         try Task.checkCancellation()
         if policy == .local {
             try await waitForMutations()
@@ -1553,7 +1546,7 @@ private extension Bucket {
             return value
         }
         if policy == .automatic, let value = self[id] { return value }
-        let task: Task<Value, any Error>
+        let task: Task<Space.Value, any Error>
         if policy == .remote { entryTasks[id]?.task.cancel() }
         if policy == .automatic, let existing = entryTasks[id]?.task {
             task = existing

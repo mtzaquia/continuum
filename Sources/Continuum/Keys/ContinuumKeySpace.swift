@@ -87,7 +87,8 @@ nonisolated public protocol ContinuumKeySpace: Hashable, Sendable {
 /// A key space whose snapshot contains individually indexed entries.
 ///
 /// Conform custom collection key spaces to expose the bucket's collection
-/// accessors. Return the indices and values in corresponding storage order.
+/// accessors and entry loading. Return the indices and values in corresponding
+/// storage order.
 nonisolated public protocol IndexedKeySpace: ContinuumKeySpace {}
 
 /// The internal entry selector used by a singleton ``Key``.

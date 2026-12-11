@@ -1497,9 +1497,11 @@ struct BucketTests {
     @Test("A failed previous page retains its snapshot and cursor for retry", arguments: [false, true])
     func previousPageFailure(failDuringPersistence: Bool) async throws {
         let attempts = Counter()
+        let writes = SnapshotRecorder<[Int]>()
         let bucket = Bucket(
             Key<[Int]>("previous-page-failure"),
-            local: LocalSource { nil } persist: { snapshot in
+            local: LocalSource { await writes.snapshots.last ?? nil } persist: { snapshot in
+                await writes.record(snapshot)
                 if failDuringPersistence, snapshot == [1], await attempts.value == 1 {
                     throw TestError.failed
                 }
@@ -1517,6 +1519,7 @@ struct BucketTests {
 
         await #expect(throws: TestError.failed) { try await bucket.loadPrevious() }
         #expect(bucket.value == [2])
+        #expect(await writes.snapshots.last == .some([2]))
         #expect(bucket.hasPreviousPage)
         #expect(bucket.hasNextPage)
         #expect(bucket.loadError as? TestError == .failed)
@@ -1562,6 +1565,55 @@ struct BucketTests {
         #expect(bucket.value == [1])
         #expect(!bucket.pagination.isLoading)
         #expect(bucket.loadError == nil)
+    }
+
+    @Test("A superseded page restores storage before the replacement can write", arguments: [false, true])
+    func supersededPageWrite(replacementFails: Bool) async throws {
+        let writes = SnapshotRecorder<[Int]>()
+        let nextWrite = SnapshotGate<Void>()
+        let previousFetch = SnapshotGate<Void>()
+        let bucket = Bucket(
+            Key<[Int]>("superseded-page-write"),
+            local: LocalSource { await writes.snapshots.last ?? nil } persist: { snapshot in
+                if snapshot == [3] { await nextWrite.load() }
+                await writes.record(snapshot)
+            },
+            remote: RemoteSource(pagination: .replacing) {
+                Page(values: [2], next: 3, previous: 1)
+            } page: { cursor in
+                if cursor == 1 {
+                    await previousFetch.load()
+                    if replacementFails { throw TestError.failed }
+                    return Page(values: [1], next: 2)
+                }
+                #expect(cursor == 3)
+                return Page(values: [3], next: nil, previous: 2)
+            }
+        )
+        try await bucket.load()
+        let forward = Task { try await bucket.loadNext() }
+        await nextWrite.waitForLoads(1)
+        let backward = Task { try await bucket.loadPrevious() }
+        await previousFetch.waitForLoads(1)
+        await previousFetch.complete(load: 1, with: ())
+        if replacementFails {
+            await #expect(throws: TestError.failed) { try await backward.value }
+        }
+        await nextWrite.complete(load: 1, with: ())
+        await #expect(throws: CancellationError.self) { try await forward.value }
+
+        if replacementFails {
+            #expect(bucket.value == [2])
+            #expect(await writes.snapshots == [[2], [3], [2]])
+            #expect(bucket.hasPreviousPage)
+            #expect(bucket.hasNextPage)
+            #expect(bucket.loadError as? TestError == .failed)
+        } else {
+            try await backward.value
+            #expect(bucket.value == [1])
+            #expect(await writes.snapshots == [[2], [3], [2], [1]])
+            #expect(bucket.loadError == nil)
+        }
     }
 
     @Test("A mutation supersedes an active previous page and preserves its cursor for retry")

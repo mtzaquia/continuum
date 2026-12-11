@@ -164,7 +164,7 @@ public extension RemoteSource where Kind == RemoteKind.Snapshot {
     }
 }
 
-public extension RemoteSource where Kind == RemoteKind.WithEntries<RemoteKind.Snapshot> {
+public extension RemoteSource where Space: IndexedKeySpace, Kind == RemoteKind.WithEntries<RemoteKind.Snapshot> {
     /// Loads a complete snapshot and supports individual entry lookups.
     ///
     /// - Parameters:
@@ -211,7 +211,7 @@ public extension RemoteSource where Kind == RemoteKind.Forward {
     }
 }
 
-public extension RemoteSource where Kind == RemoteKind.WithEntries<RemoteKind.Forward> {
+public extension RemoteSource where Space: IndexedKeySpace, Kind == RemoteKind.WithEntries<RemoteKind.Forward> {
     /// Loads array pages in order and supports individual entry lookups.
     /// - Parameters:
     ///   - firstPage: The operation that returns the initial page.
@@ -273,7 +273,7 @@ public extension RemoteSource {
         _ firstPage: @escaping @Sendable () async throws -> Page<Space.Snapshot, Cursor>,
         loadEntry: @escaping @Sendable (Space.Input) async throws -> Space.Value,
         page: @escaping @Sendable (Cursor) async throws -> Page<Space.Snapshot, Cursor>
-    ) where Kind == RemoteKind.WithEntries<Paging> {
+    ) where Space: IndexedKeySpace, Kind == RemoteKind.WithEntries<Paging> {
         operation = Self.pageOperation(pagination: pagination, firstPage, page: page)
         self.loadEntry = loadEntry
     }

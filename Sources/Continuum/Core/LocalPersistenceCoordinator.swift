@@ -57,6 +57,40 @@ final class LocalPersistenceCoordinator<Space: ContinuumKeySpace> {
         }
     }
 
+    // Keep the write, publication, and any rollback in one place in the I/O queue.
+    // An opposite page request can cancel the write while the source is suspended.
+    func persistPage(
+        _ snapshot: Space.Snapshot,
+        publish: @escaping @MainActor @Sendable () throws -> Void
+    ) async throws {
+        if access.memory != nil {
+            try publish()
+            return
+        }
+
+        let access = access
+        let logIdentity = logIdentity
+        try await enqueue {
+            let previous = try await access.read()
+            try Task.checkCancellation()
+            do {
+                continuumDebug(.persistenceStarted(logIdentity, destinations: 1))
+                try await access.write(snapshot)
+                try Task.checkCancellation()
+                continuumDebug(.persistenceCompleted(logIdentity, destinations: 1))
+                try await publish()
+            } catch {
+                // The cancelled write may already have reached the store.
+                // Restore it before another queued operation reads or writes.
+                let rollback = Task { @concurrent in try await access.write(previous) }
+                if case .failure(let error) = await rollback.result {
+                    continuumDebug(.operationFailed(logIdentity, operation: "page-rollback", error: error))
+                }
+                throw error
+            }
+        }
+    }
+
     func persistWithPublication(_ snapshot: Space.Snapshot) {
         guard let memory = access.memory else { return }
         continuumDebug(.persistenceStarted(logIdentity, destinations: 1))

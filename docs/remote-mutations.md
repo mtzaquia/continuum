@@ -12,7 +12,7 @@
 
 When an edit is skipped, a supplied `remote:` still throws on failure. A successful response, including `.updated(value)`, is discarded and the plan returns `.completed`.
 
-Endpoint-only actions and skipped edits leave active reads running. If an endpoint changes server data, call `load(using: .remote)` after the action to fetch a fresh snapshot.
+Endpoint-only actions and skipped edits leave active reads running. If the bucket has a remote source, call `load(using: .remote)` after an action that changes server data to fetch a fresh snapshot.
 
 Load a custom source to publish its snapshot before editing it. In-memory seeds publish at construction. A loaded `[]` is editable. Use whole-snapshot `update` to insert or remove entries, and return `nil` to clear the entire snapshot.
 
@@ -75,7 +75,7 @@ Mutate { (edit: PostEdit) in
 | Indexed by `Identifiable.id` | `MutableIdentifiedBucket<Value, Operation, Remote>` | `PartitionedMutableIdentifiedBucket<Partition, Value, Operation, Remote>` |
 | Custom index | `MutableIndexedBucket<ID, Value, Operation, Remote>` | `PartitionedMutableIndexedBucket<Partition, ID, Value, Operation, Remote>` |
 
-Use the remote kind as the final type argument, such as `RemoteKind.None` or `RemoteKind.Snapshot`. For a custom key space, spell the types `Bucket<Space, Operation, Remote>` and `PartitionedBucket<Partition, Space, Operation, Remote>`. [Remote kinds](partitioning.md)
+For a custom key space, spell the types `Bucket<Space, Operation, Remote>` and `PartitionedBucket<Partition, Space, Operation, Remote>`. [Remote kinds](loading.md#configure-sources)
 
 ## Supply a mutation closure at the call site
 
@@ -102,4 +102,4 @@ if case .completedWithPersistenceFailure(let error) = result {
 }
 ```
 
-Failures before confirmation throw. While the mutation owns the snapshot, Continuum rolls back unconfirmed edits and attempts to restore storage. Read mutation failures from the call result. `loadError` tracks full snapshot loads. [Operation ordering](operation-ordering.md) · [Persistence](persistence.md)
+Failures before confirmation throw. While the mutation owns the snapshot, Continuum rolls back unconfirmed edits and attempts to restore storage. Read mutation failures from the call result. [Loading state](loading.md#read-loading-state) · [Operation ordering](operation-ordering.md) · [Persistence](persistence.md)

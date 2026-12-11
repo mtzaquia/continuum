@@ -91,7 +91,7 @@ The input reuses matching entries in the related bucket, including a selected pa
 
 - Call `posts.loadNext()` to advance the cursor. The complete pair updates as related lookups finish. A failed page is retried on `posts`.
 - Call `rows.load()` to load the root and settle or retry missing entries. The root applies its own load policy, including freshness for `.automatic`. A cached root can publish during a refresh as soon as its related entries are available. New lookups start after the root load settles. The load waits for the resulting pair to settle, including when another page arrives during lookup. Use `Input(root, loads: false)` to observe the root and resolve related entries while managing the root's loads separately.
-- A `.local` load resolves missing related entries from the related bucket's local store. `.remoteWhenAvailable` does the same for a local-only related bucket.
+- A `.local` load resolves missing related entries from the local store. With `.remoteWhenAvailable`, the root follows its source policy, while the relationship reuses available entries and can fetch missing IDs through its entry loader.
 - A lookup failure leaves the prior complete pair visible and appears in `rows.error`. This includes cancellation when a related-bucket mutation or reload interrupts a lookup for an entry that is still missing. The related bucket's `loadError` reflects its snapshot and page loads. Without a complete pair, a required input fails the composition. Use `.optional()` if the transform can accept a missing pair. Reset either bucket to invalidate the pair. After a related-bucket reset, call `rows.load()` to resolve the current root again.
 
 ## Observe an external source

@@ -23,12 +23,12 @@ Return `nil` from the read for absence and `[]` for a stored empty collection. T
 | Operation | Order |
 | --- | --- |
 | Remote load or page navigation | Persist the complete normalized snapshot, then publish it. |
-| Entry load for an existing member | Persist the complete list with the replaced entry, then publish it. |
+| Remote entry lookup for a stored member | Replace the matching entry in storage. Update the published entry if the published snapshot also contains it. |
 | Optimistic edit | Publish and persist before calling the endpoint. A failed write throws before the endpoint starts. |
 | Mutation acknowledgment | Keep the optimistic snapshot and its existing write. |
 | Confirmed mutation edit | Publish the confirmed snapshot, then persist it. A remote-first edit reaches this step after the endpoint succeeds. If the write fails while the mutation owns the snapshot, return `.completedWithPersistenceFailure(error)`. |
 | `reset()` | Clear the publication and pagination, then persist `nil`. |
 
-If an unconfirmed mutation or reset fails while it still owns the snapshot, Continuum restores the prior publication and attempts to restore storage. If a confirmed write fails, the confirmed state stays published, including when the confirmation cleared the snapshot. Automatic loads reuse that state unless remote validation is due. Explicit local reads still return the stored data. Remote refreshes keep the confirmed state visible until their new snapshot is stored. A successful snapshot write or reset lets local reads publish again. [Mutation results](remote-mutations.md#handle-mutation-results)
+If an unconfirmed mutation or reset fails while it still owns the snapshot, Continuum restores the prior publication and attempts to restore storage. If a confirmed write fails, the confirmed state stays published, including when the confirmation cleared the snapshot. Automatic loads reuse that state unless remote validation is due. Explicit local snapshot loads still read storage while the confirmed state stays published. A successful snapshot write or reset lets local loads publish again. [Mutation results](remote-mutations.md#handle-mutation-results)
 
-Local reads and writes are serialized per bucket across suspension points. Each backing store must coordinate writes from different buckets or other callers. [Operation ordering](operation-ordering.md)
+Local reads and writes are serialized per bucket across suspension points. Each backing store must coordinate writes from different buckets or other callers. [Operation ordering and page rollback](operation-ordering.md#finish-persistence-in-order)

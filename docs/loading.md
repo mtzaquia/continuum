@@ -1,8 +1,25 @@
-# Load snapshots
+# Load snapshots and entries
 
-Use `try await bucket.load()` for the whole snapshot. A bucket with a remote source also accepts an explicit policy through `load(using:)`. Use `try await bucket.load(id:)` to return one indexed entry. A bucket configured with `loadEntry:` also accepts an explicit entry policy through `load(id:using:)`.
+Use `try await bucket.load()` to load a snapshot and read the result through `latest` or the bucket's value accessors. Use `try await bucket.load(id:)` to return a single indexed entry.
 
-All load methods are asynchronous. After awaiting a snapshot or page load, read `bucket.latest`, a value or collection accessor, or the bucket's subscript.
+## Configure sources
+
+Each bucket has one writable local source and can have one remote source. Omit `local:` to get an independent in-memory store. A `PartitionedBucket` takes source factories that receive the partition key. [Local persistence](persistence.md) · [Partitioned buckets](partitioning.md)
+
+Swift infers the remote kind from `remote:`. Use that kind as the final generic argument when you annotate a bucket or partitioned bucket.
+
+| Remote configuration | Remote kind | Snapshot and page capabilities |
+| --- | --- | --- |
+| Omit `remote:` | `RemoteKind.None` | Automatic snapshot loading through `load()` |
+| Load a whole snapshot | `RemoteKind.Snapshot` | `load(using:)` and `staleAfter:` |
+| Append pages | `RemoteKind.Forward` | Explicit snapshot policies and freshness, plus `loadNext()` |
+| Replace pages | `RemoteKind.Bidirectional` | Explicit snapshot policies and freshness, plus `loadNext()` and `loadPrevious()` |
+
+Every bucket with an `IndexedKeySpace` key can call `load(id:)`. Adding `loadEntry:` to its remote source wraps the kind in `RemoteKind.WithEntries`, such as `RemoteKind.WithEntries<RemoteKind.Forward>`. It enables `load(id:using:)` and preserves the source's pagination capabilities. [Pagination modes](pagination.md)
+
+## Select a load policy
+
+Snapshot and entry loads default to `.automatic`. Choose an explicit policy when the bucket exposes the corresponding overload.
 
 | Policy | Whole snapshot | One entry |
 | --- | --- | --- |
@@ -12,7 +29,7 @@ All load methods are asynchronous. After awaiting a snapshot or page load, read 
 
 An empty collection is a local hit. An optional payload that itself is `nil` is a hit when the source returns `.some(nil)`. A local read error throws. When the bucket publishes a local miss, `latest` becomes `.reset` and `loadError` clears. A `.local` read can finish while an active refresh owns publication.
 
-Continuum stores full remote results before publishing them. Use `load()` with `staleAfter` to show cached data before a remote refresh.
+Continuum stores full remote results before publishing them.
 
 ## Refresh stale snapshots
 
@@ -24,7 +41,7 @@ Set `staleAfter` when constructing a `Bucket` or `PartitionedBucket` with a remo
 
 ## Load one indexed entry
 
-Every indexed bucket can look up an entry locally. To also fetch entries remotely, configure `loadEntry:` beside the snapshot loader.
+Configure `loadEntry:` alongside the snapshot loader when the service can look up entries by ID.
 
 ```swift
 let authors = Bucket(
@@ -39,7 +56,7 @@ let stored = try await authors.load(id: authorID, using: .local)
 let refreshed = try await authors.load(id: authorID, using: .remote)
 ```
 
-A remote response must match the requested ID. If the stored snapshot contains the entry, the bucket replaces it in place. After persistence succeeds, it also replaces the entry in the published snapshot if present there. For an ID absent from storage, the lookup only returns the value. Entry lookup errors throw to the caller and preserve `loadError`. [Resolve related entries](composition.md#resolve-related-entries)
+A remote response must match the requested ID. If the stored snapshot contains the entry, the bucket replaces it in place. After persistence succeeds, it also replaces the matching published entry if present. For an ID absent from storage, the lookup only returns the value. Entry lookup errors throw to the caller and preserve `loadError`. [Resolve related entries](composition.md#resolve-related-entries)
 
 ## Read loading state
 

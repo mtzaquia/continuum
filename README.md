@@ -14,15 +14,21 @@ Continuum requires Swift 6.3 and supports iOS 17+ and macOS 14+. Add the package
 .package(url: "https://github.com/mtzaquia/continuum.git", from: "2.1.0")
 ```
 
-In Xcode, add the same repository URL and choose **Up to Next Major Version** starting at `2.1.0`. [Changelog](CHANGELOG.md) · [GitHub releases](https://github.com/mtzaquia/continuum/releases)
+In Xcode, add the same repository URL and choose **Up to Next Major Version** starting at `2.1.0`. Use the examples for your installed version. [v2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) · [GitHub releases](https://github.com/mtzaquia/continuum/releases)
 
-To try the 3.0 prerelease, use the exact version `3.0.0-beta.1`. [Migration notes](CHANGELOG.md#300-beta1)
+To install the published 3.0 prerelease, use the exact version `3.0.0-beta.1`. [Beta.1 guide](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.1#readme) · [Beta.1 migration notes](CHANGELOG.md#300-beta1)
 
 ```swift
 .package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.1")
 ```
 
 ## Five-minute start
+
+This example uses the unreleased API in this checkout. Add it as a local package dependency to try it from another project, using the path to your checkout. [Unreleased migration notes](CHANGELOG.md#unreleased)
+
+```swift
+.package(path: "../Continuum")
+```
 
 Use `Key<Value>` for one value or `IndexedKey<ID, Value>` for an ordered collection. In this example, a bucket loads posts and a composition turns them into titles. Replace the example `RemoteSource` closure with your client call.
 
@@ -54,13 +60,13 @@ func showPostTitles() async {
 }
 ```
 
-A bucket uses an in-memory local source by default. Pass a custom `LocalSource` as `local:` to read and write your own store. Call `load()` to read local data and refresh remotely when needed. Read `latest` under Swift Observation or iterate the bucket or composition with `for await`. A failed refresh can leave a usable value in `titles.latest` and report the failure in `titles.error`. Retain the bucket in your repository and the composition for as long as its derived value is needed. [Loading state](docs/loading.md#read-loading-state)
+The composition loads `posts` and derives the titles from its snapshot. Retain the bucket in your repository and the composition for as long as you need the derived value. Read `latest` with Swift Observation or iterate the bucket or composition with `for await`. [Source configuration and loading state](docs/loading.md)
 
 ## Documentation
 
 The guides describe the API at this repository revision. For a tagged release, use the guides at that tag.
 
-- [Load snapshots and entries](docs/loading.md) and choose a load policy.
+- [Configure bucket sources and load data](docs/loading.md).
 - [Partition a bucket](docs/partitioning.md) by account, filter, or another identity.
 - [Compose live values](docs/composition.md), resolve related entries, or [observe an external source](docs/composition.md#observe-an-external-source).
 - [Paginate a bucket](docs/pagination.md) and retry a failed page.

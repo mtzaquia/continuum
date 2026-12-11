@@ -14,7 +14,7 @@ Each bucket, including each selected partition, owns its operation order. Memory
 
 ## Finish persistence in order
 
-A writable source can finish a write after cancellation. The bucket waits for it to return before the next local operation, so an old write finishes before reset clears storage. Source closures and mutation handlers must return or throw for queued work to advance. Awaiting another queued operation on the same bucket from one of those closures can deadlock. [Persistence](persistence.md)
+A writable source can finish a write after cancellation. The bucket waits for it to return before the next local operation. If a page write fails or loses ownership before publication, the bucket attempts to restore the prior stored snapshot before the next read or write. Source closures and mutation handlers must return or throw for queued work to advance. Awaiting another queued operation on the same bucket from one of those closures can deadlock. [Persistence](persistence.md)
 
 ## Understand cancellation
 
