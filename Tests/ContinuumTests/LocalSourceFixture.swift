@@ -26,7 +26,12 @@ extension LocalSource {
         _ read: @escaping @Sendable () async throws -> Space.Snapshot?,
         persist: @escaping @Sendable (Space.Snapshot?) async throws -> Void
     ) -> Self {
-        Self { try await Availability(fixture: read()) } persist: { try await persist($0.optionalValue) }
+        Self { try await Availability(fixture: read()) } persist: { snapshot in
+            switch snapshot {
+            case .available(let value): try await persist(.some(value))
+            case .unavailable: try await persist(nil)
+            }
+        }
     }
 }
 

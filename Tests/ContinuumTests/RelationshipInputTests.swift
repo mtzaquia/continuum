@@ -126,7 +126,7 @@ struct RelationshipInputTests {
         #expect(!authors.isLoaded)
 
         await screen.load(using: .local)
-        #expect(posts.value.optionalValue?.map(\.authorID) == [1, 2])
+        #expect(posts.value.map { $0.map(\.authorID) } == .available([1, 2]))
         #expect(snapshot(screen.latest) == [1])
         #expect(screen.error == nil)
         #expect(await entryLoads.count == 1)
@@ -255,7 +255,7 @@ struct RelationshipInputTests {
         #expect(snapshot(screen.latest) == 1)
 
         try await posts.loadNext()
-        #expect(posts.value.optionalValue?.count == 3)
+        #expect(posts.value.map(\.count) == .available(3))
         await lookups.waitForCalls(2)
         await lookups.finish(2, with: .success("Two"))
         await lookups.finish(3, with: .failure(.offline))

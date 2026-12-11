@@ -8,7 +8,7 @@ Continuum 3.0 gives buckets typed source capabilities and publishes snapshot ava
 
 - Use `.local` to load a snapshot from storage on a remote-backed bucket. Indexed entry lookups can also read storage directly when an explicit entry policy is available. [Loading guide](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/loading.md)
 - Use replacing pagination to navigate forward and backward through whole snapshots or nested fields. Appending pagination grows collections and preserves sibling fields when it updates a nested collection. [Pagination guide](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/pagination.md)
-- Read values with `Availability.optionalValue`. For a payload of type `T?`, this returns `T??`, preserving the difference between `.available(nil)` and `.unavailable`. [Loading state](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/loading.md#read-loading-state)
+- Use `try availability.get()` to retrieve an available payload. An available optional payload can return `nil`, and an unavailable value throws `AvailabilityError.unavailable`. [Loading state](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.2/docs/loading.md#read-loading-state)
 
 ### Changed
 

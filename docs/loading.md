@@ -71,7 +71,7 @@ A remote response must match the requested ID. If the stored snapshot contains t
 
 Indexed buckets expose `keys`, `values`, `elements`, `count`, and `isEmpty`. A `Key<Value>` bucket exposes an `Availability<Value>` through `value`, even when `Value` is a collection. Use `if case .available(let items) = bucket.value` to inspect a singleton collection. The subscript and `value(for:)` use the same cases for individual entries. Custom collection key spaces can expose the collection accessors by conforming to `IndexedKeySpace`.
 
-Use `optionalValue` when an optional projection is convenient, such as `bucket[id].optionalValue?.name`. A payload of type `T?` gives `optionalValue` the type `T??`. Match `.available(nil)` and `.unavailable` directly when the distinction matters.
+Use `try bucket[id].get()` when the caller requires an available entry. `get()` returns the payload as-is, so `.available(nil)` returns `nil` and `.unavailable` throws `AvailabilityError.unavailable`. Read `latest.error` for the bucket's load failure.
 
 A failed refresh or page load throws and keeps an established snapshot visible. Publishing a local hit clears a previous local read error and preserves a remote load error. A successful remote snapshot or page load clears the load error. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)
 

@@ -1232,7 +1232,8 @@ private nonisolated struct ErrorTransition: Sendable {
 }
 
 private func success<T>(_ update: Update<T>?) -> T? {
-    update?.value.optionalValue
+    guard case .available(let value)? = update?.value else { return nil }
+    return .some(value)
 }
 private func isReset<T>(_ update: Update<T>?) -> Bool {
     update?.isIdle == true

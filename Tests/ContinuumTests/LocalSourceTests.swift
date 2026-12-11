@@ -359,7 +359,7 @@ struct LocalSourceTests {
         let fetch = Task { try await bucket.load(id: 1, using: .remote) }
         for await _ in started {}
         try await bucket.load()
-        #expect(bucket.latest.value.optionalValue?.first?.name == "Initial")
+        #expect(bucket.latest.value.map { $0.first?.name } == .available("Initial"))
         deliver.yield(updated)
         deliver.finish()
         #expect(try await fetch.value.name == "Fetched")

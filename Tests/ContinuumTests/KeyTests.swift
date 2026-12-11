@@ -3,15 +3,15 @@ import Testing
 
 @Suite("Keys")
 struct KeyTests {
-    @Test("An optional value projection preserves the outer availability layer")
-    func optionalAvailabilityProjection() {
-        #expect(Availability.available(1).optionalValue == 1)
-        #expect(Availability<Int>.unavailable.optionalValue == nil)
+    @Test("Getting an available nil succeeds, while getting an unavailable value throws")
+    func availabilityGet() throws {
+        #expect(try Availability.available(1).get() == 1)
 
-        let presentNil: Int?? = Availability<Int?>.available(nil).optionalValue
-        let absent: Int?? = Availability<Int?>.unavailable.optionalValue
-        #expect(presentNil == .some(nil))
-        #expect(absent == nil)
+        let presentNil: Int? = try Availability<Int?>.available(nil).get()
+        #expect(presentNil == nil)
+        #expect(throws: AvailabilityError.unavailable) {
+            try Availability<Int?>.unavailable.get()
+        }
     }
 
     @Test("Singleton keys use namespace and version identity")

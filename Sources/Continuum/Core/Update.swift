@@ -23,6 +23,12 @@
 import Observation
 import os
 
+/// A failure to retrieve a value from ``Availability``.
+nonisolated public enum AvailabilityError: Error {
+    /// There is no available value.
+    case unavailable
+}
+
 /// Whether a value exists, including an available optional payload of `nil`.
 nonisolated public enum Availability<Value: Sendable>: Sendable {
     /// The current value.
@@ -36,14 +42,12 @@ nonisolated public enum Availability<Value: Sendable>: Sendable {
         return false
     }
 
-    /// The available value wrapped in an optional, or `nil` when unavailable.
+    /// Returns the available value, including `nil` for an available optional payload.
     ///
-    /// If `Value` is `T?`, this property returns `T??`. Switch on availability
-    /// when a present `nil` and an unavailable value must stay distinct.
-    /// Flattening the optional result loses that distinction.
-    public var optionalValue: Value? {
-        guard case .available(let value) = self else { return nil }
-        return .some(value)
+    /// - Throws: ``AvailabilityError/unavailable`` when there is no value.
+    public func get() throws(AvailabilityError) -> Value {
+        guard case .available(let value) = self else { throw .unavailable }
+        return value
     }
 
     /// Transforms an available value and propagates unavailability.
