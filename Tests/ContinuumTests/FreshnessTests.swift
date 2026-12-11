@@ -386,7 +386,7 @@ struct FreshnessTests {
         let time = TestTime()
         let service = Service()
         let key = IndexedKey<Int, Int>("freshness.pages", indexedBy: { $0 })
-        let bucket: IndexedBucket<Int, Int, RemoteKind.Forward> = Bucket(
+        let bucket: IndexedBucket<Int, Int, RemoteKind.WithEntries<RemoteKind.Forward>> = Bucket(
             key,
             staleAfter: .seconds(10),
             now: { time.instant },
@@ -400,8 +400,7 @@ struct FreshnessTests {
         time.advance(by: .seconds(2))
         try await bucket.delete(3)
         time.advance(by: .seconds(2))
-        try await bucket.load(id: 1, using: .remote)
-        #expect(bucket[1] == 1)
+        #expect(try await bucket.load(id: 1, using: .remote) == 1)
         time.advance(by: .seconds(2))
         try await bucket.loadNext()
         #expect(bucket.latest.snapshot == [1, 2])

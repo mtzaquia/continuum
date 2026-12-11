@@ -7,7 +7,14 @@ nonisolated struct IsolationTests {
     func nonisolatedValues() async {
         let source = LocalSource<Key<Int>>.inMemory(initialValue: 42)
         let (state, pagination) = await MainActor.run {
-            let bucket = Bucket(Key<Int>("isolation"))
+            let bucket = Bucket(
+                Key<Int>("isolation"),
+                remote: RemoteSource(pagination: .replacing) {
+                    Page(value: 1, next: 2)
+                } page: { cursor in
+                    Page(value: cursor, next: nil, previous: 1)
+                }
+            )
             return (bucket.state, bucket.pagination)
         }
 
@@ -16,5 +23,6 @@ nonisolated struct IsolationTests {
         #expect(state.isLoaded == false)
         #expect(pagination.isLoading == false)
         #expect(pagination.hasNextPage == false)
+        #expect(pagination.hasPreviousPage == false)
     }
 }

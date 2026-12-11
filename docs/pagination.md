@@ -1,10 +1,15 @@
 # Paginate a bucket
 
-Choose how `RemoteSource` applies a page to the bucket. Appending grows a list. Replacing displays one page at a time. Both modes use `loadNext()` to advance from the current snapshot.
+The pagination mode determines how `RemoteSource` applies a page and which navigation operations the bucket exposes.
+
+| Mode | Remote kind | Navigation |
+| --- | --- | --- |
+| `.appending`, including the default for array pages | `RemoteKind.Forward` | `hasNextPage` and `loadNext()` |
+| `.replacing` | `RemoteKind.Bidirectional` | `hasNextPage`, `loadNext()`, `hasPreviousPage`, and `loadPrevious()` |
 
 ## Append pages to a list
 
-Array sources default to `.appending`. Give the source a first-page closure and a `page:` closure. When individual entries can load on demand, add `loadEntry:` before `page:`.
+Array sources default to `.appending`. Give the source a first-page closure and a `page:` closure. When individual entries can load on demand, add `loadEntry:` before `page:`. The type becomes `RemoteKind.WithEntries` of the pagination kind and keeps the same navigation operations.
 
 ```swift
 let posts = Bucket(
@@ -24,7 +29,7 @@ if posts.hasNextPage {
 }
 ```
 
-A successful remote first page replaces the snapshot and establishes navigation. Later pages append entries. In an indexed bucket, duplicate IDs keep their original position and take the latest value. Return `next: nil` to mark the end. Read the updated snapshot after awaiting `loadNext()`. At the end, the current snapshot stays published.
+A successful remote first page replaces the snapshot and establishes navigation. Later pages append entries. An appending source uses the next cursor and ignores any previous cursor returned by the service. In an indexed bucket, duplicate IDs keep their original position and take the latest value. Return `next: nil` to mark the end. Read the updated snapshot after awaiting `loadNext()`. At the end, the current snapshot stays published.
 
 ## Replace the visible page
 
@@ -51,7 +56,7 @@ if dashboard.hasPreviousPage {
 }
 ```
 
-Each successful request replaces the snapshot and both links. In replacing mode, the current snapshot stays published when there is no previous cursor. On an appending or non-paginated source, `loadPrevious()` throws `previousPageUnsupported`. A remote refresh starts from the first-page closure.
+Each successful request replaces the snapshot and both links. The current snapshot stays published when there is no cursor in the requested direction. A remote refresh starts from the first-page closure.
 
 ## Paginate a nested field
 
@@ -76,9 +81,13 @@ Use `.replacing(\.runs)` to show one page of runs at a time while preserving the
 
 ## Observe and retry
 
-Use `pagination.isLoading`, `pagination.hasNextPage`, `pagination.hasPreviousPage`, and `pagination.error` to drive navigation. The bucket exposes direction-specific loading and error properties when each control needs its own status. A failed fetch or write keeps the current snapshot and links. Retry by requesting the same direction again.
+Paginated buckets expose `pagination.isLoading` and `pagination.hasNextPage`. Replacing buckets also expose `pagination.hasPreviousPage`. Use the bucket's direction-specific loading properties when each control needs its own progress indicator.
 
-A local cache hit alone does not establish remote navigation. Until a remote first page succeeds, a supported navigation request throws `initialPageNotLoaded`. Calling `loadNext()` without a paginated source throws `missingPaginatedRemoteSource`.
+`loadError` reports failures from initial loads, refreshes, and page loads. A failed page fetch or write keeps the current snapshot and cursors. A successful remote snapshot or page load clears the error. Retry a failed page by requesting that direction again.
+
+A successful full remote load replaces the snapshot with the first page and establishes new cursors. Use `load(using: .remote)` to force a restart. A plain `load()` can reuse cached data and keep the current cursors.
+
+A local cache hit alone does not establish remote navigation. Until a remote first page succeeds, a navigation request throws `initialPageNotLoaded`.
 
 Both directions use the latest committed page. Concurrent requests in one direction share a fetch. A request in the opposite direction supersedes the active fetch if the current page has a link in that direction. A mutation that clears the snapshot clears its links. If an optimistic clear rolls back or the server supplies a replacement snapshot, navigation resumes from the restored links. [Operation ordering](operation-ordering.md) · [Remote mutations](remote-mutations.md)
 

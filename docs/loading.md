@@ -1,12 +1,12 @@
 # Load snapshots
 
-Use `try await bucket.load()` for the whole snapshot. A bucket with a remote source also accepts an explicit policy through `load(using:)`. Use `load(id:using:)` for one indexed entry. Both `load()` and `load(id:)` select the source automatically.
+Use `try await bucket.load()` for the whole snapshot. A bucket with a remote source also accepts an explicit policy through `load(using:)`. Use `try await bucket.load(id:)` to return one indexed entry. A bucket configured with `loadEntry:` also accepts an explicit entry policy through `load(id:using:)`.
 
-All load methods are asynchronous. After awaiting a load, read `bucket.latest`, a value or collection accessor, or the bucket's subscript.
+All load methods are asynchronous. After awaiting a snapshot or page load, read `bucket.latest`, a value or collection accessor, or the bucket's subscript.
 
 | Policy | Whole snapshot | One entry |
 | --- | --- | --- |
-| `.automatic` | Read `LocalSource`. Fetch remotely on a miss or when validation is due, if a remote source exists. | Use the published entry or fetch it with `loadEntry:`. |
+| `.automatic` | Read `LocalSource`. Fetch remotely on a miss or when validation is due, if a remote source exists. | Check the published snapshot, then `LocalSource`. On a miss, use `loadEntry:` if configured. |
 | `.local` | Read `LocalSource`. Publish unavailability on a miss when the read owns publication. | Read `LocalSource`. Throw `missingLocalData` if the entry is absent. |
 | `.remote` | Fetch directly from the remote source, replacing active reads. | Replace an active fetch for that ID and fetch with `loadEntry:`. |
 
@@ -24,21 +24,22 @@ Set `staleAfter` when constructing a `Bucket` or `PartitionedBucket` with a remo
 
 ## Load one indexed entry
 
-Configure `loadEntry:` beside the complete snapshot loader.
+Every indexed bucket can look up an entry locally. To also fetch entries remotely, configure `loadEntry:` beside the snapshot loader.
 
 ```swift
-let authors: IdentifiedBucket<Author, RemoteKind.Snapshot> = Bucket(
+let authors = Bucket(
   IndexedKey("authors"),
   remote: RemoteSource {
     try await client.authors()
   } loadEntry: { id in try await client.author(id: id) }
 )
 
-try await authors.load(id: authorID)
-let author = authors[authorID]
+let author = try await authors.load(id: authorID)
+let stored = try await authors.load(id: authorID, using: .local)
+let refreshed = try await authors.load(id: authorID, using: .remote)
 ```
 
-An entry fetch requires `loadEntry:` and the response must match the requested ID. A successful lookup can update a published member in place. A remote update also writes the complete collection to storage. An entry loaded outside the collection is available by ID until the bucket resets or the snapshot includes that ID. Collection accessors and persistence still describe the published collection. Entry lookups throw to the caller and preserve the collection's `loadError`. [Resolve related entries](composition.md#resolve-related-entries)
+A remote response must match the requested ID. If the stored snapshot contains the entry, the bucket replaces it in place. After persistence succeeds, it also replaces the entry in the published snapshot if present there. For an ID absent from storage, the lookup only returns the value. Entry lookup errors throw to the caller and preserve `loadError`. [Resolve related entries](composition.md#resolve-related-entries)
 
 ## Read loading state
 
@@ -47,12 +48,11 @@ An entry fetch requires `loadEntry:` and the response must match the requested I
 | `latest` | Render a success, handle a failure when no snapshot is available, or clear on `.reset`. |
 | `isLoaded` | Tell an established snapshot, including an empty array, from an unavailable one. |
 | `isLoading` | Track full snapshot loading, including refreshes. |
-| `loadError` or `state.loadError` | Observe full snapshot load failures, including persistence during a load. |
-| `pagination` | Track continuation progress and availability. |
-| `pagination.error` | Observe failures from loading or persisting a page. Use `nextPageError` or `previousPageError` to observe only one direction. |
+| `loadError` or `state.loadError` | Observe snapshot and page load failures, including persistence during a load. |
+| `pagination` | Track continuation progress and availability on a paginated bucket. |
 
 Indexed buckets expose `keys`, `values`, `elements`, `count`, and `isEmpty`. A `Key<Value>` bucket exposes its snapshot through `value`, even when `Value` is a collection. For a `Key<[Item]>`, use `value?.isEmpty` or `value?.count` to inspect the array, and `isLoaded` to check whether a snapshot exists. Custom collection key spaces can expose the same accessors by conforming to `IndexedKeySpace`.
 
-A failed refresh throws and keeps an established snapshot visible. Publishing a local hit clears a previous local read error and preserves a remote load error. A successful remote refresh clears the load error. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)
+A failed refresh or page load throws and keeps an established snapshot visible. Publishing a local hit clears a previous local read error and preserves a remote load error. A successful remote snapshot or page load clears the load error. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)
 
 To load several sources together, use [`Composition.load(using:)`](composition.md#load-the-composition).

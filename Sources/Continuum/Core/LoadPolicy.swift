@@ -22,11 +22,12 @@
 
 /// Selects how a load reads a whole snapshot or one indexed entry.
 ///
-/// Explicit snapshot policies are available on buckets with a remote source.
+/// Explicit snapshot policies require a remote source. Explicit entry
+/// policies require a remote entry loader.
 public enum LoadPolicy: Sendable {
     /// Default policy. Snapshot loads read the local source and fetch remotely
     /// on a miss or when validation is due, if a remote source exists.
-    /// Entry loads reuse a published entry or fetch it with `loadEntry:`.
+    /// Entry loads check the published snapshot, local storage, and `loadEntry:` in order.
     case automatic
 
     /// Reads the local source. A published snapshot miss resets the bucket's result.

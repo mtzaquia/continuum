@@ -1220,7 +1220,7 @@ struct BucketTests {
 
         #expect(first?.map(\.id) == [1, 2])
         #expect(labels.hasNextPage)
-        #expect(labels.pagination.error == nil)
+        #expect(labels.loadError == nil)
 
         try await labels.loadNext()
         let merged = try #require(publishedSnapshot(of: labels.latest))
@@ -1230,7 +1230,7 @@ struct BucketTests {
         #expect(labels.keys == [1, 2, 3])
         #expect(labels.hasNextPage == false)
         #expect(labels.isLoadingNextPage == false)
-        #expect(labels.nextPageError == nil)
+        #expect(labels.loadError == nil)
         let persisted = await writes.snapshots
         #expect(persisted.count == 2)
         #expect(persisted[0]?.map(\.id) == [1, 2])
@@ -1325,13 +1325,16 @@ struct BucketTests {
         #expect(await nextPage.loadCount == 1)
     }
 
-    @Test("A failed next page preserves values and can be retried")
+    @Test("Snapshot and page loads share an error and cached loads preserve the cursor")
     func paginationFailure() async throws {
         let attempts = Counter()
+        let refreshes = Counter()
         let labels = Bucket(
             TestData.labels,
             remote: RemoteSource {
-                Page(
+                await refreshes.increment()
+                if await refreshes.value == 2 { throw TestError.refresh }
+                return Page(
                     values: [Label(id: 1, text: "one")],
                     next: "cursor"
                 )
@@ -1348,27 +1351,78 @@ struct BucketTests {
             }
         )
         try await labels.load()
+        await #expect(throws: TestError.refresh) { try await labels.load(using: .remote) }
+        #expect(labels.loadError as? TestError == .refresh)
 
-        await #expect(throws: TestError.self) {
+        await #expect(throws: TestError.failed) {
             try await labels.loadNext()
         }
 
         #expect(labels.keys == [1])
         #expect(labels.hasNextPage)
         #expect(labels.isLoadingNextPage == false)
-        #expect(labels.nextPageError is TestError)
+        #expect(labels.loadError as? TestError == .failed)
+        #expect(labels.state.loadError as? TestError == .failed)
+
+        try await labels.load()
+        #expect(labels.hasNextPage)
+        #expect(labels.loadError as? TestError == .failed)
+        #expect(await refreshes.value == 2)
 
         try await labels.loadNext()
         let recovered = try #require(publishedSnapshot(of: labels.latest))
 
         #expect(recovered.map(\.id) == [1, 2])
         #expect(labels.hasNextPage == false)
-        #expect(labels.nextPageError == nil)
+        #expect(labels.loadError == nil)
         #expect(await attempts.value == 2)
+
+        try await labels.load()
+        #expect(labels.keys == [1, 2])
+        #expect(!labels.hasNextPage)
+        #expect(await refreshes.value == 2)
+
+        try await labels.load(using: .remote)
+        #expect(labels.keys == [1])
+        #expect(labels.hasNextPage)
+        #expect(await refreshes.value == 3)
     }
 
-    @Test("Appending rejects previous without interrupting an active next page")
-    func appendingRejectsPrevious() async throws {
+    @Test("A page failure leaves an overlapping snapshot read free to publish")
+    func pageFailurePreservesActiveRead() async throws {
+        let local = SnapshotGate<[Label]>()
+        let next = SnapshotGate<Result<Page<[Label], Int>, TestError>>()
+        let first = Label(id: 1, text: "remote")
+        let cached = Label(id: 1, text: "local")
+        let labels = Bucket(
+            TestData.labels,
+            local: LocalSource { await local.load() } persist: { _ in },
+            remote: RemoteSource { Page(values: [first], next: 2) } nextPage: { _ in
+                try await next.load().get()
+            }
+        )
+        try await labels.load(using: .remote)
+
+        let page = Task { try await labels.loadNext() }
+        await next.waitForLoads(1)
+        let read = Task { try await labels.load() }
+        await local.waitForLoads(1)
+
+        await next.complete(load: 1, with: .failure(.failed))
+        await #expect(throws: TestError.failed) { try await page.value }
+        #expect(labels.values == [first])
+        #expect(labels.isLoading)
+        #expect(labels.loadError as? TestError == .failed)
+
+        await local.complete(load: 1, with: [cached])
+        try await read.value
+        #expect(labels.values == [cached])
+        #expect(!labels.isLoading)
+        #expect(labels.loadError as? TestError == .failed)
+    }
+
+    @Test("Appending follows the next cursor when the source returns both cursors")
+    func appendingFollowsNextCursor() async throws {
         let next = SnapshotGate<Page<[Int], Int>>()
         let bucket = Bucket(
             Key<[Int]>("append-pages"),
@@ -1383,21 +1437,14 @@ struct BucketTests {
         let forward = Task { try await bucket.loadNext() }
         await next.waitForLoads(1)
 
-        do {
-            try await bucket.loadPrevious()
-            Issue.record("Expected backward pagination to be unsupported")
-        } catch ContinuumError.previousPageUnsupported(let namespace) {
-            #expect(namespace == "append-pages")
-        }
-        #expect(!bucket.pagination.hasPreviousPage)
-        #expect(bucket.pagination.error == nil)
+        #expect(bucket.loadError == nil)
         #expect(bucket.isLoadingNextPage)
         #expect(bucket.value == [2])
 
         await next.complete(load: 1, with: Page(values: [3], next: nil, previous: 2))
         try await forward.value
         #expect(bucket.value == [2, 3])
-        #expect(!bucket.hasPreviousPage)
+        #expect(!bucket.hasNextPage)
     }
 
     @Test("Replacing navigates by the latest committed page and restores its links on rollback")
@@ -1423,6 +1470,7 @@ struct BucketTests {
         #expect(bucket.value == second)
         #expect(!bucket.hasNextPage)
         #expect(bucket.hasPreviousPage)
+        #expect(bucket.pagination.hasPreviousPage)
         try await bucket.loadNext()
         #expect(bucket.value == second)
 
@@ -1471,14 +1519,11 @@ struct BucketTests {
         #expect(bucket.value == [2])
         #expect(bucket.hasPreviousPage)
         #expect(bucket.hasNextPage)
-        #expect(bucket.pagination.error is TestError)
-        #expect(bucket.previousPageError is TestError)
-        #expect(bucket.nextPageError == nil)
-        #expect(bucket.loadError == nil)
+        #expect(bucket.loadError as? TestError == .failed)
 
         try await bucket.loadPrevious()
         #expect(bucket.value == [1])
-        #expect(bucket.pagination.error == nil)
+        #expect(bucket.loadError == nil)
         #expect(!bucket.hasPreviousPage)
         #expect(await attempts.value == 2)
     }
@@ -1516,7 +1561,7 @@ struct BucketTests {
         #expect(await previous.loadCount == 1)
         #expect(bucket.value == [1])
         #expect(!bucket.pagination.isLoading)
-        #expect(bucket.pagination.error == nil)
+        #expect(bucket.loadError == nil)
     }
 
     @Test("A mutation supersedes an active previous page and preserves its cursor for retry")
@@ -1683,11 +1728,11 @@ struct BucketTests {
         #expect(await pages.value(for: .sell) == 0)
     }
 
-    @Test("Next-page loading requires the paginated remote initial page")
+    @Test("A local snapshot does not establish a remote page cursor")
     func paginationPreconditions() async throws {
-        let ordinary = Bucket(TestData.labels, remote: RemoteSource { [Label(id: 1, text: "one")] })
         let paginated = Bucket(
             TestData.labels,
+            local: .inMemory(initialValue: [Label(id: 1, text: "local")]),
             remote: RemoteSource {
                 Page(
                     values: [Label(id: 1, text: "one")],
@@ -1701,17 +1746,17 @@ struct BucketTests {
             }
         )
 
-        await #expect(throws: ContinuumError.self) {
-            try await ordinary.loadNext()
-        }
+        try await paginated.load()
         await #expect(throws: ContinuumError.self) {
             try await paginated.loadNext()
         }
 
-        #expect(ordinary.isLoaded == false)
-        #expect(ordinary.nextPageError is ContinuumError)
-        #expect(paginated.isLoaded == false)
-        #expect(paginated.nextPageError is ContinuumError)
+        #expect(paginated.isLoaded)
+        #expect(paginated.values == [Label(id: 1, text: "local")])
+        guard case .initialPageNotLoaded? = paginated.loadError as? ContinuumError else {
+            Issue.record("Expected the initial page error")
+            return
+        }
     }
 
     enum NestedAppend: Sendable, CaseIterable {

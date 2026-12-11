@@ -50,8 +50,8 @@ struct RelationshipInputTests {
 
         await screen.load()
         let error = try #require(screen.error as? CompositionError)
-        guard case .missingEntrySource? = error.errors.first as? ContinuumError else {
-            Issue.record("Expected a missing entry loader error")
+        guard case .missingLocalData? = error.errors.first as? ContinuumError else {
+            Issue.record("Expected a missing local entry error")
             return
         }
         guard case .result(.failure) = screen.latest else {
@@ -364,7 +364,7 @@ struct RelationshipInputTests {
         #expect(snapshot(screen.latest) == "After reset")
     }
 
-    private func makeAuthors(_ lookups: EntryLookups) -> IdentifiedBucket<Author, RemoteKind.Snapshot> {
+    private func makeAuthors(_ lookups: EntryLookups) -> IdentifiedBucket<Author, RemoteKind.WithEntries<RemoteKind.Snapshot>> {
         Bucket(
             IndexedKey("resolved.authors"),
             local: LocalSource.testStore { [Author(id: 1, name: "Local")] },

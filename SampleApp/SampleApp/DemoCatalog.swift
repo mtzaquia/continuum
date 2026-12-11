@@ -155,7 +155,7 @@ final class DemoCatalog {
             record(
                 .failure,
                 title: "Page request failed",
-                detail: "The continuation error is separate from the established snapshot."
+                detail: "The snapshot and cursor stayed available for retry."
             )
         }
     }

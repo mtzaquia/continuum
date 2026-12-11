@@ -34,11 +34,10 @@ public struct LoadState: Sendable {
     /// A successfully loaded empty indexed snapshot sets this value to `true`.
     public let isLoaded: Bool
 
-    /// The latest full snapshot load failure, including persistence during a load.
+    /// The latest snapshot or page load failure, including persistence errors.
     ///
-    /// A full snapshot load retains the previous error until it settles.
+    /// A snapshot or page load retains the previous error until it settles.
     /// Cached memory hits and entry loads preserve it. Reset clears it.
-    /// Continuation failures are reported separately by ``PaginationState``.
     public let loadError: (any Error)?
 
     init(

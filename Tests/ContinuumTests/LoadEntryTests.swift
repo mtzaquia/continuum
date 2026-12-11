@@ -9,18 +9,15 @@ struct LoadEntryTests {
         let service = Service()
         let bucket = makeBucket(service)
         try await bucket.load()
-        try await bucket.load(id: 1)
-        #expect(bucket[1] == Entry(1, "old"))
+        #expect(try await bucket.load(id: 1) == Entry(1, "old"))
         #expect(await service.calls.isEmpty)
-        try await bucket.load(id: 1, using: .remote)
-        #expect(bucket[1] == Entry(1, "new"))
+        #expect(try await bucket.load(id: 1, using: .remote) == Entry(1, "new"))
         #expect(bucket.values == [Entry(2, "old"), Entry(1, "new")])
         #expect(await service.writes.last! == bucket.values)
         let writes = await service.writes.count
-        try await bucket.load(id: 3)
-        #expect(bucket[3] == Entry(3, "new"))
-        try await bucket.load(id: 3)
-        #expect(bucket[3] == Entry(3, "new"))
+        #expect(try await bucket.load(id: 3) == Entry(3, "new"))
+        #expect(try await bucket.load(id: 3) == Entry(3, "new"))
+        #expect(bucket[3] == nil)
         #expect(bucket.keys == [2, 1])
         #expect(await service.writes.count == writes)
         #expect(await service.calls == [1, 3, 3])
@@ -31,8 +28,8 @@ struct LoadEntryTests {
     func absentList() async throws {
         let service = Service()
         let bucket = makeBucket(service)
-        try await bucket.load(id: 1)
-        #expect(bucket[1] == Entry(1, "new"))
+        #expect(try await bucket.load(id: 1) == Entry(1, "new"))
+        #expect(bucket[1] == nil)
         #expect(!bucket.isLoaded)
         #expect(bucket.values.isEmpty)
         #expect(isReset(bucket.latest))
@@ -40,6 +37,36 @@ struct LoadEntryTests {
 
         try await bucket.reset()
         #expect(bucket[1] == nil)
+    }
+
+    @Test("Remote lookup updates stored members before the bucket has loaded")
+    func storedMemberWithoutPublication() async throws {
+        let service = Service(stored: [Entry(2, "Stored"), Entry(1, "Old")])
+        let bucket = makeBucket(service)
+
+        #expect(try await bucket.load(id: 1) == Entry(1, "Old"))
+        #expect(await service.calls.isEmpty)
+        #expect(try await bucket.load(id: 1, using: .remote) == Entry(1, "new"))
+        #expect(await service.stored == [Entry(2, "Stored"), Entry(1, "new")])
+        #expect(bucket[1] == nil)
+        #expect(isReset(bucket.latest))
+    }
+
+    @Test("Remote lookup updates storage and publication without mixing their other members")
+    func distinctStoredAndPublishedMembers() async throws {
+        let service = Service()
+        let bucket = makeBucket(service)
+        try await bucket.load()
+        try await service.persist([Entry(3, "Stored"), Entry(1, "Stored")])
+
+        #expect(try await bucket.load(id: 1, using: .remote) == Entry(1, "new"))
+        #expect(await service.stored == [Entry(3, "Stored"), Entry(1, "new")])
+        #expect(bucket.values == [Entry(2, "old"), Entry(1, "new")])
+
+        let writes = await service.writes.count
+        #expect(try await bucket.load(id: 2, using: .remote) == Entry(2, "new"))
+        #expect(await service.writes.count == writes)
+        #expect(bucket.values == [Entry(2, "old"), Entry(1, "new")])
     }
 
     @Test("A failed entry lookup leaves the list unavailable and throws to the caller")
@@ -51,8 +78,8 @@ struct LoadEntryTests {
         #expect(bucket.loadError == nil)
         #expect(isReset(bucket.latest))
         await service.failFetch(false)
-        try await bucket.load(id: 1)
-        #expect(bucket[1] == Entry(1, "new"))
+        #expect(try await bucket.load(id: 1) == Entry(1, "new"))
+        #expect(bucket[1] == nil)
         #expect(bucket.loadError == nil)
         #expect(isReset(bucket.latest))
     }
@@ -61,8 +88,7 @@ struct LoadEntryTests {
     func invalidConfigurationAndIdentity() async throws {
         let bucket = Bucket(IndexedKey<Int, Entry>("entries"), remote: RemoteSource { [Entry(1, "old")] })
         try await bucket.load()
-        try await bucket.load(id: 1)
-        #expect(bucket[1] == Entry(1, "old"))
+        #expect(try await bucket.load(id: 1) == Entry(1, "old"))
         await #expect(throws: ContinuumError.self) { try await bucket.load(id: 2) }
         let invalid = Bucket(
             IndexedKey<Int, Entry>("invalid"),
@@ -99,14 +125,39 @@ struct LoadEntryTests {
         #expect(bucket.state.loadError as? Failure == .refresh)
         #expect(value(bucket.latest) == old)
         #expect(await service.writes.last! == old)
-        try await bucket.load(id: 1)
-        #expect(bucket[1] == Entry(1, "old"))
+        #expect(try await bucket.load(id: 1) == Entry(1, "old"))
         #expect(bucket.loadError as? Failure == .refresh)
         await service.failWrite(false)
-        try await bucket.load(id: 1, using: .remote)
-        #expect(bucket[1] == Entry(1, "new"))
+        #expect(try await bucket.load(id: 1, using: .remote) == Entry(1, "new"))
         #expect(bucket.loadError as? Failure == .refresh)
         #expect(value(bucket.latest) == [Entry(1, "new")])
+    }
+
+    @Test("An entry lookup can return stored data when a concurrent snapshot refresh fails")
+    func concurrentSnapshotFailure() async throws {
+        let service = Service(stored: [Entry(1, "Stored")])
+        let gate = Gate()
+        let bucket = Bucket(
+            IndexedKey<Int, Entry>("refresh-failure"),
+            local: LocalSource { await service.stored } persist: { try await service.persist($0) },
+            remote: RemoteSource {
+                [try await gate.fetch(0)]
+            } loadEntry: { try await service.fetch($0) }
+        )
+        let refresh = Task { try await bucket.load(using: .remote) }
+        await until { gate.calls == [0] }
+        let (lookupStarted, signalLookup) = AsyncStream<Void>.makeStream()
+        let lookup = Task {
+            signalLookup.finish()
+            return try await bucket.load(id: 1)
+        }
+        for await _ in lookupStarted {}
+        gate.pending.removeValue(forKey: 0)?.resume(throwing: Failure.refresh)
+
+        await #expect(throws: Failure.refresh) { try await refresh.value }
+        #expect(try await lookup.value == Entry(1, "Stored"))
+        #expect(bucket.loadError as? Failure == .refresh)
+        #expect(await service.calls.isEmpty)
     }
 
     @Test("Duplicate ID requests share work; different IDs have independent fetches")
@@ -122,11 +173,11 @@ struct LoadEntryTests {
         #expect(bucket.values == [Entry(1, "old"), Entry(2, "old")])
         gate.finish(4)
         gate.finish(3)
-        try await first.value
-        try await duplicate.value
-        #expect(bucket[3] == Entry(3, "new"))
-        try await second.value
-        #expect(bucket[4] == Entry(4, "new"))
+        #expect(try await first.value == Entry(3, "new"))
+        #expect(try await duplicate.value == Entry(3, "new"))
+        #expect(try await second.value == Entry(4, "new"))
+        #expect(bucket[3] == nil)
+        #expect(bucket[4] == nil)
         #expect(gate.calls.sorted() == [3, 4])
         #expect(bucket.values == [Entry(1, "old"), Entry(2, "old")])
     }
@@ -144,12 +195,12 @@ struct LoadEntryTests {
         let replacement = Task { try await bucket.load(id: 1, using: .remote) }
         await until { gate.calls.count == 3 }
         gate.finish(1)
-        try await replacement.value
+        #expect(try await replacement.value == Entry(1, "new"))
         #expect(bucket[1] == Entry(1, "new"))
         oldContinuation.resume(returning: Entry(1, "obsolete"))
         await #expect(throws: CancellationError.self) { try await old.value }
         gate.finish(2)
-        try await other.value
+        #expect(try await other.value == Entry(2, "new"))
         #expect(bucket.values == [Entry(1, "new"), Entry(2, "new")])
     }
 
@@ -159,7 +210,7 @@ struct LoadEntryTests {
         let gate = Gate()
         let bucket = Bucket(
             IndexedKey<Int, Entry>("replacing-write"),
-            local: LocalSource { Optional<[Entry]>.none } persist: { try await writes.persist($0) },
+            local: LocalSource { await writes.snapshot } persist: { try await writes.persist($0) },
             remote: RemoteSource {
                 [Entry(1, "old")]
             } loadEntry: { try await gate.fetch($0) }
@@ -175,7 +226,7 @@ struct LoadEntryTests {
         writes.finish()
         await until { gate.calls.count == 2 }
         gate.pending.removeValue(forKey: 1)?.resume(returning: Entry(1, "fresh"))
-        try await replacement.value
+        #expect(try await replacement.value == Entry(1, "fresh"))
         await #expect(throws: CancellationError.self) { try await old.value }
         #expect(bucket[1] == Entry(1, "fresh"))
         #expect(writes.snapshots.last! == [Entry(1, "fresh")])
@@ -212,11 +263,32 @@ struct LoadEntryTests {
             }
         )
         try await bucket.load()
-        try await bucket.load(id: 1, using: .remote)
+        #expect(try await bucket.load(id: 1, using: .remote) == Entry(1, "new"))
         #expect(bucket.hasNextPage)
         try await bucket.loadNext()
         #expect(bucket.values == [Entry(1, "new"), Entry(2, "page")])
         #expect(!bucket.hasNextPage)
+    }
+
+    @Test("An entry loader preserves both directions of replacing pagination")
+    func bidirectionalPagination() async throws {
+        let bucket = Bucket(
+            IndexedKey<Int, Entry>("entry-pages"),
+            remote: RemoteSource(pagination: .replacing) {
+                Page(value: [Entry(2, "initial")], next: 3, previous: 1)
+            } loadEntry: { id in
+                Entry(id, "updated")
+            } page: { cursor in
+                Page(value: [Entry(cursor, "page")], next: cursor + 1, previous: nil)
+            }
+        )
+        try await bucket.load()
+        #expect(try await bucket.load(id: 2, using: .remote) == Entry(2, "updated"))
+        #expect(bucket.pagination.hasPreviousPage)
+        try await bucket.loadPrevious()
+        #expect(bucket.values == [Entry(1, "page")])
+        try await bucket.loadNext()
+        #expect(bucket.values == [Entry(2, "page")])
     }
 
     @Test("Selected indexed partitions support entry loading")
@@ -231,8 +303,8 @@ struct LoadEntryTests {
             }
         )
         let selected = bucket["query"]
-        try await selected.load(id: 1)
-        #expect(selected[1] == Entry(1, "query"))
+        #expect(try await selected.load(id: 1) == Entry(1, "query"))
+        #expect(selected[1] == nil)
         #expect(!selected.isLoaded)
     }
 
@@ -241,7 +313,7 @@ struct LoadEntryTests {
         let writes = WriteGate()
         let bucket = Bucket(
             IndexedKey<Int, Entry>("persisting"),
-            local: LocalSource { Optional<[Entry]>.none } persist: { try await writes.persist($0) },
+            local: LocalSource { await writes.snapshot } persist: { try await writes.persist($0) },
             remote: RemoteSource {
                 [Entry(1, "old")]
             } loadEntry: { id in Entry(id, "new") }
@@ -274,7 +346,7 @@ struct LoadEntryTests {
         try await bucket.load()
         let page = Task { try await bucket.loadNext() }
         await until { gate.calls.count == 1 }
-        try await bucket.load(id: 1, using: .remote)
+        #expect(try await bucket.load(id: 1, using: .remote) == Entry(1, "new"))
         #expect(bucket.hasNextPage)
         gate.finish(2)
         await #expect(throws: CancellationError.self) { try await page.value }
@@ -286,6 +358,42 @@ struct LoadEntryTests {
         #expect(bucket.values == [Entry(1, "new"), Entry(2, "new")])
     }
 
+    @Test("Entry reconciliation keeps a page that begins persisting during the local read")
+    func pagePersistsDuringEntryRead() async throws {
+        let store = WriteGate()
+        let gate = Gate()
+        let (pageReady, signalPageReady) = AsyncStream<Void>.makeStream()
+        let key = IndexedKey<Int, Entry>("persisting-page", indexedBy: { entry in
+            if entry.id == 2 { signalPageReady.finish() }
+            return entry.id
+        })
+        let bucket = Bucket(
+            key,
+            local: LocalSource { await store.read() } persist: { try await store.persist($0) },
+            remote: RemoteSource {
+                Page(value: [Entry(1, "old")], next: 2)
+            } loadEntry: { id in Entry(id, "updated") } page: { cursor in
+                Page(value: [try await gate.fetch(cursor)], next: 3)
+            }
+        )
+        try await bucket.load()
+        let page = Task { try await bucket.loadNext() }
+        await until { gate.calls == [2] }
+
+        store.blockRead = true
+        let lookup = Task { try await bucket.load(id: 1, using: .remote) }
+        await until { store.pendingRead != nil }
+        gate.finish(2)
+        for await _ in pageReady {}
+        store.finishRead()
+
+        try await page.value
+        #expect(try await lookup.value == Entry(1, "updated"))
+        #expect(bucket.values == [Entry(1, "updated"), Entry(2, "new")])
+        #expect(store.snapshot == bucket.values)
+        #expect(bucket.hasNextPage)
+    }
+
     @Test("Cancelling one entry waiter does not cancel shared work")
     func cancelledWaiter() async throws {
         let gate = Gate()
@@ -294,8 +402,7 @@ struct LoadEntryTests {
         let cancelled = Task { try await bucket.load(id: 1, using: .remote) }
         await until { gate.calls.count == 1 }
         cancelled.cancel()
-        try await bucket.load(id: 1)
-        #expect(bucket[1] == Entry(1, "old"))
+        #expect(try await bucket.load(id: 1) == Entry(1, "old"))
         gate.finish(1)
         await #expect(throws: CancellationError.self) { try await cancelled.value }
         #expect(bucket[1] == Entry(1, "new"))
@@ -314,6 +421,8 @@ private actor Service {
     var writes: [[Entry]?] = []
     var fetchFails = false
     var writeFails = false
+    var stored: [Entry]?
+    init(stored: [Entry]? = nil) { self.stored = stored }
     func fetch(_ id: Int) throws -> Entry {
         calls.append(id)
         if fetchFails { throw Failure.failed }
@@ -322,14 +431,15 @@ private actor Service {
     func persist(_ entries: [Entry]?) throws {
         writes.append(entries)
         if writeFails { writeFails = false; throw Failure.failed }
+        stored = entries
     }
     func failFetch(_ enabled: Bool) { fetchFails = enabled }
     func failWrite(_ enabled: Bool) { writeFails = enabled }
 }
-private func makeBucket(_ service: Service) -> IndexedBucket<Int, Entry, RemoteKind.Snapshot> {
+private func makeBucket(_ service: Service) -> IndexedBucket<Int, Entry, RemoteKind.WithEntries<RemoteKind.Snapshot>> {
     Bucket(
         IndexedKey<Int, Entry>("entries"),
-        local: LocalSource { Optional<[Entry]>.none } persist: { try await service.persist($0) },
+        local: LocalSource { await service.stored } persist: { try await service.persist($0) },
         remote: RemoteSource {
             [Entry(2, "old"), Entry(1, "old")]
         } loadEntry: { try await service.fetch($0) }
@@ -346,7 +456,7 @@ private func makeBucket(_ service: Service) -> IndexedBucket<Int, Entry, RemoteK
     }
     func finish(_ id: Int) { pending.removeValue(forKey: id)?.resume(returning: Entry(id, "new")) }
 }
-private func gatedBucket(_ gate: Gate) -> IndexedBucket<Int, Entry, RemoteKind.Snapshot> {
+private func gatedBucket(_ gate: Gate) -> IndexedBucket<Int, Entry, RemoteKind.WithEntries<RemoteKind.Snapshot>> {
     Bucket(
         IndexedKey<Int, Entry>("gated"),
         remote: RemoteSource {
@@ -377,9 +487,21 @@ private func isReset<T>(_ update: Update<T>) -> Bool {
 
 @Observable private final class WriteGate {
     var block = false
+    var blockRead = false
     var cancelled = false
     var snapshots: [[Entry]?] = []
+    var snapshot: [Entry]? { snapshots.last ?? nil }
     var pending: CheckedContinuation<Void, Never>?
+    var pendingRead: CheckedContinuation<Void, Never>?
+    func read() async -> [Entry]? {
+        if blockRead {
+            blockRead = false
+            await withCheckedContinuation { pendingRead = $0 }
+        }
+        return snapshot
+    }
+    func finishRead() { pendingRead?.resume(); pendingRead = nil }
+
     func persist(_ snapshot: [Entry]?) async throws {
         snapshots.append(snapshot)
         if block {

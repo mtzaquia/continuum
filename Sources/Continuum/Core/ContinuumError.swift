@@ -31,12 +31,6 @@ public enum ContinuumError: LocalizedError, Sendable {
     /// snapshot.
     case missingRemoteSource(namespace: String)
 
-    /// The requested key space does not declare paginated remote operations.
-    case missingPaginatedRemoteSource(namespace: String)
-
-    /// The requested key space has no backward pagination capability.
-    case previousPageUnsupported(namespace: String)
-
     /// The paginated key space has not loaded its initial remote page.
     case initialPageNotLoaded(namespace: String)
 
@@ -68,10 +62,6 @@ public enum ContinuumError: LocalizedError, Sendable {
             "The indexed entry loader returned a different index for data bucket \(namespace.debugDescription)."
         case .missingRemoteSource(let namespace):
             "No RemoteSource is configured for data bucket \(namespace.debugDescription)."
-        case .missingPaginatedRemoteSource(let namespace):
-            "No paginated RemoteSource is configured for data bucket \(namespace.debugDescription)."
-        case .previousPageUnsupported(let namespace):
-            "Backward pagination is not configured for data bucket \(namespace.debugDescription)."
         case .initialPageNotLoaded(let namespace):
             "The initial remote page has not been loaded for data bucket \(namespace.debugDescription)."
         }

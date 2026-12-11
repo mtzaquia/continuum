@@ -17,7 +17,7 @@ try await posts.load()
 
 Subscripting creates a `Bucket` on first access and reuses it for equal keys. The `local:`, `remote:`, and `mutate:` factories each receive the partition key when its bucket is created. Omit `local:` to give each partition its own in-memory store. Load, mutate, reset, paginate, or pass the selected bucket to `Input`. Each bucket owns its own snapshot, load error, freshness, in-flight work, and pagination cursor.
 
-Every bucket in a container has the same remote kind. Swift infers `RemoteKind.None` when you omit `remote:`, `RemoteKind.Snapshot` for a whole-snapshot source, `RemoteKind.Forward` for appending pagination, and `RemoteKind.Bidirectional` for replacing pagination. The subscript preserves that type.
+Every bucket in a container has the same remote kind. Swift infers `RemoteKind.None` when you omit `remote:`, `RemoteKind.Snapshot` for a whole-snapshot source, `RemoteKind.Forward` for appending pagination, and `RemoteKind.Bidirectional` for replacing pagination. Adding `loadEntry:` wraps the inferred kind in `RemoteKind.WithEntries`, such as `RemoteKind.WithEntries<RemoteKind.Snapshot>`. The subscript preserves the kind and its capabilities.
 
 Partition keys must be `Hashable & Sendable`. Combine fields in a value type when several fields identify one snapshot. The container retains every accessed bucket. For unbounded keys such as search text, scope the container to a session. [Resource lifetime](resource-lifetime.md)
 

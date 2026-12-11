@@ -268,17 +268,18 @@ struct LocalSourceTests {
         let store = Store([Entry(id: 1, name: "Published")])
         let bucket = Bucket(
             IndexedKey<Int, Entry>("local.entry"),
-            local: LocalSource { await store.value } persist: { await store.write($0) }
+            local: LocalSource { await store.value } persist: { await store.write($0) },
+            remote: RemoteSource { throw Failure.rejected } loadEntry: { _ in throw Failure.rejected }
         )
 
         try await bucket.load()
         let stored = [Entry(id: 1, name: "Stored"), Entry(id: 2, name: "Separate")]
         await store.write(stored)
-        try await bucket.load(id: 1, using: .local)
-        #expect(bucket[1]?.name == "Stored")
-        try await bucket.load(id: 2, using: .local)
-        #expect(bucket[2]?.name == "Separate")
-        #expect(bucket.values.map(\.name) == ["Stored"])
+        #expect(try await bucket.load(id: 1, using: .local).name == "Stored")
+        #expect(try await bucket.load(id: 2, using: .local).name == "Separate")
+        #expect(try await bucket.load(id: 2).name == "Separate")
+        #expect(bucket[2] == nil)
+        #expect(bucket.values.map(\.name) == ["Published"])
         #expect(await store.value?.map(\.name) == ["Stored", "Separate"])
         await #expect(throws: ContinuumError.self) {
             try await bucket.load(id: 3, using: .local)
@@ -317,7 +318,7 @@ struct LocalSourceTests {
         #expect(bucket.latest.snapshot?.first?.name == "Initial")
         deliver.yield(updated)
         deliver.finish()
-        try await fetch.value
+        #expect(try await fetch.value.name == "Fetched")
         #expect(bucket[1]?.name == "Fetched")
     }
 
@@ -415,7 +416,7 @@ struct LocalSourceTests {
         releaseRemote.finish()
         try await load.value
         #expect(bucket.values.first?.name == "Replacement")
-        try await next.value
+        #expect(try await next.value.name == "Replacement")
         #expect(bucket[2]?.name == "Replacement")
     }
 

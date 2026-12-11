@@ -125,7 +125,7 @@ struct ContentView: View {
             CardHeading(
                 number: "02",
                 title: "Inspect the atomic snapshot",
-                detail: "Values change together; pagination and errors have separate state."
+                detail: "Refreshes and page loads update the published collection."
             )
 
             HStack(spacing: 8) {
@@ -146,7 +146,7 @@ struct ContentView: View {
 
             if let error = catalog.products.loadError {
                 ErrorBanner(
-                    title: "Snapshot preserved",
+                    title: catalog.products.isLoaded ? "Snapshot preserved" : "Load failed",
                     message: error.localizedDescription
                 )
                 .accessibilityIdentifier("catalog.error")
@@ -185,14 +185,6 @@ struct ContentView: View {
                 }
                 .buttonStyle(SecondaryActionButtonStyle(tint: .indigo))
                 .accessibilityIdentifier("catalog.load-next")
-            }
-
-            if let error = catalog.products.nextPageError {
-                ErrorBanner(
-                    title: "Page failed independently",
-                    message: error.localizedDescription
-                )
-                .accessibilityIdentifier("catalog.next-error")
             }
         }
     }

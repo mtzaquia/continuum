@@ -132,7 +132,7 @@ private final class RelationshipInput<
 
     private func needsLocalEntry(_ element: Element) -> Bool {
         let id = element[keyPath: key]
-        if relatedBucket.publishedValue(for: id) != nil { return false }
+        if relatedBucket[id] != nil { return false }
         if case .resolved = lookups[id] { return false }
         return true
     }
@@ -250,7 +250,7 @@ private final class RelationshipInput<
         let task = Task { @MainActor [weak self] in
             let result: Lookup
             do {
-                result = .resolved(try await relatedBucket.loadEntryValue(id: id))
+                result = .resolved(try await relatedBucket.load(id: id))
             } catch {
                 result = .failed(error)
             }

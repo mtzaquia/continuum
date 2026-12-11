@@ -55,7 +55,6 @@ public final class Bucket<
 
     private struct SnapshotCheckpoint {
         let update: Update<Space.Snapshot>
-        let loadedEntries: [Space.Input: Space.Value]
         let lastRemoteLoad: ContinuousClock.Instant?
         let pagination: RemotePageLinks<Space>?
         let hasUnpersistedConfirmation: Bool
@@ -120,12 +119,7 @@ public final class Bucket<
         let direction: PageDirection
         let identifier: UInt
         let operationID: String
-        let task: Task<Space.Snapshot, any Error>
-    }
-
-    private struct PageFailure {
-        let direction: PageDirection
-        let error: any Error
+        let task: Task<Void, any Error>
     }
 
     private struct QueuedMutation<Value: Sendable> {
@@ -139,20 +133,11 @@ public final class Bucket<
 
     private var loading = false
     private var loadFailure: LoadFailure?
-    private var pageFailure: PageFailure?
     private var loadingPageDirection: PageDirection?
 
     private var latestUpdate: Update<Space.Snapshot> = .reset {
-        didSet {
-            publicationRevision &+= 1
-            if !loadedEntries.isEmpty, let snapshot {
-                let members = Set(keySpace.inputs(in: snapshot))
-                let remaining = loadedEntries.filter { !members.contains($0.key) }
-                if remaining.count != loadedEntries.count { loadedEntries = remaining }
-            }
-        }
+        didSet { publicationRevision &+= 1 }
     }
-    private var loadedEntries: [Space.Input: Space.Value] = [:]
     @ObservationIgnored private var publicationRevision: UInt = 0
     @ObservationIgnored private var hasUnpersistedConfirmation = false
     @ObservationIgnored private var localInFlight: Task<Space.Snapshot?, any Error>?
@@ -196,6 +181,9 @@ public final class Bucket<
 
     @ObservationIgnored
     private var pageIdentifier: UInt = 0
+
+    @ObservationIgnored
+    private var lastPersistingPage: UInt?
 
     @ObservationIgnored
     private var generation: UInt = 0
@@ -369,7 +357,7 @@ public final class Bucket<
         invalidationTask?.cancel()
     }
 
-    /// The bucket's complete loading state.
+    /// The snapshot loading state and the latest load failure.
     public var state: LoadState {
         LoadState(isLoading: isLoading, isLoaded: isLoaded, loadError: loadError)
     }
@@ -386,28 +374,23 @@ public final class Bucket<
         snapshot != nil
     }
 
-    /// The latest full snapshot load failure, including persistence during a load.
+    /// The latest snapshot or page load failure, including persistence errors.
     ///
     /// Publishing a local hit clears a local read error and preserves a remote
-    /// load error.
+    /// load error. A successful remote snapshot or page load clears the error.
     /// Entry loads preserve the error. Reset clears it.
-    /// Page failures appear in ``pagination``.
     /// Compositions report this failure through ``Composition/error``.
     public var loadError: (any Error)? { loadFailure?.error }
 
-    /// Returns a published member or a separately loaded entry without starting a load.
+    /// Returns a published member without starting a load.
     ///
     /// - Parameter input: The key for the value to read.
     public func value(for input: Space.Input) -> Space.Value? {
-        publishedValue(for: input) ?? loadedEntries[input]
-    }
-
-    func publishedValue(for input: Space.Input) -> Space.Value? {
         guard let snapshot = snapshot else { return nil }
         return keySpace.value(for: input, in: snapshot)
     }
 
-    /// Returns a published member or a separately loaded entry.
+    /// Returns a published member.
     public subscript(input: Space.Input) -> Space.Value? {
         value(for: input)
     }
@@ -415,8 +398,8 @@ public final class Bucket<
     /// The current observable result or reset, initially `.reset`.
     ///
     /// An established snapshot remains a success when a full load fails. Read
-    /// ``loadError`` for the failure. A full snapshot load can publish a
-    /// failure when no snapshot is available. Starting a retry preserves that
+    /// ``loadError`` for the failure. A load can publish a failure when no
+    /// snapshot is available. Starting a retry preserves that
     /// outcome until the load publishes a new result or the partition is reset.
     public var latest: Update<Space.Snapshot> { latestUpdate }
 
@@ -631,14 +614,13 @@ public extension Bucket where Space: IndexedKeySpace {
     }
 }
 
-public extension Bucket {
+public extension Bucket where Remote: PaginatedRemoteKind {
     /// The current page navigation state.
-    var pagination: PaginationState {
+    var pagination: PaginationState<Remote> {
         PaginationState(
             isLoading: loadingPageDirection != nil,
             hasNextPage: hasNextPage,
-            hasPreviousPage: hasPreviousPage,
-            error: pageFailure?.error
+            hasPreviousPage: paginationCheckpoint?.previous != nil
         )
     }
 
@@ -647,29 +629,9 @@ public extension Bucket {
         loadingPageDirection == .next
     }
 
-    /// Whether the previous page is currently loading.
-    var isLoadingPreviousPage: Bool {
-        loadingPageDirection == .previous
-    }
-
     /// Whether the current snapshot has a cursor for another remote page.
     var hasNextPage: Bool {
         paginationCheckpoint?.next != nil
-    }
-
-    /// Whether the current snapshot has a cursor for a preceding page.
-    var hasPreviousPage: Bool {
-        paginationCheckpoint?.previous != nil
-    }
-
-    /// The current pagination error if it came from loading the next page.
-    var nextPageError: (any Error)? {
-        pageFailure?.direction == .next ? pageFailure?.error : nil
-    }
-
-    /// The current pagination error if it came from loading the previous page.
-    var previousPageError: (any Error)? {
-        pageFailure?.direction == .previous ? pageFailure?.error : nil
     }
 
     /// Loads the next remote page with the source's pagination mode.
@@ -684,16 +646,26 @@ public extension Bucket {
     /// Load the initial remote page with ``load(using:)`` before calling this
     /// method. A local-only initial load does not establish a remote cursor.
     ///
-    /// - Throws: ``ContinuumError/missingPaginatedRemoteSource(namespace:)`` when
-    ///   the remote source is not paginated,
-    ///   ``ContinuumError/initialPageNotLoaded(namespace:)`` before an initial
+    /// - Throws: ``ContinuumError/initialPageNotLoaded(namespace:)`` before an initial
     ///   remote page, or an error raised while loading or persisting
     ///   the next page.
     func loadNext() async throws {
         try await ContinuumLogContext.withOperation {
             continuumDebug(.paginationRequested(logIdentity))
-            _ = try await loadPage(.next)
+            try await loadPage(.next)
         }
+    }
+}
+
+public extension Bucket where Remote: BidirectionalRemoteKind {
+    /// Whether the previous page is currently loading.
+    var isLoadingPreviousPage: Bool {
+        loadingPageDirection == .previous
+    }
+
+    /// Whether the current snapshot has a cursor for a preceding page.
+    var hasPreviousPage: Bool {
+        paginationCheckpoint?.previous != nil
     }
 
     /// Loads the previous remote page and replaces the current snapshot.
@@ -703,16 +675,12 @@ public extension Bucket {
     /// Pending mutations, concurrent requests, and persistence follow the same
     /// rules as ``loadNext()``.
     ///
-    /// - Throws: ``ContinuumError/previousPageUnsupported(namespace:)`` if the
-    ///   source does not support backward paging, or an error raised while
-    ///   establishing, loading, or persisting the page.
+    /// - Throws: ``ContinuumError/initialPageNotLoaded(namespace:)`` before an initial
+    ///   remote page, or an error raised while loading or persisting the page.
     func loadPrevious() async throws {
         try await ContinuumLogContext.withOperation {
             continuumDebug(.paginationRequested(logIdentity, direction: "previous"))
-            guard remoteSource?.supportsPreviousPage == true else {
-                throw ContinuumError.previousPageUnsupported(namespace: keySpace.namespace)
-            }
-            _ = try await loadPage(.previous)
+            try await loadPage(.previous)
         }
     }
 }
@@ -723,7 +691,6 @@ private extension Bucket {
     private var snapshotCheckpoint: SnapshotCheckpoint {
         SnapshotCheckpoint(
             update: latestUpdate,
-            loadedEntries: loadedEntries,
             lastRemoteLoad: lastRemoteLoad,
             pagination: paginationCheckpoint,
             hasUnpersistedConfirmation: hasUnpersistedConfirmation
@@ -731,7 +698,6 @@ private extension Bucket {
     }
 
     private func publishFailure(_ failure: LoadFailure) {
-        loading = false
         loadFailure = failure
         latestUpdate = snapshot.map { .result(.success($0)) } ?? .result(.failure(failure.error))
     }
@@ -977,20 +943,32 @@ private extension Bucket {
     private func replaceEntry(_ value: Space.Value, ownership: MutationOwnership) async throws {
         try requireCurrent(ownership)
         let id = keySpace.input(for: value)
-        guard let previous = snapshot, keySpace.value(for: id, in: previous) != nil else { return }
+        let lastPersistingPage = lastPersistingPage
+        var storedSnapshot = try await persistence.read()
+        try requireCurrent(ownership)
+        // Let a page that reached storage publish before patching its entries.
+        if let pageInFlight, pageInFlight.identifier == self.lastPersistingPage {
+            _ = await pageInFlight.task.result
+            try requireCurrent(ownership)
+        }
+        if lastPersistingPage != self.lastPersistingPage {
+            storedSnapshot = try await persistence.read()
+            try requireCurrent(ownership)
+        }
+        guard let storedSnapshot, keySpace.value(for: id, in: storedSnapshot) != nil else { return }
+
         // A pending page captured an older collection. Keep its cursor for retry.
         cancelPageWork()
         // Local reads can still return their results while this entry claims publication.
         publicationRevision &+= 1
-        let updated = keySpace.normalized(keySpace.storing(value, in: previous))
-        let storedSnapshot = try await persistence.read()
-        try requireCurrent(ownership)
+        let updated = keySpace.storing(value, in: storedSnapshot)
         do {
             try await persistence.persistBeforePublication(updated)
             try requireCurrent(ownership)
             persistence.persistWithPublication(updated)
-            hasUnpersistedConfirmation = false
-            latestUpdate = .result(.success(updated))
+            if let snapshot, keySpace.value(for: id, in: snapshot) != nil {
+                latestUpdate = .result(.success(keySpace.storing(value, in: snapshot)))
+            }
         } catch {
             if ownsState(ownership) {
                 try? await persistence.persist(storedSnapshot, restoring: true)
@@ -1006,7 +984,6 @@ private extension Bucket {
         } else {
             lastRemoteLoad = nil
             paginationCheckpoint = nil
-            if !loadedEntries.isEmpty { loadedEntries.removeAll() }
             // An explicit reset also invalidates derived entries when this bucket is empty.
             resetRevision &+= 1
             latestUpdate = .reset
@@ -1025,10 +1002,8 @@ private extension Bucket {
         loading = false
         if snapshot == nil {
             paginationCheckpoint = previous.pagination
-            pageFailure = nil
         }
         latestUpdate = previous.update
-        loadedEntries = previous.loadedEntries
         if let storedSnapshot {
             try? await persistence.persist(storedSnapshot, restoring: true)
         }
@@ -1346,7 +1321,6 @@ private extension Bucket {
                     hasUnpersistedConfirmation = false
                     lastRemoteLoad = now()
                     paginationCheckpoint = outcome.pages
-                    pageFailure = nil
                     loadFailure = nil
                     latestUpdate = .result(.success(outcome.snapshot))
                 } else {
@@ -1378,7 +1352,6 @@ private extension Bucket {
     func cancelPageWork() {
         pageInFlight?.task.cancel()
         setPageFlight(nil)
-        pageFailure = nil
     }
 
     // Keep the task accessible to deinit while observing its active direction.
@@ -1388,14 +1361,9 @@ private extension Bucket {
     }
 }
 
-private extension Bucket {
-    private func loadPage(_ direction: PageDirection) async throws -> Space.Snapshot {
+private extension Bucket where Remote: PaginatedRemoteKind {
+    private func loadPage(_ direction: PageDirection) async throws {
         try await waitForMutations()
-        guard let mode = remoteSource?.pagination else {
-            let error = ContinuumError.missingPaginatedRemoteSource(namespace: keySpace.namespace)
-            recordPageFailure(error, direction: direction)
-            throw error
-        }
 
         if let current = inFlight {
             continuumDebug(.paginationWaitingForLoad(logIdentity, activeOperationID: current.operationID))
@@ -1421,7 +1389,7 @@ private extension Bucket {
             continuumDebug(.paginationExhausted(
                 logIdentity, count: snapshotCount(establishedSnapshot), direction: direction.rawValue
             ))
-            return establishedSnapshot
+            return
         }
 
         if let current = pageInFlight {
@@ -1436,14 +1404,14 @@ private extension Bucket {
             }
             current.task.cancel()
         }
-        let flight = makePageFlight(direction, fetch: fetch, applying: mode, to: establishedSnapshot)
-        return try loadResult(await flight.task.result)
+        let flight = makePageFlight(direction, fetch: fetch, applying: pages.apply, to: establishedSnapshot)
+        try loadResult(await flight.task.result)
     }
 
     private func makePageFlight(
         _ direction: PageDirection,
         fetch: @escaping RemotePageLinks<Space>.Fetch,
-        applying mode: PaginationMode<Space.Snapshot, Remote>,
+        applying apply: @escaping @Sendable (Space.Snapshot, Space.Snapshot) -> Space.Snapshot,
         to establishedSnapshot: Space.Snapshot
     ) -> PageFlight {
         pageIdentifier &+= 1
@@ -1451,13 +1419,14 @@ private extension Bucket {
         let keySpace = keySpace
         let persistence = persistence
         let operationID = currentOperationID
-        let task = Task<Space.Snapshot, any Error> { [weak self] in
+        let task = Task<Void, any Error> { [weak self] in
             let result: Result<RemoteSnapshot<Space>, any Error>
             do {
                 try Task.checkCancellation()
                 let page = try await fetch()
                 try Task.checkCancellation()
-                let snapshot = keySpace.normalized(mode.apply(establishedSnapshot, page.snapshot))
+                let snapshot = keySpace.normalized(apply(establishedSnapshot, page.snapshot))
+                self?.lastPersistingPage = identifier
                 try await persistence.persistBeforePublication(snapshot)
                 try Task.checkCancellation()
                 result = .success(RemoteSnapshot(snapshot: snapshot, pages: page.pages))
@@ -1471,6 +1440,7 @@ private extension Bucket {
                 persistence.persistWithPublication(page.snapshot)
                 hasUnpersistedConfirmation = false
                 paginationCheckpoint = page.pages
+                loadFailure = nil
                 latestUpdate = .result(.success(page.snapshot))
                 continuumDebug(.paginationCompleted(
                     logIdentity,
@@ -1480,17 +1450,21 @@ private extension Bucket {
                 ))
             case .failure(let error):
                 recordPageFailure(error, direction: direction)
+                throw error
             }
-            return try result.get().snapshot
         }
         let flight = PageFlight(direction: direction, identifier: identifier, operationID: operationID, task: task)
         setPageFlight(flight)
-        pageFailure = nil
         return flight
     }
 
     private func recordPageFailure(_ error: any Error, direction: PageDirection) {
-        pageFailure = PageFailure(direction: direction, error: error)
+        // A retained snapshot replay must not invalidate an overlapping read's publication.
+        if inFlight != nil || localInFlight != nil {
+            loadFailure = .remote(error)
+        } else {
+            publishFailure(.remote(error))
+        }
         logLoadFailure(error, operation: direction.operation)
     }
 }
@@ -1531,52 +1505,54 @@ extension Bucket: AsyncSequence {
 }
 
 public extension Bucket {
-    /// Loads one indexed entry.
+    /// Loads and returns one indexed entry.
     ///
-    /// `.automatic` reuses a published entry or fetches it with `loadEntry:`.
-    /// `.local` reads the local source directly. `.remote` fetches with
-    /// `loadEntry:`. An existing member updates in place when the lookup
-    /// owns publication. A remote update also writes to storage. Read the
-    /// result through the bucket's subscript. An entry outside the collection stays
-    /// readable by ID until reset or until the snapshot includes that ID.
-    /// Entry loads leave the full snapshot ``loadError`` intact.
+    /// Checks the published snapshot, then the local source. On a miss, uses
+    /// `loadEntry:` when configured. Entry lookups leave ``loadError`` intact.
     ///
-    /// - Parameters:
-    ///   - id: The index to load.
-    ///   - policy: How to find the entry. Defaults to `.automatic`.
-    /// - Throws: A missing local entry for `.local`, a missing entry loader,
+    /// - Parameter id: The index to load.
+    /// - Returns: The matching value.
+    /// - Throws: A missing local entry when there is no remote entry loader,
     ///   a mismatched response ID, or a source, persistence, or cancellation error.
-    func load<ID, Value>(id: ID, using policy: LoadPolicy = .automatic) async throws
+    func load<ID, Value>(id: ID) async throws -> Value
     where Space == IndexedKey<ID, Value> {
-        _ = try await loadEntryValue(id: id, using: policy)
+        try await loadEntryValue(id: id, using: .automatic)
     }
 }
 
-extension Bucket {
-    func loadEntryValue<ID, Value>(id: ID, using policy: LoadPolicy = .automatic) async throws -> Value
+public extension Bucket where Remote: RemoteEntryLoadingKind {
+    /// Loads and returns one indexed entry using the selected source.
+    ///
+    /// `.automatic` checks the published snapshot, local source, and entry
+    /// loader in order. `.local` reads directly from storage. `.remote`
+    /// starts with the entry loader. A fetched value replaces a matching
+    /// member in storage and updates it in the published snapshot if present
+    /// there as well. Entry lookups leave ``loadError`` intact.
+    ///
+    /// - Parameters:
+    ///   - id: The index to load.
+    ///   - policy: How to find the entry.
+    /// - Returns: The matching value.
+    /// - Throws: A missing local entry for `.local`, a mismatched response ID,
+    ///   or a source, persistence, or cancellation error.
+    func load<ID, Value>(id: ID, using policy: LoadPolicy) async throws -> Value
+    where Space == IndexedKey<ID, Value> {
+        try await loadEntryValue(id: id, using: policy)
+    }
+}
+
+private extension Bucket {
+    func loadEntryValue<ID, Value>(id: ID, using policy: LoadPolicy) async throws -> Value
     where Space == IndexedKey<ID, Value> {
         try Task.checkCancellation()
         if policy == .local {
             try await waitForMutations()
-            let generation = generation
-            let revision = publicationRevision
-            let mayPublish = inFlight == nil && pageInFlight == nil && !hasUnpersistedConfirmation
-            let result: Result<Space.Snapshot?, any Error>
-            do { result = .success(try await persistence.read()) }
-            catch { result = .failure(error) }
-            let snapshot = try loadResult(result)
-            guard self.generation == generation else { throw CancellationError() }
-            guard let snapshot, let value = keySpace.value(for: id, in: keySpace.normalized(snapshot)) else {
+            guard let value = try await readLocalEntry(id, generation: generation) else {
                 throw ContinuumError.missingLocalData(namespace: keySpace.namespace)
-            }
-            if publishedValue(for: id) == nil {
-                loadedEntries[id] = value
-            } else if mayPublish, publicationRevision == revision, inFlight == nil, pageInFlight == nil {
-                latestUpdate = .result(.success(keySpace.storing(value, in: self.snapshot)))
             }
             return value
         }
-        if policy == .automatic, let value = publishedValue(for: id) { return value }
+        if policy == .automatic, let value = self[id] { return value }
         let task: Task<Value, any Error>
         if policy == .remote { entryTasks[id]?.task.cancel() }
         if policy == .automatic, let existing = entryTasks[id]?.task {
@@ -1586,35 +1562,50 @@ extension Bucket {
                 try Task.checkCancellation()
                 guard let self else { throw CancellationError() }
                 try await waitForMutations()
-                if let flight = inFlight { _ = try await resolve(flight) }
+                if let flight = inFlight {
+                    // Settle the snapshot load before looking up the entry independently.
+                    _ = try? await resolve(flight)
+                    try await waitForMutations()
+                }
                 try Task.checkCancellation()
-                if policy == .automatic, let value = publishedValue(for: id) { return value }
                 let generation = generation
+                if policy == .automatic {
+                    if let value = self[id] { return value }
+                    if let value = try await readLocalEntry(id, generation: generation) { return value }
+                }
                 guard let loader = remoteSource?.loadEntry else {
-                    throw ContinuumError.missingEntrySource(namespace: keySpace.namespace)
+                    throw ContinuumError.missingLocalData(namespace: keySpace.namespace)
                 }
                 entryTasks[id]?.isFetching = true
-                let wasMember = publishedValue(for: id) != nil
                 let value = try await loader(id)
                 try Task.checkCancellation()
                 guard self.generation == generation else { throw CancellationError() }
                 guard keySpace.input(for: value) == id else {
                     throw ContinuumError.mismatchedEntryIdentity(namespace: keySpace.namespace)
                 }
-                if wasMember {
-                    let queued = enqueue(kind: .loadEntry) { [self] epoch in
-                        try await replaceEntry(value, ownership: .init(epoch: epoch, generation: generation))
-                    }
-                    try await finish(queued)
+                let queued = enqueue(kind: .loadEntry) { [self] epoch in
+                    try await replaceEntry(value, ownership: .init(epoch: epoch, generation: generation))
                 }
+                try await finish(queued)
                 try Task.checkCancellation()
                 guard self.generation == generation else { throw CancellationError() }
-                if publishedValue(for: id) == nil { loadedEntries[id] = value }
                 return value
             }
             entryTasks[id] = EntryFlight(task: task)
         }
         defer { if entryTasks[id]?.task == task { entryTasks[id] = nil } }
         return try loadResult(await task.result)
+    }
+
+    func readLocalEntry(_ id: Space.Input, generation: UInt) async throws -> Space.Value? {
+        let result: Result<Space.Snapshot?, any Error>
+        do {
+            result = .success(try await persistence.read())
+        } catch {
+            result = .failure(error)
+        }
+        try Task.checkCancellation()
+        guard self.generation == generation else { throw CancellationError() }
+        return try result.get().flatMap { keySpace.value(for: id, in: keySpace.normalized($0)) }
     }
 }
