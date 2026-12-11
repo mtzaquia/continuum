@@ -30,14 +30,14 @@ import os
 /// Local operations are serialized per bucket across suspension points.
 public struct LocalSource<Space: ContinuumKeySpace>: Sendable {
     struct Access: Sendable {
-        let read: @Sendable () async throws -> Space.Snapshot?
-        let write: @Sendable (Space.Snapshot?) async throws -> Void
-        let memory: OSAllocatedUnfairLock<Space.Snapshot?>?
+        let read: @Sendable () async throws -> Availability<Space.Snapshot>
+        let write: @Sendable (Availability<Space.Snapshot>) async throws -> Void
+        let memory: OSAllocatedUnfairLock<Availability<Space.Snapshot>>?
 
         init(
-            read: @escaping @Sendable () async throws -> Space.Snapshot?,
-            write: @escaping @Sendable (Space.Snapshot?) async throws -> Void,
-            memory: OSAllocatedUnfairLock<Space.Snapshot?>? = nil
+            read: @escaping @Sendable () async throws -> Availability<Space.Snapshot>,
+            write: @escaping @Sendable (Availability<Space.Snapshot>) async throws -> Void,
+            memory: OSAllocatedUnfairLock<Availability<Space.Snapshot>>? = nil
         ) {
             self.read = read
             self.write = write
@@ -45,7 +45,7 @@ public struct LocalSource<Space: ContinuumKeySpace>: Sendable {
         }
     }
 
-    typealias Binding = (access: Access, initialSnapshot: Space.Snapshot?)
+    typealias Binding = (access: Access, initialSnapshot: Availability<Space.Snapshot>)
 
     let bind: @Sendable (Space) -> Binding
     let invalidationSignal: InvalidationSignal?
@@ -60,25 +60,25 @@ public struct LocalSource<Space: ContinuumKeySpace>: Sendable {
 
     /// Creates a custom store for the bucket's complete snapshot.
     ///
-    /// Return `nil` for absence and `[]` for a stored empty collection. Writes
-    /// replace the complete normalized snapshot. A write of `nil` clears it.
+    /// Return `.unavailable` for absence and `.available([])` for a stored empty collection.
+    /// Writes replace the complete normalized snapshot. A write of `.unavailable` clears it.
     /// Subsequent reads should reflect successful writes.
     ///
     /// - Parameters:
     ///   - operation: Reads the currently stored snapshot.
     ///   - persistence: Replaces or removes the entire stored snapshot.
     public init(
-        _ operation: @escaping @Sendable () async throws -> Space.Snapshot?,
+        _ operation: @escaping @Sendable () async throws -> Availability<Space.Snapshot>,
         persist persistence:
-            @escaping @Sendable (Space.Snapshot?) async throws -> Void
+            @escaping @Sendable (Availability<Space.Snapshot>) async throws -> Void
     ) {
-        self.init { _ in (Access(read: operation, write: persistence), nil) }
+        self.init { _ in (Access(read: operation, write: persistence), .unavailable) }
     }
 
     /// Creates an independent memory store for each bucket using this source.
     ///
     /// - Parameter initialValue: The snapshot to normalize, store, and publish at construction.
-    public static func inMemory(initialValue: Space.Snapshot? = nil) -> Self {
+    public static func inMemory(initialValue: Availability<Space.Snapshot> = .unavailable) -> Self {
         memory(initialValue: initialValue, invalidationSignal: nil)
     }
 
@@ -88,14 +88,14 @@ public struct LocalSource<Space: ContinuumKeySpace>: Sendable {
     ///   - initialValue: The snapshot to normalize, store, and publish at construction.
     ///   - invalidationSignal: Creates a sequence for each bucket's lifetime.
     public static func inMemory<Events: AsyncSequence & Sendable>(
-        initialValue: Space.Snapshot? = nil,
+        initialValue: Availability<Space.Snapshot> = .unavailable,
         invalidationSignal: @escaping @Sendable () -> Events
     ) -> Self {
         memory(initialValue: initialValue, invalidationSignal: InvalidationSignal(invalidationSignal))
     }
 
     private static func memory(
-        initialValue: Space.Snapshot?,
+        initialValue: Availability<Space.Snapshot>,
         invalidationSignal: InvalidationSignal?
     ) -> Self {
         Self(invalidationSignal: invalidationSignal) { keySpace in

@@ -41,9 +41,9 @@ private final class RelationshipInput<
     RelatedRemote: RemoteSourceKind
 >: LoadableSource {
     typealias Snapshot = ResolvedSnapshot<Element, ID, Related>
-    private var latest: Update<Snapshot> = .reset
+    private var availability: Availability<Snapshot> = .unavailable
     private var resolutionError: (any Error)?
-    private var readRootErrors: @MainActor () -> [any Error] = { [] }
+    @ObservationIgnored private var readRootErrors: @MainActor () -> [any Error] = { [] }
 
     private var resetRevision: UInt = 0
     @ObservationIgnored private let readRoot: @MainActor () -> CompositionInputState<[Element]>
@@ -105,7 +105,7 @@ private final class RelationshipInput<
         let currentRoot = readRoot()
         var localError: (any Error)?
         if localOnly, !Task.isCancelled, currentRoot.resetRevision == rootRevision,
-           relatedBucket.resetRevision == relatedRevision, let elements = currentRoot.outcome.snapshot,
+           relatedBucket.resetRevision == relatedRevision, case .available(let elements) = currentRoot.value,
            elements.contains(where: needsLocalEntry) {
             await context.load(relatedBucket)
             localError = relatedBucket.localLoadError
@@ -132,7 +132,7 @@ private final class RelationshipInput<
 
     private func needsLocalEntry(_ element: Element) -> Bool {
         let id = element[keyPath: key]
-        if relatedBucket[id] != nil { return false }
+        if relatedBucket[id].isAvailable { return false }
         if case .resolved = lookups[id] { return false }
         return true
     }
@@ -159,16 +159,17 @@ private final class RelationshipInput<
         previousRootReset = root.resetRevision
         previousRelatedReset = relatedRevision
 
-        switch root.outcome {
-        case .reset:
-            if case .result = latest { clear() }
+        switch root.value {
+        case .unavailable:
+            if !root.errors().isEmpty {
+                if resolutionError != nil { resolutionError = nil }
+                if availability.isAvailable { availability = .unavailable }
+                finishWaiting()
+            } else if availability.isAvailable || resolutionError != nil {
+                clear()
+            }
             return false
-        case .result(.failure(let error)):
-            resolutionError = nil
-            latest = .result(.failure(error))
-            finishWaiting()
-            return false
-        case .result(.success(let elements)):
+        case .available(let elements):
             let entries = Dictionary(uniqueKeysWithValues: relatedValues.map {
                 (relatedBucket.keySpace.input(for: $0), $0)
             })
@@ -185,10 +186,10 @@ private final class RelationshipInput<
     }
 
     func read() -> CompositionInputState<Snapshot> {
-        .init(outcome: latest, resetRevision: resetRevision, reportedFailures: {
+        .init(value: availability, resetRevision: resetRevision, errors: {
             let rootErrors = self.readRootErrors()
             if let resolutionError = self.resolutionError { return rootErrors + [resolutionError] }
-            return rootErrors.isEmpty ? nil : rootErrors
+            return rootErrors
         })
     }
 
@@ -235,10 +236,9 @@ private final class RelationshipInput<
         if entries.count == ids.count {
             waitsAfterRelatedReset = false
             resolutionError = nil
-            latest = .result(.success(.init(root: elements, related: entries)))
+            availability = .available(.init(root: elements, related: entries))
         } else if !rootIsLoading, let firstError {
             resolutionError = firstError
-            if latest.snapshot == nil { latest = .result(.failure(firstError)) }
         }
         if !rootIsLoading { finishWaiting() }
         return false
@@ -272,7 +272,7 @@ private final class RelationshipInput<
         lookups.removeAll()
         resolutionError = nil
         resetRevision &+= 1
-        latest = .reset
+        availability = .unavailable
         finishWaiting()
     }
 

@@ -45,7 +45,7 @@ struct ObservationLifetimeTests {
             return value
         }
         var updates = composition.makeAsyncIterator()
-        if case .result(.success(1))? = await updates.next() {} else {
+        if case .available(1)? = (await updates.next())?.value {} else {
             Issue.record("Expected the initial snapshot")
         }
         var acknowledgements = evaluated.makeAsyncIterator()
@@ -56,7 +56,7 @@ struct ObservationLifetimeTests {
         #expect(await acknowledgements.next() == 3)
 
         for expected in [2, 3] {
-            guard case .result(.success(let value))? = await updates.next() else {
+            guard case .available(let value)? = (await updates.next())?.value else {
                 Issue.record("Expected a buffered snapshot")
                 return
             }
@@ -69,7 +69,7 @@ struct ObservationLifetimeTests {
 @Observable
 private final class LifetimeSource: UpdateSource {
     let release: AsyncStream<Void>.Continuation
-    var latest: Update<Int> { .result(.success(1)) }
+    var latest: Update<Int> { .init(value: .available(1)) }
 
     init(release: AsyncStream<Void>.Continuation) { self.release = release }
 

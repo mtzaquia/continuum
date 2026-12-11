@@ -23,20 +23,52 @@
 import Observation
 import os
 
-/// The result or unavailability reported by an observable source.
-nonisolated public enum Update<Snapshot: Sendable>: Sendable {
-    /// An available snapshot or a failure that prevents a result.
-    case result(Result<Snapshot, any Error>)
+/// Whether a value exists, including an available optional payload of `nil`.
+nonisolated public enum Availability<Value: Sendable>: Sendable {
+    /// The current value.
+    case available(Value)
+    /// No value is available.
+    case unavailable
 
-    /// The source has yet to produce a result or has cleared it.
-    case reset
+    /// Whether this instance contains a value.
+    public var isAvailable: Bool {
+        if case .available = self { return true }
+        return false
+    }
+
+    /// Transforms an available value and propagates unavailability.
+    public func map<Mapped: Sendable>(_ transform: (Value) throws -> Mapped) rethrows -> Availability<Mapped> {
+        switch self {
+        case .available(let value): .available(try transform(value))
+        case .unavailable: .unavailable
+        }
+    }
+
+    func flatMap<Mapped: Sendable>(_ transform: (Value) -> Availability<Mapped>) -> Availability<Mapped> {
+        switch self {
+        case .available(let value): transform(value)
+        case .unavailable: .unavailable
+        }
+    }
 }
 
-extension Update {
-    var snapshot: Snapshot? {
-        guard case .result(.success(let value)) = self else { return nil }
-        return .some(value)
+extension Availability: Equatable where Value: Equatable {}
+
+/// The availability and current error reported by an observable source.
+nonisolated public struct Update<Snapshot: Sendable>: Sendable {
+    /// The current snapshot availability.
+    public let value: Availability<Snapshot>
+
+    /// The current error, if any, regardless of snapshot availability.
+    public let error: (any Error)?
+
+    /// Creates an update with independent availability and error.
+    public init(value: Availability<Snapshot>, error: (any Error)? = nil) {
+        self.value = value
+        self.error = error
     }
+
+    var isIdle: Bool { !value.isAvailable && error == nil }
 }
 
 /// The public observation and loading contract for inputs to a composition.
@@ -49,35 +81,31 @@ public protocol UpdateSource<Snapshot>: AnyObject, Observable {
     /// The value published when the source succeeds.
     associatedtype Snapshot: Sendable
 
-    /// The current snapshot, failure, or unavailability.
+    /// The current snapshot availability and error.
     var latest: Update<Snapshot> { get }
-    /// An observable operation error that can coexist with an available snapshot.
-    ///
-    /// The default is `nil`. Publish a failure that prevents an available
-    /// snapshot through ``latest``.
+    /// The availability from ``latest``. Sources with separate storage can
+    /// provide this property for observation that tracks only the value.
+    var availability: Availability<Snapshot> { get }
+    /// The current error from ``latest``.
     var error: (any Error)? { get }
 
     /// Loads or refreshes the source as an input to a composition.
     ///
     /// The default for external sources is a no-op. Implement this method to
     /// participate in composition loads. Honor the policy using the sources
-    /// available to this input. Publish failures through ``latest`` or ``error``.
+    /// available to this input. Include failures in the error field of ``latest``.
     func loadForComposition(using policy: CompositionLoadPolicy) async
 }
 
 public extension UpdateSource {
-    var error: (any Error)? { (self as? any SnapshotLoadErrorSource)?.loadError }
+    var availability: Availability<Snapshot> { latest.value }
+    var error: (any Error)? { latest.error }
 
     func loadForComposition(using policy: CompositionLoadPolicy) async {
         if let source = self as? any LoadableSource {
             await SourceLoadContext.load(source, using: policy)
         }
     }
-}
-
-@MainActor
-protocol SnapshotLoadErrorSource: AnyObject {
-    var loadError: (any Error)? { get }
 }
 
 // Keeps invalidation visible when Observation coalesces a reset and its replacement.
@@ -167,7 +195,7 @@ func makeSourceObservation<Source: UpdateSource & Sendable>(
         )
         var changeIterator = changes.makeAsyncIterator()
         var observationID: UInt = 0
-        var emittedResult = false
+        var emittedUpdate = false
 
         @MainActor func read(_ id: UInt) -> Update<Source.Snapshot> {
             withObservationTracking {
@@ -187,26 +215,18 @@ func makeSourceObservation<Source: UpdateSource & Sendable>(
             var observedID = observationID
             var update = read(observedID)
 
-            if case .reset = update, emittedResult {
+            if update.isIdle, emittedUpdate {
                 await Task.yield()
                 observationID &+= 1
                 observedID = observationID
                 update = read(observedID)
             }
 
-            switch update {
-            case .result:
-                emittedResult = true
+            if !update.isIdle || emittedUpdate {
+                emittedUpdate = !update.isIdle
                 if case .terminated = continuation.yield(update) {
                     return
                 }
-            case .reset where emittedResult:
-                emittedResult = false
-                if case .terminated = continuation.yield(.reset) {
-                    return
-                }
-            case .reset:
-                break
             }
 
             var observedChange = false

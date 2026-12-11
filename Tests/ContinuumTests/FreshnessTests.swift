@@ -10,9 +10,9 @@ struct FreshnessTests {
 
         let bucket = Bucket(Key<Int>("freshness.original"), remote: remote)
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 1)
+        #expect(bucket.latest.value == .available(1))
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 1)
+        #expect(bucket.latest.value == .available(1))
 
         let partitions = PartitionedBucket(
             Key<Int>("freshness.original.partitions"),
@@ -20,9 +20,9 @@ struct FreshnessTests {
             remote: { _ in remote }
         )
         try await partitions["first"].load()
-        #expect(partitions["first"].latest.snapshot == 2)
+        #expect(partitions["first"].latest.value == .available(2))
         try await partitions["first"].load()
-        #expect(partitions["first"].latest.snapshot == 2)
+        #expect(partitions["first"].latest.value == .available(2))
     }
 
     @Test("Cached loads reuse fresh memory and refresh at the exact boundary")
@@ -32,21 +32,21 @@ struct FreshnessTests {
         let bucket = makePartition(time: time, remote: RemoteSource { try await service.load() })
 
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 1)
+        #expect(bucket.latest.value == .available(1))
         time.advance(by: .seconds(9))
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 1)
+        #expect(bucket.latest.value == .available(1))
         #expect(service.calls == 1)
         time.advance(by: .seconds(1))
-        #expect(bucket.value == 1)
+        #expect(bucket.value == .available(1))
         #expect(bucket.isLoaded)
         #expect(!bucket.isLoading)
         #expect(service.calls == 1)
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 2)
+        #expect(bucket.latest.value == .available(2))
         time.advance(by: .seconds(9))
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 2)
+        #expect(bucket.latest.value == .available(2))
         #expect(service.calls == 2)
     }
 
@@ -57,7 +57,7 @@ struct FreshnessTests {
         let longer = Service()
         let short = makePartition(time: time, staleAfter: .seconds(5), remote: RemoteSource { try await shorter.load() })
         let long = makePartition(time: time, staleAfter: .seconds(10), remote: RemoteSource { try await longer.load() })
-        let local = Bucket(Key<Int>("freshness.composition.local"), local: .inMemory(initialValue: 7))
+        let local = Bucket(Key<Int>("freshness.composition.local"), local: .inMemory(initialValue: .available(7)))
         let composition = Composition {
             Input(short)
             Input(long)
@@ -65,21 +65,21 @@ struct FreshnessTests {
         } transform: { (short: Int, long: Int, local: Int) in [short, long, local] }
 
         await composition.load(using: .local)
-        #expect(composition.latest.snapshot == nil)
+        #expect(composition.latest.value == .unavailable)
         #expect(shorter.calls == 0)
         #expect(longer.calls == 0)
 
         await composition.load()
-        #expect(composition.latest.snapshot == [1, 1, 7])
+        #expect(composition.latest.value == .available([1, 1, 7]))
         time.advance(by: .seconds(5))
 
         await composition.load(using: .local)
-        #expect(composition.latest.snapshot == [1, 1, 7])
+        #expect(composition.latest.value == .available([1, 1, 7]))
         await composition.load()
-        #expect(composition.latest.snapshot == [2, 1, 7])
+        #expect(composition.latest.value == .available([2, 1, 7]))
 
         await composition.load(using: .remoteWhenAvailable)
-        #expect(composition.latest.snapshot == [3, 2, 7])
+        #expect(composition.latest.value == .available([3, 2, 7]))
         #expect(composition.error == nil)
         #expect(local.loadError == nil)
     }
@@ -105,12 +105,12 @@ struct FreshnessTests {
         } transform: { $0.root }
 
         await composition.load()
-        #expect(composition.latest.snapshot == [1])
+        #expect(composition.latest.value == .available([1]))
         #expect(service.calls == 1)
 
         time.advance(by: .seconds(10))
         await composition.load()
-        #expect(composition.latest.snapshot == [2])
+        #expect(composition.latest.value == .available([2]))
         #expect(service.calls == 2)
     }
 
@@ -120,10 +120,10 @@ struct FreshnessTests {
         let service = Service()
         let remote = makePartition(time: time, staleAfter: nil, remote: RemoteSource { try await service.load() })
         try await remote.load()
-        #expect(remote.latest.snapshot == 1)
+        #expect(remote.latest.value == .available(1))
         time.advance(by: .seconds(1_000_000))
         try await remote.load()
-        #expect(remote.latest.snapshot == 1)
+        #expect(remote.latest.value == .available(1))
         #expect(service.calls == 1)
 
         let local = Bucket(
@@ -132,7 +132,7 @@ struct FreshnessTests {
             remote: RemoteSource { try await service.load() }
         )
         try await local.load()
-        #expect(local.latest.snapshot == 7)
+        #expect(local.latest.value == .available(7))
         #expect(service.calls == 1)
     }
 
@@ -145,23 +145,23 @@ struct FreshnessTests {
             remote: RemoteSource { try await service.load() }
         )
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 1)
+        #expect(bucket.latest.value == .available(1))
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 2)
+        #expect(bucket.latest.value == .available(2))
     }
 
     @Test("Local-only buckets retain loaded and mutated snapshots")
     func localOnly() async throws {
         let local = Bucket(Key<Int>("freshness.local"), local: LocalSource.testStore { 7 })
         try await local.load()
-        #expect(local.latest.snapshot == 7)
+        #expect(local.latest.value == .available(7))
         try await local.load()
-        #expect(local.latest.snapshot == 7)
+        #expect(local.latest.value == .available(7))
         let memory = Bucket(Key<Int>("freshness.memory"), local: LocalSource.testStore { 0 })
         try await memory.load()
         try await memory.put(9)
         try await memory.load()
-        #expect(memory.latest.snapshot == 9)
+        #expect(memory.latest.value == .available(9))
     }
 
     @Test("Unvalidated local data stays readable while the first cached load validates remotely")
@@ -171,20 +171,20 @@ struct FreshnessTests {
         let bucket = Bucket(
             Key<Int>("freshness.disk"),
             staleAfter: .seconds(10),
-            local: LocalSource { await service.snapshot } persist: { try await service.persist($0) },
+            local: LocalSource.optionalFixture { await service.snapshot } persist: { try await service.persist($0) },
             remote: RemoteSource { try await gate.load() }
         )
         let loading = Task { try await bucket.load() }
         await until { gate.pending != nil }
-        #expect(bucket.value == 7)
+        #expect(bucket.value == .available(7))
         #expect(bucket.isLoaded)
         #expect(bucket.isLoading)
         gate.finish(with: .success(8))
         try await loading.value
-        #expect(bucket.value == 8)
+        #expect(bucket.value == .available(8))
         #expect(service.writes == [8])
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 8)
+        #expect(bucket.latest.value == .available(8))
         #expect(gate.calls == 1)
     }
 
@@ -202,13 +202,13 @@ struct FreshnessTests {
         let first = Task { try await bucket.load() }
         await until { gate.pending != nil }
         let second = Task { try await bucket.load() }
-        #expect(bucket.value == 1)
+        #expect(bucket.value == .available(1))
         #expect(bucket.isLoaded)
         #expect(bucket.isLoading)
         gate.finish(with: .success(2))
         try await first.value
         try await second.value
-        #expect(bucket.value == 2)
+        #expect(bucket.value == .available(2))
         #expect(gate.calls == 2)
     }
 
@@ -221,16 +221,16 @@ struct FreshnessTests {
         time.advance(by: .seconds(10))
         service.failLoad = true
         await #expect(throws: Failure.self) { try await bucket.load() }
-        #expect(bucket.value == 1)
+        #expect(bucket.value == .available(1))
         #expect(bucket.isLoaded)
         #expect(!bucket.isLoading)
         #expect(bucket.loadError is Failure)
-        if case .result(.success(1)) = bucket.latest {} else {
+        if case .available(1) = bucket.latest.value {} else {
             Issue.record("Expected the retained snapshot as the latest outcome")
         }
         service.failLoad = false
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 3)
+        #expect(bucket.latest.value == .available(3))
         #expect(bucket.loadError == nil)
     }
 
@@ -240,17 +240,17 @@ struct FreshnessTests {
         let service = Service()
         let bucket = makePartition(
             time: time,
-            local: LocalSource { await service.snapshot } persist: { try await service.persist($0) },
+            local: LocalSource.optionalFixture { await service.snapshot } persist: { try await service.persist($0) },
             remote: RemoteSource { try await service.load() }
         )
         try await bucket.load()
         time.advance(by: .seconds(10))
         service.failWrites = true
         await #expect(throws: Failure.self) { try await bucket.load() }
-        #expect(bucket.value == 1)
+        #expect(bucket.value == .available(1))
         service.failWrites = false
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 3)
+        #expect(bucket.latest.value == .available(3))
         #expect(service.writes == [1, 3])
     }
 
@@ -261,7 +261,7 @@ struct FreshnessTests {
         let service = Service()
         let bucket = makePartition(
             time: time,
-            local: LocalSource { await service.snapshot } persist: { snapshot in
+            local: LocalSource.optionalFixture { await service.snapshot } persist: { snapshot in
                 _ = try await gate.load()
                 try await service.persist(snapshot)
             },
@@ -274,7 +274,7 @@ struct FreshnessTests {
         _ = try await initial.value
         time.advance(by: .seconds(9))
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 1)
+        #expect(bucket.latest.value == .available(1))
         #expect(service.calls == 1)
     }
 
@@ -286,15 +286,15 @@ struct FreshnessTests {
         try await bucket.load()
         time.advance(by: .seconds(5))
         try await bucket.load(using: .remote)
-        #expect(bucket.latest.snapshot == 2)
+        #expect(bucket.latest.value == .available(2))
         time.advance(by: .seconds(5))
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 2)
+        #expect(bucket.latest.value == .available(2))
         try await bucket.load(using: .remote)
-        #expect(bucket.latest.snapshot == 3)
+        #expect(bucket.latest.value == .available(3))
         time.advance(by: .seconds(9))
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 3)
+        #expect(bucket.latest.value == .available(3))
     }
 
     @Test("A failed explicit refresh does not extend the prior freshness interval")
@@ -307,12 +307,12 @@ struct FreshnessTests {
         service.failLoad = true
         await #expect(throws: Failure.self) { try await bucket.load(using: .remote) }
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 1)
+        #expect(bucket.latest.value == .available(1))
         #expect(bucket.loadError is Failure)
         service.failLoad = false
         time.advance(by: .seconds(5))
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 3)
+        #expect(bucket.latest.value == .available(3))
     }
 
     @Test("Reset clears freshness and failed reset restores the original interval")
@@ -321,7 +321,7 @@ struct FreshnessTests {
         let service = Service(snapshot: 7)
         let bucket = makePartition(
             time: time,
-            local: LocalSource { await service.snapshot } persist: { try await service.persist($0) },
+            local: LocalSource.optionalFixture { await service.snapshot } persist: { try await service.persist($0) },
             remote: RemoteSource { try await service.load() }
         )
         try await bucket.load()
@@ -330,14 +330,14 @@ struct FreshnessTests {
         await #expect(throws: Failure.self) { try await bucket.reset() }
         service.failWrites = false
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 1)
+        #expect(bucket.latest.value == .available(1))
         time.advance(by: .seconds(5))
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 2)
+        #expect(bucket.latest.value == .available(2))
         try await bucket.reset()
         #expect(!bucket.isLoaded)
         try await bucket.load()
-        #expect(bucket.latest.snapshot == 3)
+        #expect(bucket.latest.value == .available(3))
         #expect(service.writes == [1, 2, nil, 3])
     }
 
@@ -352,14 +352,14 @@ struct FreshnessTests {
         try await second.load()
         time.advance(by: .seconds(5))
         try await first.load()
-        #expect(first.latest.snapshot == 3)
+        #expect(first.latest.value == .available(3))
         try await second.load()
-        #expect(second.latest.snapshot == 2)
+        #expect(second.latest.value == .available(2))
         time.advance(by: .seconds(5))
         try await first.load()
-        #expect(first.latest.snapshot == 3)
+        #expect(first.latest.value == .available(3))
         try await second.load()
-        #expect(second.latest.snapshot == 4)
+        #expect(second.latest.value == .available(4))
     }
 
     @Test("The public partition initializer forwards freshness to each selected partition")
@@ -372,12 +372,12 @@ struct FreshnessTests {
             remote: { _ in RemoteSource { try await service.load() } }
         )
         try await bucket["first"].load()
-        #expect(bucket["first"].latest.snapshot == 1)
+        #expect(bucket["first"].latest.value == .available(1))
         try await bucket["second"].load()
-        #expect(bucket["second"].latest.snapshot == 2)
+        #expect(bucket["second"].latest.value == .available(2))
         try await bucket["first"].load()
-        #expect(bucket["first"].latest.snapshot == 3)
-        #expect(bucket["second"].value == 2)
+        #expect(bucket["first"].latest.value == .available(3))
+        #expect(bucket["second"].value == .available(2))
         #expect(bucket["first"] === bucket["first"])
     }
 
@@ -403,10 +403,10 @@ struct FreshnessTests {
         #expect(try await bucket.load(id: 1, using: .remote) == 1)
         time.advance(by: .seconds(2))
         try await bucket.loadNext()
-        #expect(bucket.latest.snapshot == [1, 2])
+        #expect(bucket.latest.value == .available([1, 2]))
         time.advance(by: .seconds(2))
         try await bucket.load()
-        #expect(bucket.latest.snapshot == [2])
+        #expect(bucket.latest.value == .available([2]))
         #expect(service.calls == 2)
     }
 
@@ -420,18 +420,18 @@ struct FreshnessTests {
         time.advance(by: .seconds(10))
         let mutation = Task {
             try await bucket.mutate { mutation in
-                try await mutation.update { _ in 7 } remote: {
-                    .updated(try await gate.load())
+                try await mutation.update { _ in .available(7) } remote: {
+                    .updated(.available(try await gate.load()))
                 }
             }
         }
         await until { gate.pending != nil }
         let cached = Task { try await bucket.load() }
-        #expect(bucket.value == 7)
+        #expect(bucket.value == .available(7))
         gate.finish(with: .success(8))
         _ = try await mutation.value
         try await cached.value
-        #expect(bucket.value == 2)
+        #expect(bucket.value == .available(2))
     }
 
     private func makePartition(

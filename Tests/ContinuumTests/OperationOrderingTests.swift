@@ -8,7 +8,7 @@ struct OperationOrderingTests {
     func cancelledSnapshotCaller(policy: LoadPolicy) async throws {
         let source = OperationGate<Int>()
         let key = Key<Int>("ordering.cancelled-snapshot-caller")
-        let local = LocalSource<Key<Int>> { await source.wait() } persist: { _ in }
+        let local = LocalSource<Key<Int>> { .available(await source.wait()) } persist: { _ in }
 
         func checkCancellation(_ bucket: ValueBucket<Int, RemoteKind.Snapshot>) async {
             let caller = Task { try await bucket.load(using: policy) }
@@ -17,7 +17,7 @@ struct OperationOrderingTests {
             await source.finish(7)
 
             await #expect(throws: CancellationError.self) { try await caller.value }
-            #expect(bucket.value == (policy == .automatic ? 8 : 7))
+            #expect(bucket.value == .available((policy == .automatic ? 8 : 7)))
             #expect(!bucket.isLoading)
             #expect(bucket.loadError == nil)
         }
@@ -75,7 +75,7 @@ struct OperationOrderingTests {
         let disk = OrderedDisk()
         let bucket = Bucket(
             Key<Int>("ordering.reset"),
-            local: LocalSource { await disk.value } persist: { await disk.write($0) },
+            local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
             remote: RemoteSource { 1 }
         )
         await disk.write(9)
@@ -88,7 +88,7 @@ struct OperationOrderingTests {
         await disk.writeGate.finish(())
         try await reset.value
         await #expect(throws: CancellationError.self) { try await load.value }
-        #expect(bucket.value == nil)
+        #expect(bucket.value == .unavailable)
         #expect(await disk.value == nil)
         #expect(await disk.writes == [9, 1, nil])
     }
@@ -98,7 +98,7 @@ struct OperationOrderingTests {
         let disk = OrderedDisk(blockReset: true)
         let bucket = Bucket(
             Key<Int>("ordering.cached-reset"),
-            local: LocalSource { await disk.value } persist: { await disk.write($0) },
+            local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
             remote: RemoteSource { 7 }
         )
         await disk.write(9)
@@ -109,7 +109,7 @@ struct OperationOrderingTests {
         await disk.writeGate.finish(())
         try await reset.value
         try await cached.value
-        #expect(bucket.value == 7)
+        #expect(bucket.value == .available(7))
     }
 
     @Test("A forced refresh waits for an earlier mutation and reads its server result")
@@ -119,16 +119,16 @@ struct OperationOrderingTests {
         let (refreshRequested, requested) = AsyncStream<Void>.makeStream()
         let bucket = Bucket(
             Key<Int>("ordering.store-refresh"),
-            local: LocalSource { 0 } persist: { await disk.write($0) },
+            local: LocalSource.optionalFixture { 0 } persist: { await disk.write($0) },
             remote: RemoteSource { await disk.value ?? -1 }
         )
         try await bucket.load()
         let mutation = Task {
             try await bucket.mutate { mutation in
-                try await mutation.update { _ in 4 } remote: {
+                try await mutation.update { _ in .available(4) } remote: {
                     let response = await gate.wait()
                     try Task.checkCancellation()
-                    return .updated(response)
+                    return .updated(.available(response))
                 }
             }
         }
@@ -139,11 +139,11 @@ struct OperationOrderingTests {
         }
         var requests = refreshRequested.makeAsyncIterator()
         _ = await requests.next()
-        #expect(bucket.value == 4)
+        #expect(bucket.value == .available(4))
         await gate.finish(2)
         _ = try await mutation.value
         try await refresh.value
-        #expect(bucket.value == 2)
+        #expect(bucket.value == .available(2))
         #expect(bucket.loadError == nil)
         #expect(await disk.writes == [4, 2, 2])
     }
@@ -153,7 +153,7 @@ struct OperationOrderingTests {
         let source = OperationGate<[Int]>()
         let bucket = Bucket(
             IndexedKey<Int, Int>("ordering.non-editing", indexedBy: { $0 }),
-            local: .inMemory(initialValue: plan == .declinedEdit ? [1] : nil),
+            local: .inMemory(initialValue: plan == .declinedEdit ? .available([1]) : .unavailable),
             remote: RemoteSource { await source.wait() },
             mutate: Mutate { (plan: NonEditingPlan) in
                 switch plan {
@@ -187,7 +187,7 @@ struct OperationOrderingTests {
         await loading.value
         #expect(bucket.values == [1, 2])
         #expect(composition.error == nil)
-        guard case .result(.success(2)) = composition.latest else {
+        guard case .available(2) = composition.latest.value else {
             Issue.record("Expected the active load to publish its result")
             return
         }
@@ -199,11 +199,11 @@ struct OperationOrderingTests {
         let endpoint = OperationGate<Int>()
         let bucket = Bucket(
             Key<Int>("ordering.remote-first"),
-            local: .inMemory(initialValue: 1),
+            local: .inMemory(initialValue: .available(1)),
             remote: RemoteSource { await source.wait() },
             mutate: Mutate { (_: Int) in
                 .remote { await endpoint.wait() } apply: { snapshot, response in
-                    .update(snapshot + response)
+                    .update(.available(snapshot + response))
                 }
             }
         )
@@ -216,17 +216,17 @@ struct OperationOrderingTests {
         if loadFinishesFirst {
             await source.finish(2)
             try await load.value
-            #expect(bucket.value == 2)
+            #expect(bucket.value == .available(2))
             await endpoint.finish(10)
             _ = try await mutation.value
-            #expect(bucket.value == 12)
+            #expect(bucket.value == .available(12))
         } else {
             await endpoint.finish(10)
             let edited = await mutation.result
             await source.finish(2)
             _ = try edited.get()
             await #expect(throws: CancellationError.self) { try await load.value }
-            #expect(bucket.value == 11)
+            #expect(bucket.value == .available(11))
         }
     }
 
@@ -237,7 +237,7 @@ struct OperationOrderingTests {
         let disk = OrderedDisk()
         let bucket = Bucket(
             Key<Int>("ordering.rollback-after-load"),
-            local: LocalSource { await disk.value } persist: { await disk.write($0) },
+            local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
             remote: RemoteSource { await source.wait() }
         )
         let load = Task { try await bucket.load(using: .remote) }
@@ -245,17 +245,17 @@ struct OperationOrderingTests {
         let mutation = Task {
             try await bucket.mutate { mutation in
                 await endpoint.wait()
-                try await mutation.update { $0 + 1 } remote: { throw EditFailure.rejected }
+                try await mutation.update { .available($0 + 1) } remote: { throw EditFailure.rejected }
             }
         }
         await endpoint.started()
         await source.finish(2)
         try await load.value
-        #expect(bucket.value == 2)
+        #expect(bucket.value == .available(2))
         await endpoint.finish(())
 
         await #expect(throws: EditFailure.rejected) { try await mutation.value }
-        #expect(bucket.value == 2)
+        #expect(bucket.value == .available(2))
         #expect(await disk.writes == [2, 3, 2])
     }
 
@@ -270,11 +270,11 @@ struct OperationOrderingTests {
         try await bucket.reset()
         await source.switchSession()
         try await bucket.load(using: .remote)
-        #expect(bucket.value == 2)
+        #expect(bucket.value == .available(2))
 
         await oldSource.finish(1)
         await #expect(throws: CancellationError.self) { try await old.value }
-        #expect(bucket.value == 2)
+        #expect(bucket.value == .available(2))
     }
 
     @Test("Reset prevents queued mutations from starting and lets an active remote-only handler finish")
@@ -311,16 +311,16 @@ struct OperationOrderingTests {
         let disk = OrderedDisk()
         let bucket = Bucket(
             Key<Int>("ordering.cancel"),
-            local: LocalSource { await disk.value } persist: { await disk.write($0) },
+            local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
             remote: RemoteSource { 9 }
         )
         try await bucket.load()
         let mutation = Task {
             try await bucket.mutate { mutation in
-                try await mutation.update { _ in 4 } remote: {
+                try await mutation.update { _ in .available(4) } remote: {
                     _ = await gate.wait()
                     try Task.checkCancellation()
-                    return .updated(2)
+                    return .updated(.available(2))
                 }
             }
         }
@@ -328,7 +328,7 @@ struct OperationOrderingTests {
         mutation.cancel()
         await gate.finish(0)
         await #expect(throws: CancellationError.self) { try await mutation.value }
-        #expect(bucket.value == 9)
+        #expect(bucket.value == .available(9))
         #expect(bucket.loadError == nil)
         #expect(await disk.writes == [9, 4, 9])
     }
@@ -349,8 +349,8 @@ struct OperationOrderingTests {
         try await bucket.load()
         let mutation = Task {
             try await bucket.mutate { mutation in
-                try await mutation.update { $0 + [2] } remote: {
-                    .updated([1, await gate.wait()])
+                try await mutation.update { .available($0 + [2]) } remote: {
+                    .updated(.available([1, await gate.wait()]))
                 }
             }
         }
@@ -372,24 +372,24 @@ struct OperationOrderingTests {
         let disk = OrderedDisk()
         let bucket = Bucket(
             Key<Int>("ordering.cancel-queued"),
-            local: LocalSource { await disk.value } persist: { await disk.write($0) },
+            local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
             remote: RemoteSource { 9 }
         )
         try await bucket.load()
         let first = Task {
             try await bucket.mutate { mutation in
-                try await mutation.update { _ in 4 } remote: {
+                try await mutation.update { _ in .available(4) } remote: {
                     await gate.wait()
                     try Task.checkCancellation()
-                    return .updated(4)
+                    return .updated(.available(4))
                 }
             }
         }
         await gate.started()
         let second = Task {
             try await bucket.mutate { mutation in
-                try await mutation.update { _ in 5 } remote: {
-                    .updated(5)
+                try await mutation.update { _ in .available(5) } remote: {
+                    .updated(.available(5))
                 }
             }
         }
@@ -397,7 +397,7 @@ struct OperationOrderingTests {
         await gate.finish(())
         await #expect(throws: CancellationError.self) { try await first.value }
         _ = try await second.value
-        #expect(bucket.value == 5)
+        #expect(bucket.value == .available(5))
         #expect(await disk.writes == [9, 4, 9, 5, 5])
     }
 
@@ -406,7 +406,7 @@ struct OperationOrderingTests {
         let disk = PageDisk()
         let bucket = Bucket(
             IndexedKey<Int, Int>("ordering.cancel-reset", indexedBy: { $0 }),
-            local: LocalSource { await disk.value } persist: { await disk.write($0) },
+            local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
             remote: RemoteSource {
                 Page(values: [1], next: 1)
             } nextPage: { (_: Int) in Page(values: [2], next: Optional<Int>.none) }
@@ -436,8 +436,8 @@ struct OperationOrderingTests {
         try await bucket.load()
         let mutation = Task {
             try await bucket.mutate { mutation in
-                try await mutation.update { _ in 4 } remote: {
-                    .updated(await gate.wait())
+                try await mutation.update { _ in .available(4) } remote: {
+                    .updated(.available(await gate.wait()))
                 }
             }
         }
@@ -447,7 +447,7 @@ struct OperationOrderingTests {
         await gate.finish(2)
         _ = try await mutation.value
         try await refresh.value
-        #expect(bucket.value == 9)
+        #expect(bucket.value == .available(9))
     }
 
     @Test("A partition retry preserves its failure until it settles", arguments: [false, true])
@@ -467,7 +467,7 @@ struct OperationOrderingTests {
         await firstLoad.value
 
         var updates = composition.makeAsyncIterator()
-        guard case .result(.failure)? = await updates.next() else {
+        guard let first = await updates.next(), case .unavailable = first.value, first.error != nil else {
             Issue.record("Expected the initial failure")
             return
         }
@@ -476,11 +476,10 @@ struct OperationOrderingTests {
         await gate.started()
         #expect(partition.isLoading)
         #expect(partition.loadError as? Failure == .initial)
-        if case .result(.failure(let error)) = partition.latest {
-            #expect(error as? Failure == .initial)
+        if case .unavailable = partition.latest.value, partition.latest.error as? Failure == .initial {
             var joinedDuringRetry = partition.makeAsyncIterator()
-            if case .result(.failure(let replayed))? = await joinedDuringRetry.next() {
-                #expect(replayed as? Failure == .initial)
+            if let replayed = await joinedDuringRetry.next(), case .unavailable = replayed.value {
+                #expect(replayed.error as? Failure == .initial)
             } else {
                 Issue.record("Expected a new partition subscriber to receive the previous failure")
             }
@@ -492,11 +491,12 @@ struct OperationOrderingTests {
 
         await gate.finish(retryFails ? .failure(.retry) : .success(9))
         await retry.value
-        switch await updates.next() {
-        case .result(.failure(let error as CompositionError))? where retryFails:
-            #expect(error.errors.first as? Failure == .retry)
-        case .result(.success(9))? where !retryFails:
-            #expect(composition.error == nil)
+        let outcome = await updates.next()
+        switch outcome?.value {
+        case .unavailable? where retryFails:
+            #expect((outcome?.error as? CompositionError)?.errors.first as? Failure == .retry)
+        case .available(9)? where !retryFails:
+            #expect(outcome?.error == nil)
         default:
             Issue.record("Expected the retry outcome without an intervening reset")
             return
@@ -505,7 +505,7 @@ struct OperationOrderingTests {
         var resetUpdates = composition.makeAsyncIterator()
         _ = await resetUpdates.next()
         try await partition.reset()
-        guard case .reset? = await resetUpdates.next() else {
+        guard let update = await resetUpdates.next(), case .unavailable = update.value, update.error == nil else {
             Issue.record("Expected an explicit reset to clear the retry outcome")
             return
         }
@@ -538,7 +538,7 @@ struct OperationOrderingTests {
         #expect(bucket.loadError as? Failure == .refresh)
         let retainedError = query.error as? CompositionError
         #expect(retainedError?.errors.first as? Failure == .refresh)
-        if case .result(.success(let value)) = query.latest {
+        if case .available(let value) = query.latest.value {
             #expect(value == 1)
         } else {
             Issue.record("Expected the query to retain its snapshot during retry")
@@ -547,7 +547,7 @@ struct OperationOrderingTests {
         await gate.finish(.success(2))
         await retry.value
         #expect(query.error == nil)
-        guard case .result(.success(2)) = query.latest else {
+        guard case .available(2) = query.latest.value else {
             Issue.record("Expected the retry to publish the new snapshot")
             return
         }

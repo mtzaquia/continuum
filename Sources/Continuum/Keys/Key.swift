@@ -73,8 +73,8 @@ nonisolated public struct Key<Value: Sendable>: ContinuumKeySpace {
     public func value(
         for input: SingletonInput,
         in snapshot: Value
-    ) -> Value? {
-        .some(snapshot)
+    ) -> Availability<Value> {
+        .available(snapshot)
     }
 
     /// Returns the singleton input.
@@ -88,15 +88,15 @@ nonisolated public struct Key<Value: Sendable>: ContinuumKeySpace {
     }
 
     /// Replaces the singleton snapshot.
-    public func storing(_ value: Value, in snapshot: Value?) -> Value {
+    public func storing(_ value: Value, in snapshot: Availability<Value>) -> Value {
         value
     }
 
     /// Removes the singleton snapshot.
     public func removing(
         _ input: SingletonInput,
-        from snapshot: Value?
-    ) -> Value? {
-        nil
+        from snapshot: Availability<Value>
+    ) -> Availability<Value> {
+        .unavailable
     }
 }

@@ -140,8 +140,11 @@ nonisolated public struct IndexedKey<
     }
 
     /// Returns the value matching one index.
-    public func value(for input: Index, in snapshot: [Value]) -> Value? {
-        snapshot.first { indexOperation($0) == input }
+    public func value(for input: Index, in snapshot: [Value]) -> Availability<Value> {
+        guard let position = snapshot.firstIndex(where: { indexOperation($0) == input }) else {
+            return .unavailable
+        }
+        return .available(snapshot[position])
     }
 
     /// Returns the snapshot's indices in insertion order.
@@ -155,8 +158,8 @@ nonisolated public struct IndexedKey<
     }
 
     /// Inserts or replaces one value while preserving insertion order.
-    public func storing(_ value: Value, in snapshot: [Value]?) -> [Value] {
-        var result = normalized(snapshot ?? [])
+    public func storing(_ value: Value, in snapshot: Availability<[Value]>) -> [Value] {
+        var result: [Value] = if case .available(let values) = snapshot { normalized(values) } else { [] }
         let index = indexOperation(value)
 
         if let position = result.firstIndex(where: { indexOperation($0) == index }) {
@@ -189,13 +192,11 @@ nonisolated public struct IndexedKey<
     /// Removes one indexed value while preserving the remaining order.
     public func removing(
         _ input: Index,
-        from snapshot: [Value]?
-    ) -> [Value]? {
-        guard var result = snapshot.map(normalized) else {
-            return nil
+        from snapshot: Availability<[Value]>
+    ) -> Availability<[Value]> {
+        snapshot.map { values in
+            normalized(values).filter { indexOperation($0) != input }
         }
-        result.removeAll { indexOperation($0) == input }
-        return result
     }
 
     /// Compares the namespace and schema version that establish key identity.

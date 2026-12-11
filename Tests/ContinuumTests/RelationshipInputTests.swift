@@ -54,7 +54,7 @@ struct RelationshipInputTests {
             Issue.record("Expected a missing local entry error")
             return
         }
-        guard case .result(.failure) = screen.latest else {
+        guard case .unavailable = screen.latest.value, screen.latest.error != nil else {
             Issue.record("Expected the unresolved initial pair to fail")
             return
         }
@@ -88,7 +88,7 @@ struct RelationshipInputTests {
 
         if stored {
             #expect(snapshot(screen.latest) == "Stored")
-        } else if case .reset = screen.latest {
+        } else if case .unavailable = screen.latest.value, screen.latest.error == nil {
             // A missing entry leaves the required relationship unavailable.
         } else {
             Issue.record("Expected an unavailable relationship")
@@ -126,7 +126,7 @@ struct RelationshipInputTests {
         #expect(!authors.isLoaded)
 
         await screen.load(using: .local)
-        #expect(posts.value?.map(\.authorID) == [1, 2])
+        #expect(posts.value.testPayload?.map(\.authorID) == [1, 2])
         #expect(snapshot(screen.latest) == [1])
         #expect(screen.error == nil)
         #expect(await entryLoads.count == 1)
@@ -178,7 +178,7 @@ struct RelationshipInputTests {
         #expect(snapshot(screen.latest) == 7)
 
         try await authors.mutate { mutation in
-            try await mutation.update { _ in [Author(id: 1, name: "Edited")] }
+            try await mutation.update { _ in .available([Author(id: 1, name: "Edited")]) }
         }
         await waitUntil { snapshot(child.latest)?.related[1]?.name == "Edited" }
         let callsAfterEdit = await lookups.calls
@@ -197,7 +197,7 @@ struct RelationshipInputTests {
         let posts = Bucket(
             Key<[Post]>("resolved.cached-refresh"),
             staleAfter: .zero,
-            local: LocalSource { [Post(authorID: 1)] } persist: { _ in },
+            local: LocalSource.optionalFixture { [Post(authorID: 1)] } persist: { _ in },
             remote: RemoteSource {
                 didStartRefresh.finish()
                 for await _ in resume {}
@@ -255,7 +255,7 @@ struct RelationshipInputTests {
         #expect(snapshot(screen.latest) == 1)
 
         try await posts.loadNext()
-        #expect(posts.value?.count == 3)
+        #expect(posts.value.testPayload?.count == 3)
         await lookups.waitForCalls(2)
         await lookups.finish(2, with: .success("Two"))
         await lookups.finish(3, with: .failure(.offline))
@@ -266,7 +266,7 @@ struct RelationshipInputTests {
         #expect(!posts.hasNextPage)
 
         try await authors.mutate { mutation in
-            try await mutation.update { _ in [Author(id: 1, name: "Edited")] }
+            try await mutation.update { _ in .available([Author(id: 1, name: "Edited")]) }
         }
         let retry = Task { await screen.load() }
         await lookups.waitForCalls(3)
@@ -287,7 +287,7 @@ struct RelationshipInputTests {
         let lookups = EntryLookups()
         let authors = makeAuthors(lookups)
         try await authors.load()
-        let posts = Bucket(Key<[Post]>("resolved.superseded"), local: .inMemory(initialValue: [Post(authorID: 2)]))
+        let posts = Bucket(Key<[Post]>("resolved.superseded"), local: .inMemory(initialValue: .available([Post(authorID: 2)])))
         let screen = Composition {
             Input(posts).resolving(\.authorID, from: authors)
         } transform: { $0 }
@@ -295,14 +295,14 @@ struct RelationshipInputTests {
         let loading = Task { await screen.load() }
         await lookups.waitForCalls(1)
         try await authors.mutate { mutation in
-            try await mutation.update { $0 }
+            try await mutation.update { .available($0) }
         }
         await lookups.finish(2, with: .success("Obsolete"))
         await loading.value
 
         let failure = try #require(screen.error as? CompositionError)
         #expect(failure.errors.first is CancellationError)
-        guard case .result(.failure) = screen.latest else {
+        guard case .unavailable = screen.latest.value, screen.latest.error != nil else {
             Issue.record("Expected the unresolved pair to fail")
             return
         }
@@ -361,7 +361,7 @@ struct RelationshipInputTests {
         try await posts.reset()
         await lookups.finish(2, with: .success("Obsolete"))
         await loading.value
-        if case .reset = screen.latest {} else { Issue.record("Expected reset after the obsolete lookup returned") }
+        if case .unavailable = screen.latest.value, screen.latest.error == nil {} else { Issue.record("Expected reset after the obsolete lookup returned") }
         #expect(screen.error == nil)
         #expect(!screen.isLoading)
     }
@@ -390,7 +390,7 @@ struct RelationshipInputTests {
         #expect(snapshot(initialUpdate) == "Before reset")
 
         try await authors.reset()
-        guard case .reset? = await updates.next() else {
+        guard let update = await updates.next(), case .unavailable = update.value, update.error == nil else {
             Issue.record("Expected reset after discarding the fetched entry")
             return
         }
@@ -451,7 +451,7 @@ private actor EntryLookups {
 }
 
 private func snapshot<Value>(_ update: Update<Value>) -> Value? {
-    guard case .result(.success(let value)) = update else { return nil }
+    guard case .available(let value) = update.value else { return nil }
     return value
 }
 

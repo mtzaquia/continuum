@@ -56,7 +56,7 @@ nonisolated public protocol ContinuumKeySpace: Hashable, Sendable {
     /// - Parameters:
     ///   - input: The entry to find.
     ///   - snapshot: The snapshot to inspect.
-    func value(for input: Input, in snapshot: Snapshot) -> Value?
+    func value(for input: Input, in snapshot: Snapshot) -> Availability<Value>
 
     /// Returns the snapshot's inputs in storage order.
     ///
@@ -72,16 +72,16 @@ nonisolated public protocol ContinuumKeySpace: Hashable, Sendable {
     ///
     /// - Parameters:
     ///   - value: The value to insert or replace.
-    ///   - snapshot: The current snapshot, or `nil` when none is established.
-    func storing(_ value: Value, in snapshot: Snapshot?) -> Snapshot
+    ///   - snapshot: The current snapshot availability.
+    func storing(_ value: Value, in snapshot: Availability<Snapshot>) -> Snapshot
 
     /// Returns a snapshot with one input removed.
     ///
     /// - Parameters:
     ///   - input: The entry to remove.
-    ///   - snapshot: The current snapshot, or `nil` when none is established.
-    /// - Returns: The resulting snapshot, or `nil` when no snapshot remains.
-    func removing(_ input: Input, from snapshot: Snapshot?) -> Snapshot?
+    ///   - snapshot: The current snapshot availability.
+    /// - Returns: The availability of the resulting snapshot.
+    func removing(_ input: Input, from snapshot: Availability<Snapshot>) -> Availability<Snapshot>
 }
 
 /// A key space whose snapshot contains individually indexed entries.

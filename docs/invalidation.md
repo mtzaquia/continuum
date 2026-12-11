@@ -1,6 +1,6 @@
 # Invalidate a snapshot
 
-Use `try await bucket.reset()` to discard the snapshot. Reset publishes `.reset`, clears the load error, freshness, and cursor, and supersedes older work before it clears storage. Custom storage receives `nil` through `persist:`. A failed reset throws, restores the prior publication and load error, and attempts to restore storage while it owns the snapshot. [Operation ordering](operation-ordering.md)
+Use `try await bucket.reset()` to discard the snapshot. Reset publishes `.unavailable` with no error, clears freshness and the cursor, and supersedes older work before it clears storage. Custom storage receives `.unavailable` through `persist:`. A failed reset throws, restores the prior publication and load error, and attempts to restore storage while it owns the snapshot. [Operation ordering](operation-ordering.md)
 
 ## Observe application events
 

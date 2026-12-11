@@ -61,10 +61,10 @@ final class DemoCatalog {
     private let remote: DemoRemote
 
     init() {
-        let cache = DemoCache(snapshot: [
+        let cache = DemoCache(snapshot: .available([
             Product(id: 1, name: "Cached notebook", detail: "Available on the first frame", price: 12),
             Product(id: 2, name: "Cached pen", detail: "Replaced by the remote snapshot", price: 4),
-        ])
+        ]))
         let remote = DemoRemote()
         self.remote = remote
 
@@ -87,14 +87,14 @@ final class DemoCatalog {
                 switch operation {
                 case .store(let product):
                     return .update { snapshot in
-                        CatalogData.products.storing(product, in: snapshot)
+                        .available(CatalogData.products.storing(product, in: .available(snapshot)))
                     } remote: {
                         _ = try await remote.store(product)
                         return .acknowledged
                     }
                 case .remove(let id):
                     return .update { snapshot in
-                        CatalogData.products.removing(id, from: snapshot)
+                        CatalogData.products.removing(id, from: .available(snapshot))
                     } remote: {
                         try await remote.remove(id: id)
                         return .acknowledged
@@ -273,14 +273,14 @@ final class DemoCatalog {
 }
 
 private actor DemoCache {
-    private var snapshot: [Product]?
+    private var snapshot: Availability<[Product]>
 
-    init(snapshot: [Product]?) {
+    init(snapshot: Availability<[Product]>) {
         self.snapshot = snapshot
     }
 
-    func load() -> [Product]? { snapshot }
-    func persist(_ snapshot: [Product]?) { self.snapshot = snapshot }
+    func load() -> Availability<[Product]> { snapshot }
+    func persist(_ snapshot: Availability<[Product]>) { self.snapshot = snapshot }
 }
 
 private actor DemoRemote {

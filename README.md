@@ -52,11 +52,12 @@ func showPostTitles() async {
 
   await titles.load()
 
-  switch titles.latest {
-  case .result(.success(let value)): print(value)
-  case .result(.failure(let error)): print(error)
-  case .reset: break
+  let update = titles.latest
+  switch update.value {
+  case .available(let value): print(value)
+  case .unavailable: break
   }
+  if let error = update.error { print(error) }
 }
 ```
 

@@ -39,34 +39,30 @@ nonisolated public struct CompositionError: LocalizedError {
 
 @MainActor
 struct CompositionInputState<Value: Sendable> {
-    let outcome: Update<Value>
+    let value: Availability<Value>
     var resetRevision: UInt = 0
     // Read operation errors separately from the transform's dependencies.
-    var reportedFailures: (@MainActor () -> [any Error]?)? = nil
+    var errors: @MainActor () -> [any Error] = { [] }
 
-    func errors() -> [any Error] {
-        if let failures = reportedFailures?() { return failures }
-        if case .result(.failure(let error)) = outcome { return [error] }
-        return []
+    func requireValue() -> Value {
+        guard case .available(let value) = value else {
+            preconditionFailure("A composition can only transform available inputs.")
+        }
+        return value
     }
 }
 
 @MainActor
 struct CompositionEvaluation<Output: Sendable> {
-    struct InputStatus {
-        let isUnavailable: Bool
-        let resetRevision: UInt
+    struct ErrorReport {
+        let underlying: [any Error]
+        let mapped: (any Error)?
+        let unavailableWithoutError: [Bool]
     }
 
-    enum Outcome {
-        case waiting
-        case success(Output)
-        case failure
-    }
-
-    let inputStatuses: [InputStatus]
-    let outcome: Outcome
-    let reportErrors: @MainActor () -> (underlying: [any Error], mapped: (any Error)?)
+    let inputResetRevisions: [UInt]
+    let value: Availability<Output>
+    let reportErrors: @MainActor () -> ErrorReport
 }
 
 /// Combines observed inputs into a live result on the main actor.
@@ -83,42 +79,37 @@ struct CompositionEvaluation<Output: Sendable> {
 @MainActor
 @Observable
 public final class Composition<Output: Sendable>: AsyncSequence {
-    /// The result or reset delivered to each subscriber.
+    /// The availability and error delivered to each subscriber.
     public typealias Element = Update<Output>
 
-    /// The current outcome. Before a result is available, this is `.reset`.
-    ///
-    /// Starting a load preserves this outcome until an input change affects it.
-    public var latest: Element { currentUpdate }
+    /// The current availability and error.
+    public var latest: Element { .init(value: availability, error: error) }
+
+    /// The composed value's availability, tracked separately from errors.
+    public var availability: Availability<Output> { publishedValue }
 
     /// The current errors from inputs and the transform, mapped by `mapFailures`.
     ///
-    /// Includes optional and nested input errors and can coexist with a successful
-    /// ``latest``. A failed ``latest`` carries the same mapped error. Returns `nil`
-    /// when no errors are reported.
-    ///
-    /// The composition updates this property before delivering the related result.
-    /// When only the error changes and ``latest`` is successful, the sequence
-    /// re-sends that value. While ``latest`` is `.reset`, error-only changes leave
-    /// the sequence quiet.
-    /// Read this property while handling an element for the current error.
+    /// Includes optional and nested input errors. The same mapped error is
+    /// available in ``latest`` and in elements delivered by the sequence.
     public var error: (any Error)? { currentError }
 
     /// Whether any composition load is still waiting for its sources.
     public var isLoading: Bool { activeLoads > 0 }
 
     private(set) var resetRevision: UInt = 0
-    private var currentUpdate: Element = .reset
+    private var publishedValue: Availability<Output> = .unavailable
     private(set) var underlyingErrors: [any Error] = []
     private var currentError: (any Error)?
     private var activeLoads = 0
     @ObservationIgnored private let evaluate: @MainActor () -> CompositionEvaluation<Output>
     @ObservationIgnored private let loadSources: [any LoadableSource]
     @ObservationIgnored private var subscribers: [UUID: AsyncStream<Element>.Continuation] = [:]
-    @ObservationIgnored private var previousInputs: [CompositionEvaluation<Output>.InputStatus] = []
+    @ObservationIgnored private var previousInputResetRevisions: [UInt] = []
+    @ObservationIgnored private var previousUnavailableInputs: [Bool] = []
     @ObservationIgnored private let observation = ObservationSubscription()
     @ObservationIgnored private let errorObservation = ObservationSubscription()
-    @ObservationIgnored private var reportErrors: (@MainActor () -> (underlying: [any Error], mapped: (any Error)?))?
+    @ObservationIgnored private var reportErrors: (@MainActor () -> CompositionEvaluation<Output>.ErrorReport)?
 
     init(
         loadSources: [any LoadableSource],
@@ -150,56 +141,47 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     private func flushObservations() {
         if !observation.change.isCurrent {
             recompute()
-        } else if !errorObservation.change.isCurrent, recomputeErrors() {
-            switch currentUpdate {
-            case .result(.success):
-                yieldToSubscribers(currentUpdate)
-            case .result(.failure):
-                if let currentError { publish(.result(.failure(currentError))) }
-            case .reset:
-                break
-            }
+        } else if !errorObservation.change.isCurrent {
+            let hadErrors = !underlyingErrors.isEmpty
+            previousUnavailableInputs = recomputeErrors()
+            if hadErrors || !underlyingErrors.isEmpty { yieldToSubscribers(latest) }
         }
     }
 
     private func recompute() {
+        let wasIdle = latest.isIdle
         let state = observation.track { evaluate() } onChange: { [weak self] in
             self?.flushObservations()
         }
         reportErrors = state.reportErrors
-        _ = recomputeErrors()
-        let update: Element? = switch state.outcome {
-        case .waiting: nil
-        case .success(let output): .result(.success(output))
-        case .failure: currentError.map { .result(.failure($0)) }
+        let unavailableInputs = recomputeErrors()
+        publishedValue = state.value
+        let invalidated = zip(state.inputResetRevisions, previousInputResetRevisions).contains { $0 != $1 }
+            || zip(unavailableInputs, previousUnavailableInputs).contains { $0 && !$1 }
+        previousInputResetRevisions = state.inputResetRevisions
+        previousUnavailableInputs = unavailableInputs
+        let update = latest
+        if invalidated || (!wasIdle && update.isIdle) {
+            resetRevision &+= 1
         }
-        let invalidated = zip(state.inputStatuses, previousInputs).contains { current, previous in
-            (current.isUnavailable && !previous.isUnavailable) || current.resetRevision != previous.resetRevision
+        if invalidated, !wasIdle, !update.isIdle {
+            yieldToSubscribers(.init(value: .unavailable))
         }
-        previousInputs = state.inputStatuses
-        if case .result = currentUpdate, invalidated || update == nil {
-            publish(.reset)
-        }
-        if let update {
-            publish(update)
+        if !wasIdle || !update.isIdle {
+            yieldToSubscribers(update)
         }
     }
 
-    private func recomputeErrors() -> Bool {
-        guard let reportErrors else { return false }
+    private func recomputeErrors() -> [Bool] {
+        guard let reportErrors else { return [] }
         let errors = errorObservation.track { reportErrors() } onChange: { [weak self] in
             self?.flushObservations()
         }
-        guard !underlyingErrors.isEmpty || !errors.underlying.isEmpty else { return false }
-        underlyingErrors = errors.underlying
-        currentError = errors.mapped
-        return true
-    }
-
-    private func publish(_ update: Element) {
-        if case .reset = update { resetRevision &+= 1 }
-        currentUpdate = update
-        yieldToSubscribers(update)
+        if !underlyingErrors.isEmpty || !errors.underlying.isEmpty {
+            underlyingErrors = errors.underlying
+            currentError = errors.mapped
+        }
+        return errors.unavailableWithoutError
     }
 
     private func yieldToSubscribers(_ update: Element) {
@@ -207,14 +189,15 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     }
 
     /// Creates an independent subscription with unbounded buffering.
-    /// A successful value can be re-delivered when only ``error`` changes.
+    /// Changes to availability or error can produce an element.
     nonisolated public func makeAsyncIterator() -> AsyncIterator {
         let id = UUID()
         let (stream, continuation) = AsyncStream<Element>.makeStream()
         let registration = Task { @MainActor in
             guard !Task.isCancelled else { continuation.finish(); return }
             subscribers[id] = continuation
-            if case .result = currentUpdate { continuation.yield(currentUpdate) }
+            let update = latest
+            if !update.isIdle { continuation.yield(update) }
         }
         continuation.onTermination = { [weak self] _ in
             registration.cancel()
@@ -260,8 +243,8 @@ extension Composition: UpdateSource, LoadableSource, CompositionResetSource {}
 public extension Composition {
     /// Creates a live, observable and asynchronously iterable snapshot composition.
     ///
-    /// Required failures and thrown transform errors fail the combined outcome.
-    /// Optional failures supply `nil` and still contribute to ``error``.
+    /// Required unavailability or a thrown transform leaves the output unavailable.
+    /// Optional unavailable inputs supply `nil` and still contribute their errors.
     ///
     /// Construction selects conditional inputs and starts observing their
     /// current values. Call ``Composition/load(using:)`` to load sources.
@@ -271,7 +254,7 @@ public extension Composition {
     ///   - mapFailures: Combines the full list of errors in declaration order,
     ///     followed by any thrown transform error. The default creates a
     ///     ``CompositionError``. Each evaluation maps the list once and shares
-    ///     the result between ``error`` and any failure in ``latest``. Keep the
+    ///     the result between ``error`` and ``latest``. Keep the
     ///     closure free of side effects.
     ///   - transform: Produces an output when all required inputs succeed.
     ///     Keep the closure free of side effects because observation can
@@ -288,37 +271,35 @@ public extension Composition {
         }
         self.init(loadSources: loadSources) {
             let states = (repeat (each inputs).read())
-            var inputStatuses: [CompositionEvaluation<Output>.InputStatus] = []
-            var hasBlockingFailure = false
+            var inputResetRevisions: [UInt] = []
+            var inputAvailability: [Bool] = []
             var reports: [@MainActor () -> [any Error]] = []
             for state in repeat each states {
-                let isUnavailable = if case .reset = state.outcome {
-                    true
-                } else {
-                    false
-                }
-                inputStatuses.append(.init(isUnavailable: isUnavailable, resetRevision: state.resetRevision))
-                if case .result(.failure) = state.outcome { hasBlockingFailure = true }
+                inputResetRevisions.append(state.resetRevision)
+                inputAvailability.append(state.value.isAvailable)
                 reports.append(state.errors)
             }
-            let outcome: CompositionEvaluation<Output>.Outcome
+            let value: Availability<Output>
             var transformError: (any Error)?
-            if hasBlockingFailure {
-                outcome = .failure
-            } else if inputStatuses.contains(where: { $0.isUnavailable }) {
-                outcome = .waiting
+            if inputAvailability.contains(false) {
+                value = .unavailable
             } else {
                 do {
-                    outcome = .success(try transform(repeat (each states).outcome.snapshot!))
+                    value = .available(try transform(repeat (each states).requireValue()))
                 } catch {
-                    outcome = .failure
+                    value = .unavailable
                     transformError = error
                 }
             }
-            return .init(inputStatuses: inputStatuses, outcome: outcome) {
-                var errors = reports.flatMap { $0() }
+            return .init(inputResetRevisions: inputResetRevisions, value: value) {
+                let inputErrors = reports.map { $0() }
+                var errors = inputErrors.flatMap { $0 }
                 if let transformError { errors.append(transformError) }
-                return (errors, errors.isEmpty ? nil : mapFailures(errors))
+                return .init(
+                    underlying: errors,
+                    mapped: errors.isEmpty ? nil : mapFailures(errors),
+                    unavailableWithoutError: zip(inputAvailability, inputErrors).map { !$0 && $1.isEmpty }
+                )
             }
         }
     }

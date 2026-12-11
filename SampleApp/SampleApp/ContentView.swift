@@ -121,7 +121,9 @@ struct ContentView: View {
     }
 
     private var snapshotCard: some View {
-        DemoCard {
+        let update = catalog.products.latest
+        let hasSnapshot = if case .available = update.value { true } else { false }
+        return DemoCard {
             CardHeading(
                 number: "02",
                 title: "Inspect the atomic snapshot",
@@ -130,9 +132,9 @@ struct ContentView: View {
 
             HStack(spacing: 8) {
                 StatePill(
-                    icon: catalog.products.isLoaded ? "checkmark.circle.fill" : "circle.dashed",
-                    text: catalog.products.isLoaded ? "Established" : "Untouched",
-                    tint: catalog.products.isLoaded ? .green : .secondary
+                    icon: hasSnapshot ? "checkmark.circle.fill" : "circle.dashed",
+                    text: hasSnapshot ? "Established" : "Unavailable",
+                    tint: hasSnapshot ? .green : .secondary
                 )
                 StatePill(
                     icon: "square.stack.3d.up.fill",
@@ -144,9 +146,9 @@ struct ContentView: View {
                 }
             }
 
-            if let error = catalog.products.loadError {
+            if let error = update.error {
                 ErrorBanner(
-                    title: catalog.products.isLoaded ? "Snapshot preserved" : "Load failed",
+                    title: hasSnapshot ? "Snapshot preserved" : "Load failed",
                     message: error.localizedDescription
                 )
                 .accessibilityIdentifier("catalog.error")
@@ -316,7 +318,9 @@ private struct HeroCard: View {
 
     private var heroStatus: String {
         if catalog.products.isLoading { return "Resolving the latest snapshot" }
-        if catalog.products.loadError != nil { return "Cached snapshot preserved after failure" }
+        if catalog.products.loadError != nil {
+            return catalog.products.isLoaded ? "Cached snapshot preserved after failure" : "Load failed"
+        }
         if catalog.products.isLoaded { return "\(catalog.products.count) values established in memory" }
         return "No snapshot established yet"
     }

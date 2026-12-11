@@ -21,7 +21,7 @@ let overview = Composition {
 | `Input { expression }` | Read an always-available value and track the observable properties it reads. |
 | `.optional()` | Supply `nil` when the input is unavailable or failed. Its error still contributes to `Composition.error`. |
 
-A required success supplies its value, including an empty collection or a domain `nil`. A required failure fails the outcome. When there are no required failures, an unavailable required input makes the composition wait. `.optional()` keeps a single optional layer when the value is already optional.
+An available required input supplies its value, including an empty collection or a domain `nil`. An unavailable required input makes the output unavailable. The input's error can be reported with either availability state. `.optional()` keeps a single optional layer when the value is already optional.
 
 The builder selects conditional branches at construction. Both sides of `if/else` supply the same types in order. An `if` without `else` makes each input in that branch optional.
 
@@ -47,27 +47,25 @@ Read `latest` under Swift Observation or iterate a bucket or composition with `f
 
 ```swift
 for await update in overview {
-  switch update {
-  case .result(.success(let value)): render(value, error: overview.error)
-  case .result(.failure(let error)): report(error)
-  case .reset: clear()
+  switch update.value {
+  case .available(let value): render(value)
+  case .unavailable: clear()
   }
+  showError(update.error)
 }
 ```
 
-Each iterator starts with the current result if one exists. Initial unavailability is silent. Failures are values and iteration continues. Swift Observation can coalesce changes, and equal results can repeat. [Ownership and buffering](resource-lifetime.md)
+Each iterator starts with the current update if a value or error is present. Initial unavailability without an error is silent. An error produces an update and iteration continues. Swift Observation can coalesce changes. [Ownership and buffering](resource-lifetime.md)
 
-A required Continuum source's reset clears the prior composed result even when the reset and its replacement coalesce. If a failure accompanies the reset, the composition emits `.reset` first. An optional input treats reset as `nil`. For an external source, the composition reacts when it observes `.reset`.
+A required Continuum source's reset clears the prior composed result even when the reset and its replacement coalesce. The clearing event is `.unavailable` with no error. An optional input treats reset as `nil`. For an external source, the composition clears the result when it observes unavailability with no error.
 
 ## Observe composition errors
 
-`Composition.error` can coexist with a successful `latest`. It includes errors from required and optional inputs in declaration order. Nested compositions contribute their underlying errors in place, followed by any error thrown by the current transform.
+`Composition.error` exposes the same mapped error as `latest.error`. It includes errors from required and optional inputs in declaration order. Nested compositions contribute their underlying errors in place, followed by any error thrown by the current transform.
 
-When an error-only change settles and `latest` holds a result, the composition updates `error` before sending an element. It re-sends a retained success without running the transform. Read `error` while handling an element to show, replace, or clear an error alongside the value. With buffered elements, the current error may be newer than the element.
+An error-only change can produce an update without running the transform again. Use the error carried by the element when iterating so the error and value refer to the same emission. A source may report a new error even when it describes the same failure.
 
-An error-only observation leaves the stream quiet when the reported error stays `nil` or `latest` is `.reset`. Non-nil errors can trigger a resend even when they describe the same failure.
-
-`mapFailures:` receives the full list when errors are present. It defaults to an ordered `CompositionError`. If `latest` is a failure, it carries the same mapped error. Keep the mapper free of side effects.
+`mapFailures:` receives the full list when errors are present. It defaults to an ordered `CompositionError`. Keep the mapper free of side effects.
 
 ## Resolve related entries
 
@@ -105,7 +103,7 @@ import Observation
 @MainActor
 @Observable
 final class UnreadCountSource: UpdateSource {
-  private(set) var latest: Update<Int> = .reset
+  private(set) var latest = Update<Int>(value: .unavailable)
   private let fetch: @MainActor (CompositionLoadPolicy) async -> Update<Int>
 
   init(fetch: @escaping @MainActor (CompositionLoadPolicy) async -> Update<Int>) {
@@ -125,4 +123,4 @@ func makeBadge(from unreadCount: UnreadCountSource) -> Composition<String> {
 }
 ```
 
-`error` defaults to `nil`. Publish an initial fetch failure as a failure in `latest`. For a failed refresh with usable data, retain the success in `latest` and expose the operation failure through `error`. On reset, clear any error and publish `.reset`. The external source also owns cancellation and discarding obsolete results.
+`availability` and `error` default to the corresponding fields of `latest`. If the source stores them separately, expose those properties directly so observers can track the value without tracking errors. Build `latest` from the same fields. On reset, publish `.unavailable` with no error.

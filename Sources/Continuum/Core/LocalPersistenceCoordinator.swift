@@ -36,7 +36,7 @@ final class LocalPersistenceCoordinator<Space: ContinuumKeySpace> {
     }
 
     func persist(
-        _ snapshot: Space.Snapshot?,
+        _ snapshot: Availability<Space.Snapshot>,
         restoring: Bool = false
     ) async throws {
         let write = access.write
@@ -53,7 +53,7 @@ final class LocalPersistenceCoordinator<Space: ContinuumKeySpace> {
     // the same main-actor turn as publication, after the caller checks ownership.
     func persistBeforePublication(_ snapshot: Space.Snapshot) async throws {
         if access.memory == nil {
-            try await persist(snapshot)
+            try await persist(.available(snapshot))
         }
     }
 
@@ -75,7 +75,7 @@ final class LocalPersistenceCoordinator<Space: ContinuumKeySpace> {
             try Task.checkCancellation()
             do {
                 continuumDebug(.persistenceStarted(logIdentity, destinations: 1))
-                try await access.write(snapshot)
+                try await access.write(.available(snapshot))
                 try Task.checkCancellation()
                 continuumDebug(.persistenceCompleted(logIdentity, destinations: 1))
                 try await publish()
@@ -94,15 +94,15 @@ final class LocalPersistenceCoordinator<Space: ContinuumKeySpace> {
     func persistWithPublication(_ snapshot: Space.Snapshot) {
         guard let memory = access.memory else { return }
         continuumDebug(.persistenceStarted(logIdentity, destinations: 1))
-        memory.withLock { $0 = snapshot }
+        memory.withLock { $0 = .available(snapshot) }
         continuumDebug(.persistenceCompleted(logIdentity, destinations: 1))
     }
 
-    var inMemorySnapshot: Space.Snapshot? {
-        access.memory?.withLock { $0 }
+    var inMemorySnapshot: Availability<Space.Snapshot> {
+        access.memory?.withLock { $0 } ?? .unavailable
     }
 
-    func read() async throws -> Space.Snapshot? {
+    func read() async throws -> Availability<Space.Snapshot> {
         let logIdentity = logIdentity
         let keySpace = keySpace
         let read = access.read
@@ -110,7 +110,7 @@ final class LocalPersistenceCoordinator<Space: ContinuumKeySpace> {
             continuumDebug(.localSourceStarted(logIdentity, index: 1, total: 1))
             let snapshot = try await read()
             try Task.checkCancellation()
-            if let snapshot {
+            if case .available(let snapshot) = snapshot {
                 continuumDebug(.localSourceHit(logIdentity, index: 1, count: keySpace.values(in: snapshot).count))
             } else {
                 continuumDebug(.localSourceMissed(logIdentity, index: 1))

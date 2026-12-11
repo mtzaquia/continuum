@@ -5,7 +5,7 @@ import Testing
 
 @MainActor @Observable
 final class Source: UpdateSource {
-    var update: Update<Int> = .reset
+    var update: Update<Int> = .init(value: .unavailable)
     var latest: Update<Int> { update }
 }
 
@@ -23,36 +23,36 @@ struct IntegrationTests {
         for _ in 0..<10 { await Task.yield() }
         #expect(data.phase.kind == .empty)
         try await bucket.load()
-        if case .result(.success(7))? = await received.next() {} else {
+        if case .available(7)? = (await received.next())?.value {} else {
             Issue.record("The initial snapshot must be the first update")
         }
         if case .available(7) = data.latestValue {} else { Issue.record("Expected direct bucket value") }
 
         await data.reload()
-        if case .result(.success(7))? = await received.next() {} else {
+        if case .available(7)? = (await received.next())?.value {} else {
             Issue.record("A failed refresh must deliver the retained value to Ensemble")
         }
         #expect(bucket.loadError is Failure)
         if case .success = data.phase {} else { Issue.record("The refresh must leave ViewData successful") }
         try await bucket.load()
-        #expect(bucket.value == 7)
+        #expect(bucket.value == .available(7))
         #expect(bucket.loadError is Failure)
 
         let (failureGate, allowFailure) = AsyncStream<Void>.makeStream()
         let edit = Task {
             try await bucket.mutate { mutation in
-                try await mutation.update { _ in 8 } remote: {
+                try await mutation.update { _ in .available(8) } remote: {
                     for await _ in failureGate {}
                     throw Failure.edit
                 }
             }
         }
-        if case .result(.success(8))? = await received.next() {} else {
+        if case .available(8)? = (await received.next())?.value {} else {
             Issue.record("Expected Ensemble to receive the optimistic value")
         }
         allowFailure.finish()
         await #expect(throws: Failure.edit) { try await edit.value }
-        if case .result(.success(7))? = await received.next() {} else {
+        if case .available(7)? = (await received.next())?.value {} else {
             Issue.record("Expected Ensemble to receive the restored value")
         }
         if case .available(7) = data.latestValue {} else { Issue.record("Expected the restored presentation") }
@@ -63,19 +63,19 @@ struct IntegrationTests {
         let lateData = lateModel.data
         var lateUpdates = lateModel.updates.makeAsyncIterator()
         lateData.connect()
-        if case .result(.success(7))? = await lateUpdates.next() {} else {
+        if case .available(7)? = (await lateUpdates.next())?.value {} else {
             Issue.record("A late binding must receive the retained value")
         }
         if case .available(7) = lateData.latestValue {} else { Issue.record("Expected late ViewData to show data") }
 
         try await bucket.reset()
-        guard case .reset? = await received.next() else {
+        guard let update = await received.next(), case .unavailable = update.value, update.error == nil else {
             Issue.record("Expected reset from direct bucket iteration")
             return
         }
         if case .unavailable = data.latestValue {} else { Issue.record("Expected reset to clear data") }
         await data.reload()
-        if case .result(.failure)? = await received.next() {} else {
+        if let update = await received.next(), case .unavailable = update.value, update.error != nil {} else {
             Issue.record("A refresh with no snapshot must still deliver failure")
         }
         if case .failure = data.phase {} else { Issue.record("Expected failure without a snapshot") }
@@ -84,12 +84,12 @@ struct IntegrationTests {
     @MainActor @Test func retainedBucketInComposition() async throws {
         let bucket = Bucket(
             Key<Int>("ensemble.required"),
-            local: .inMemory(initialValue: 7),
+            local: .inMemory(initialValue: .available(7)),
             remote: RemoteSource { throw Failure.test }
         )
         try await bucket.load()
         let sibling = Source()
-        sibling.update = .result(.success(1))
+        sibling.update = .init(value: .available(1))
         let composition = Composition {
             Input(bucket)
             Input(sibling)
@@ -104,9 +104,9 @@ struct IntegrationTests {
         let aggregate = composition.error as? CompositionError
         #expect(aggregate?.errors.count == 1)
         #expect(aggregate?.errors.first is Failure)
-        sibling.update = .result(.success(2))
+        sibling.update = .init(value: .available(2))
         while let update = await received.next() {
-            guard case .result(.success(let value)) = update else {
+            guard case .available(let value) = update.value else {
                 Issue.record("The composed binding must stay successful after the refresh")
                 return
             }
@@ -123,7 +123,7 @@ struct IntegrationTests {
                 [NamedEntry]()
             } loadEntry: { id in NamedEntry(id: id, name: try await service.name(id)) }
         )
-        let posts = Bucket(Key<[Int]>("ensemble.posts"), local: .inMemory(initialValue: [1]))
+        let posts = Bucket(Key<[Int]>("ensemble.posts"), local: .inMemory(initialValue: .available([1])))
         let child = Composition {
             Input(posts).resolving(\.self, from: names)
         } transform: { $0.related[1]?.name ?? "" }
@@ -135,27 +135,27 @@ struct IntegrationTests {
 
         await composition.load()
         while let update = await received.next() {
-            if case .result(.success("name-1")) = update { break }
+            if case .available("name-1") = update.value { break }
         }
         if case .available("name-1") = data.latestValue {} else { Issue.record("Expected resolved name") }
 
         try await names.reset()
         while let update = await received.next() {
-            if case .reset = update { break }
+            if case .unavailable = update.value, update.error == nil { break }
         }
         if case .unavailable = data.latestValue {} else { Issue.record("Reset relationships must clear retained data") }
 
         await service.setFailure(true)
         await composition.load()
         while let update = await received.next() {
-            if case .result(.failure) = update { break }
+            if case .unavailable = update.value, update.error != nil { break }
         }
         if case .failure = data.phase {} else { Issue.record("Expected failure phase") }
 
         await service.setFailure(false)
         await composition.load()
         while let update = await received.next() {
-            if case .result(.success("name-1")) = update { break }
+            if case .available("name-1") = update.value { break }
         }
         if case .available("name-1") = data.latestValue {} else { Issue.record("Relationship retry must recover") }
     }
@@ -174,8 +174,8 @@ struct IntegrationTests {
             Input(middle)
         } transform: { $0 + 0 }
         let model = Consumer(composition) {
-            a.update = .result(.success(10))
-            b.update = .result(.success(20))
+            a.update = .init(value: .available(10))
+            b.update = .init(value: .available(20))
         }
         let data = model.data
         var received = model.updates.makeAsyncIterator()
@@ -187,22 +187,22 @@ struct IntegrationTests {
         await data.reload()
         // Wait for the observed values to reach the binding.
         while let update = await received.next() {
-            if case .result(.success(30)) = update { break }
+            if case .available(30) = update.value { break }
         }
         if case .available(30) = data.latestValue {} else { Issue.record("Expected loaded data") }
-        a.update = .reset
-        b.update = .result(.failure(Failure.test))
+        a.update = .init(value: .unavailable)
+        b.update = .init(value: .unavailable, error: Failure.test)
         while let update = await received.next() {
-            if case .reset = update { break }
+            if case .unavailable = update.value, update.error == nil { break }
         }
         while let update = await received.next() {
-            if case .result(.failure) = update { break }
+            if case .unavailable = update.value, update.error != nil { break }
         }
         if case .unavailable = data.latestValue {} else { Issue.record("Failure must not retain reset data") }
         if case .failure = data.phase {} else { Issue.record("Expected failure phase") }
         await data.reload()
         while let update = await received.next() {
-            if case .result(.success(30)) = update { break }
+            if case .available(30) = update.value { break }
         }
         if case .available(30) = data.latestValue {} else { Issue.record("Retry must recover") }
     }
@@ -219,9 +219,15 @@ private final class Consumer<Source: AsyncSequence, Value: Sendable> where Sourc
         make: { (model: Self) in model.source },
         refresh: { model, _ in await model.refresh() },
         receive: { model, update, sink in
-            switch update {
-            case .result(let result): sink.receive(result)
-            case .reset: sink.reset()
+            switch update.value {
+            case .available(let value):
+                sink.receive(Result<Value, any Error>.success(value))
+            case .unavailable:
+                if let error = update.error {
+                    sink.receive(Result<Value, any Error>.failure(error))
+                } else {
+                    sink.reset()
+                }
             }
             model.observed.yield(update)
         }
@@ -262,7 +268,7 @@ extension IntegrationTests {
         let data = model.data
         var received = model.updates.makeAsyncIterator()
         data.connect()
-        guard case .result(.failure)? = await received.next() else {
+        guard let first = await received.next(), case .unavailable = first.value, first.error != nil else {
             Issue.record("Expected the initial partition failure")
             return
         }
@@ -275,7 +281,7 @@ extension IntegrationTests {
 
         await remote.completeRetry()
         await reload.value
-        guard case .result(.success(9))? = await received.next() else {
+        guard case .available(9)? = (await received.next())?.value else {
             Issue.record("Expected success without a reset or repeated failure during the retry")
             return
         }
@@ -285,7 +291,7 @@ extension IntegrationTests {
         try await partition.reset()
         var update: Update<Int>?
         repeat { update = await received.next() } while isSuccess(update)
-        guard case .reset? = update else {
+        guard let update = update, case .unavailable = update.value, update.error == nil else {
             Issue.record("Expected a reset after clearing the partition")
             return
         }
@@ -293,7 +299,7 @@ extension IntegrationTests {
     }
 
     private func isSuccess(_ update: Update<Int>?) -> Bool {
-        if case .result(.success)? = update { return true }
+        if case .available? = update?.value { return true }
         return false
     }
 }

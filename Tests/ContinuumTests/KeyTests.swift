@@ -39,24 +39,24 @@ struct KeyTests {
         #expect(posts.namespace == "posts")
         #expect(posts.version == 2)
         #expect(posts.input(for: post) == post.id)
-        #expect(posts.value(for: post.id, in: [post])?.id == post.id)
+        #expect(posts.value(for: post.id, in: [post]).map(\.id) == .available(post.id))
     }
 
     @Test("Repository requirements use bucket aliases and infer key types at construction")
     func repositoryAliases() async throws {
         let repository: any BucketRepository = AliasRepository()
         try await repository.options.load()
-        #expect(repository.options.value == true)
+        #expect(repository.options.value == .available(true))
         try await repository.optionsByRegion["eu"].load()
-        #expect(repository.optionsByRegion["eu"].value == ["eu"])
+        #expect(repository.optionsByRegion["eu"].value == .available(["eu"]))
         try await repository.cards.load()
-        #expect(repository.cards[1]?.code == "standard")
+        #expect(repository.cards[1].map(\.code) == .available("standard"))
         try await repository.cardsByRegion["eu"].load()
-        #expect(repository.cardsByRegion["eu"][2]?.code == "eu")
+        #expect(repository.cardsByRegion["eu"][2].map(\.code) == .available("eu"))
         try await repository.cardsByCode.load()
-        #expect(repository.cardsByCode["standard"]?.id == 1)
+        #expect(repository.cardsByCode["standard"].map(\.id) == .available(1))
         try await repository.itemsByRegion["eu"].load()
-        #expect(repository.itemsByRegion["eu"]["eu"]?.code == "eu")
+        #expect(repository.itemsByRegion["eu"]["eu"].map(\.code) == .available("eu"))
     }
 
     @Test("Typed bucket aliases preserve operations in repository requirements and partitions")
@@ -80,9 +80,9 @@ struct KeyTests {
         #expect(cards.isLoaded)
         #expect(cards.isEmpty)
         #expect(indexed["eu"].isEmpty)
-        #expect(indexed["us"][1]?.code == "us")
-        #expect(repository.option.value == true)
-        #expect(repository.optionsByRegion["eu"].value == true)
+        #expect(indexed["us"][1].map(\.code) == .available("us"))
+        #expect(repository.option.value == .available(true))
+        #expect(repository.optionsByRegion["eu"].value == .available(true))
     }
 }
 
@@ -149,20 +149,20 @@ private struct MutableAliasRepository: MutableBucketRepository {
     let cards: MutableIdentifiedBucket<Card, CardOperation, RemoteKind.Snapshot> = Bucket(
         IndexedKey("cards"),
         remote: RemoteSource { [Card(id: 1, code: "standard")] },
-        mutate: Mutate { (_: CardOperation) in .update { _ in [] } }
+        mutate: Mutate { (_: CardOperation) in .update { _ in .available([]) } }
     )
     let cardsByRegion: PartitionedMutableIdentifiedBucket<String, Card, CardOperation, RemoteKind.Snapshot> = PartitionedBucket(
         IndexedKey("cards-by-region"),
         partitionedBy: String.self,
         remote: { region in RemoteSource { [Card(id: 1, code: region)] } },
-        mutate: { _ in Mutate { (_: CardOperation) in .update { _ in [] } } }
+        mutate: { _ in Mutate { (_: CardOperation) in .update { _ in .available([]) } } }
     )
     let option: MutableValueBucket<Bool, OptionOperation, RemoteKind.Snapshot> = Bucket(
         Key("option"),
         remote: RemoteSource { false },
         mutate: Mutate { (operation: OptionOperation) in
             switch operation {
-            case let .set(value): return .update { _ in value }
+            case let .set(value): return .update { _ in .available(value) }
             }
         }
     )
@@ -173,7 +173,7 @@ private struct MutableAliasRepository: MutableBucketRepository {
         mutate: { _ in
             Mutate { (operation: OptionOperation) in
                 switch operation {
-                case let .set(value): return .update { _ in value }
+                case let .set(value): return .update { _ in .available(value) }
                 }
             }
         }

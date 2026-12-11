@@ -5,7 +5,7 @@ import Testing
 nonisolated struct IsolationTests {
     @Test("Value and source APIs remain usable away from the main actor")
     func nonisolatedValues() async {
-        let source = LocalSource<Key<Int>>.inMemory(initialValue: 42)
+        let source = LocalSource<Key<Int>>.inMemory(initialValue: .available(42))
         let (state, pagination) = await MainActor.run {
             let bucket = Bucket(
                 Key<Int>("isolation"),

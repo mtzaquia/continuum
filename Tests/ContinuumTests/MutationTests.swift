@@ -9,7 +9,7 @@ struct MutationTests {
         let service = CardService()
         let cards = Bucket(
             IndexedKey<Int, Card>("cards"),
-            local: LocalSource { [Card(id: 1, name: "Old"), Card(id: 2, name: "Other")] } persist: {
+            local: LocalSource.optionalFixture { [Card(id: 1, name: "Old"), Card(id: 2, name: "Other")] } persist: {
                 await service.persist($0)
             },
             remote: RemoteSource { [Card]() },
@@ -22,7 +22,7 @@ struct MutationTests {
                         .updated(await service.rename(id, to: name))
                     }
                 case let .terminate(id):
-                    return .update { $0.filter { $0.id != id } } remote: {
+                    return .update { .available($0.filter { $0.id != id }) } remote: {
                         try Task.checkCancellation()
                         await service.terminate(id)
                         return .acknowledged
@@ -68,7 +68,7 @@ struct MutationTests {
         let replacement = Card(id: destination, name: "Replacement")
         let cards = Bucket(
             IndexedKey<Int, Card>("ordered-indexed-edit"),
-            local: LocalSource { initial } persist: { await service.persist($0) },
+            local: LocalSource.optionalFixture { initial } persist: { await service.persist($0) },
             mutate: Mutate { (edit: IndexedEdit) in
                 switch edit {
                 case .optimistic:
@@ -86,7 +86,7 @@ struct MutationTests {
 
         let expectedIDs = destination == 99 ? [1, 99, 3, 4] : [1, 3, 4]
         #expect(cards.keys == expectedIDs)
-        #expect(cards[destination] == replacement)
+        #expect(cards[destination] == .available(replacement))
         let persistedIDs: [[Int]] = await service.events.compactMap { event in
             guard case .persist(let snapshot) = event else { return nil }
             return snapshot?.map(\.id)
@@ -96,17 +96,17 @@ struct MutationTests {
 
     @Test("A returned optional nil is an established snapshot")
     func optionalServerSnapshot() async throws {
-        let bucket = Bucket(Key<Int?>("optional-response"), local: LocalSource.testStore { .some(1) })
+        let bucket = Bucket(Key<Int?>("optional-response"), local: LocalSource.availabilityFixture { .available(1) })
         try await bucket.load()
 
         try await bucket.mutate { mutation in
-            try await mutation.update { _ in .some(2) } remote: {
-                .updated(nil)
+            try await mutation.update { _ in .available(2) } remote: {
+                .updated(.available(nil))
             }
         }
 
         #expect(bucket.isLoaded)
-        guard case .result(.success(nil)) = bucket.latest else {
+        guard case .available(nil) = bucket.latest.value else {
             Issue.record("Expected the server's nil value as a successful snapshot")
             return
         }
@@ -124,23 +124,23 @@ struct MutationTests {
         let composition = Composition { Input(bucket) } transform: { $0 }
 
         try await bucket.mutate { mutation in
-            try await mutation.update { _ in 2 }
+            try await mutation.update { _ in .available(2) }
         }
         #expect(bucket.loadError as? Failure == .refresh)
-        #expect(bucket.value == 2)
+        #expect(bucket.value == .available(2))
 
         await #expect(throws: Failure.edit) {
             try await bucket.mutate { mutation in
-                try await mutation.update { _ in 3 } remote: {
-                    #expect(bucket.value == 3)
+                try await mutation.update { _ in .available(3) } remote: {
+                    #expect(bucket.value == .available(3))
                     #expect(bucket.loadError as? Failure == .refresh)
                     throw Failure.edit
                 }
             }
         }
 
-        #expect(bucket.value == 2)
-        #expect(bucket.state.loadError as? Failure == .refresh)
+        #expect(bucket.value == .available(2))
+        #expect(bucket.latest.error as? Failure == .refresh)
         #expect((composition.error as? CompositionError)?.errors.first as? Failure == .refresh)
     }
 
@@ -151,7 +151,7 @@ struct MutationTests {
         let (writes, recordedWrite) = AsyncStream<Int?>.makeStream()
         let bucket = Bucket(
             Key<Int>("confirmed-write"),
-            local: LocalSource { 1 } persist: { value in
+            local: LocalSource.optionalFixture { 1 } persist: { value in
                 recordedWrite.yield(value)
                 guard value == 3 else { return }
                 didStartWrite.finish()
@@ -161,9 +161,9 @@ struct MutationTests {
             remote: RemoteSource { throw Failure.refresh },
             mutate: Mutate { (_: CardOperation) in
                 if optimistic {
-                    return .update { _ in 2 } remote: { .updated(3) }
+                    return .update { _ in .available(2) } remote: { .updated(.available(3)) }
                 }
-                return .remote { 3 } apply: { _, response in .update(response) }
+                return .remote { 3 } apply: { _, response in .update(.available(response)) }
             }
         )
         try await bucket.load()
@@ -171,7 +171,7 @@ struct MutationTests {
 
         let mutation = Task { try await bucket.mutate(.request) }
         for await _ in writing {}
-        #expect(bucket.value == 3)
+        #expect(bucket.value == .available(3))
         let (updates, observedUpdate) = AsyncStream<Void>.makeStream()
         withObservationTracking {
             _ = bucket.latest
@@ -188,7 +188,7 @@ struct MutationTests {
         default:
             Issue.record("Expected the persistence outcome to match the confirmed write")
         }
-        #expect(bucket.value == 3)
+        #expect(bucket.value == .available(3))
         #expect(bucket.loadError as? Failure == .refresh)
         observedUpdate.finish()
         var updatesIterator = updates.makeAsyncIterator()
@@ -200,7 +200,7 @@ struct MutationTests {
         #expect(snapshots == (optimistic ? [2, 3] : [3]))
         if fails {
             try await bucket.load()
-            #expect(bucket.value == 3)
+            #expect(bucket.value == .available(3))
             #expect(bucket.loadError as? Failure == .refresh)
         }
     }
@@ -208,11 +208,11 @@ struct MutationTests {
     @Test("A failed confirmed write protects the edit or clear from local reads", arguments: [false, true])
     func failedConfirmationProtectsPublication(clear: Bool) async throws {
         let store = ConfirmationStore()
-        let confirmed: Int? = clear ? nil : 2
+        let confirmed: Availability<Int> = clear ? .unavailable : .available(2)
         let bucket = Bucket(
             Key<Int>("unpersisted-confirmation"),
-            local: LocalSource { await store.value } persist: { try await store.write($0) },
-            mutate: Mutate { (value: Int?) in
+            local: LocalSource.optionalFixture { await store.value } persist: { try await store.write($0) },
+            mutate: Mutate { (value: Availability<Int>) in
                 .remote {
                     await store.setRejectWrites(true)
                     return value
@@ -222,7 +222,7 @@ struct MutationTests {
             }
         )
         try await bucket.load()
-        #expect(bucket.value == 1)
+        #expect(bucket.value == .available(1))
 
         guard case .completedWithPersistenceFailure(let error) = try await bucket.mutate(confirmed) else {
             Issue.record("Expected a confirmed write failure")
@@ -238,7 +238,7 @@ struct MutationTests {
         #expect(bucket.value == confirmed)
         #expect(bucket.loadError == nil)
         if clear {
-            guard case .reset = bucket.latest else {
+            guard case .unavailable = bucket.latest.value, bucket.latest.error == nil else {
                 Issue.record("Expected the confirmed clear to remain published")
                 return
             }
@@ -254,8 +254,8 @@ struct MutationTests {
         #expect(await store.value == nil)
         try await store.write(4)
         try await bucket.load()
-        #expect(bucket.value == 4)
-        #expect(bucket.value == 4)
+        #expect(bucket.value == .available(4))
+        #expect(bucket.value == .available(4))
     }
 
     @Test("Rollback preserves an unpersisted confirmation until a later write succeeds")
@@ -263,13 +263,13 @@ struct MutationTests {
         let store = ConfirmationStore()
         let bucket = Bucket(
             Key<Int>("unpersisted-confirmation-rollback"),
-            local: LocalSource { await store.value } persist: { try await store.write($0) }
+            local: LocalSource.optionalFixture { await store.value } persist: { try await store.write($0) }
         )
         try await bucket.load()
         let confirmation = try await bucket.mutate { mutation in
-            try await mutation.update { _ in 2 } remote: {
+            try await mutation.update { _ in .available(2) } remote: {
                 await store.setRejectWrites(true)
-                return .updated(3)
+                return .updated(.available(3))
             }
         }
         guard case .completedWithPersistenceFailure = confirmation else {
@@ -277,27 +277,27 @@ struct MutationTests {
             return
         }
         try await bucket.load()
-        #expect(bucket.value == 3)
+        #expect(bucket.value == .available(3))
         #expect(await store.value == 2)
 
         await store.setRejectWrites(false)
         await #expect(throws: Failure.edit) {
             try await bucket.mutate { mutation in
-                try await mutation.update { $0 + 1 } remote: { throw Failure.edit }
+                try await mutation.update { .available($0 + 1) } remote: { throw Failure.edit }
             }
         }
         #expect(await store.value == 2)
         try await bucket.load()
-        #expect(bucket.value == 3)
+        #expect(bucket.value == .available(3))
 
         try await bucket.mutate { mutation in
-            try await mutation.update { $0 + 1 }
+            try await mutation.update { .available($0 + 1) }
         }
         #expect(await store.value == 4)
         try await store.write(5)
         try await bucket.load()
-        #expect(bucket.value == 5)
-        #expect(bucket.value == 5)
+        #expect(bucket.value == .available(5))
+        #expect(bucket.value == .available(5))
     }
 
     @Test("A remote refresh keeps the confirmed edit visible until its snapshot is stored",
@@ -311,7 +311,7 @@ struct MutationTests {
         let bucket = Bucket(
             Key<Int>("unpersisted-confirmation-refresh"),
             staleAfter: .zero,
-            local: LocalSource { await store.value } persist: { try await store.write($0) },
+            local: LocalSource.optionalFixture { await store.value } persist: { try await store.write($0) },
             remote: RemoteSource {
                 didStartLoad.finish()
                 for await _ in resume {}
@@ -322,7 +322,7 @@ struct MutationTests {
                     await store.setRejectWrites(true)
                     return 2
                 } apply: { _, response in
-                    .update(response)
+                    .update(.available(response))
                 }
             }
         )
@@ -335,17 +335,17 @@ struct MutationTests {
         await store.setRejectWrites(false)
         let refresh = Task { try await bucket.load(using: policy) }
         for await _ in loading {}
-        #expect(bucket.value == 2)
+        #expect(bucket.value == .available(2))
         #expect(await store.value == 1)
         allowLoadToFinish.finish()
         try await refresh.value
-        #expect(bucket.value == 3)
+        #expect(bucket.value == .available(3))
         #expect(await store.value == 3)
 
         try await store.write(4)
         try await bucket.load(using: .local)
-        #expect(bucket.value == 4)
-        #expect(bucket.value == 4)
+        #expect(bucket.value == .available(4))
+        #expect(bucket.value == .available(4))
     }
 
     @Test("A later failure rolls back only unconfirmed edits in a live handler")
@@ -356,11 +356,11 @@ struct MutationTests {
         let mutate: @MainActor (@escaping MutationAction<Key<Int>>) async throws -> Void = bucket.mutate
         await #expect(throws: Failure.edit) {
             try await mutate { mutation in
-                try await mutation.update { _ in 2 } remote: { .acknowledged }
-                try await mutation.update { _ in 3 } remote: { throw Failure.edit }
+                try await mutation.update { _ in .available(2) } remote: { .acknowledged }
+                try await mutation.update { _ in .available(3) } remote: { throw Failure.edit }
             }
         }
-        #expect(bucket.value == 2)
+        #expect(bucket.value == .available(2))
     }
 
     @Test("A no-change plan lets an active load publish and persist its result")
@@ -372,7 +372,7 @@ struct MutationTests {
 
         let bucket = Bucket(
             Key<Int>("no-change-plan"),
-            local: LocalSource { 1 } persist: { recordedWrite.yield($0) },
+            local: LocalSource.optionalFixture { 1 } persist: { recordedWrite.yield($0) },
             remote: RemoteSource {
                 didStartLoad.finish()
                 for await _ in resume {}
@@ -389,11 +389,11 @@ struct MutationTests {
             return
         }
         #expect(bucket.isLoading)
-        #expect(bucket.value == 1)
+        #expect(bucket.value == .available(1))
 
         allowLoadToFinish.finish()
         try await load.value
-        #expect(bucket.value == 2)
+        #expect(bucket.value == .available(2))
         recordedWrite.finish()
         var snapshots: [Int?] = []
         for await snapshot in writes { snapshots.append(snapshot) }
@@ -406,10 +406,10 @@ struct MutationTests {
         let original = Card(id: 1, name: "Original")
         let bucket = Bucket(
             Key<[Card]>("skip-or-clear"),
-            local: LocalSource { [original] } persist: { await service.persist($0) },
+            local: LocalSource.optionalFixture { [original] } persist: { await service.persist($0) },
             mutate: Mutate { (clear: Bool) in
                 .remote { await service.request() } apply: { _, _ in
-                    clear ? .update(nil) : .noChange
+                    clear ? .update(.unavailable) : .noChange
                 }
             }
         )
@@ -425,7 +425,7 @@ struct MutationTests {
             Issue.record("Expected the remote request to complete without a local edit")
             return
         }
-        #expect(bucket.value == [original])
+        #expect(bucket.value == .available([original]))
         #expect(await service.events == [.request])
         observedUpdate.finish()
         var iterator = updates.makeAsyncIterator()
@@ -448,11 +448,11 @@ struct MutationTests {
             mutate: Mutate { (clear: SnapshotClear) in
                 switch clear {
                 case .local:
-                    .update { _ in nil }
+                    .update { _ in .unavailable }
                 case .acknowledged:
-                    .update { _ in nil } remote: { .acknowledged }
+                    .update { _ in .unavailable } remote: { .acknowledged }
                 case .remoteFirst:
-                    .remote {} apply: { _, _ in .update(nil) }
+                    .remote {} apply: { _, _ in .update(.unavailable) }
                 }
             }
         )
@@ -487,11 +487,11 @@ struct MutationTests {
                 Page(values: [cursor], next: nil)
             },
             mutate: Mutate { (reject: Bool) in
-                .update { _ in nil } remote: {
+                .update { _ in .unavailable } remote: {
                     didStartRequest.finish()
                     for await _ in resume {}
                     if reject { throw Failure.edit }
-                    return .updated([3])
+                    return .updated(.available([3]))
                 }
             }
         )
@@ -522,7 +522,7 @@ struct MutationTests {
                 Mutate { (operation: LabelOperation) in
                     switch operation {
                     case let .append(suffix):
-                        return .update { $0 + suffix }
+                        return .update { .available($0 + suffix) }
                     }
                 }
             }
@@ -531,8 +531,8 @@ struct MutationTests {
         try await bucket["second"].load()
 
         try await bucket["first"].mutate(.append("!"))
-        #expect(bucket["first"].value == "first!")
-        #expect(bucket["second"].value == "second")
+        #expect(bucket["first"].value == .available("first!"))
+        #expect(bucket["second"].value == .available("second"))
     }
 
     @Test("Remote-first entry edits apply only a successful response owned by the bucket")
@@ -543,7 +543,7 @@ struct MutationTests {
         let original = Card(id: 1, name: "Original")
         let bucket = Bucket(
             IndexedKey<Int, Card>("remote-first-entry"),
-            local: LocalSource { [original] } persist: { await service.persist($0) },
+            local: LocalSource.optionalFixture { [original] } persist: { await service.persist($0) },
             mutate: Mutate { (operation: ConfirmedRename) in
                 return .remote(id: operation.id) {
                     if operation.reject { throw Failure.edit }

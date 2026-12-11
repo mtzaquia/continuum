@@ -11,7 +11,7 @@ The pagination mode determines how `RemoteSource` applies a page. The source's t
 
 A successful full remote load replaces the snapshot with the first page and establishes new cursors. Use `load(using: .remote)` to force a restart. A plain `load()` can reuse cached data and keep the current cursors.
 
-A local cache hit alone does not establish remote navigation. Until a remote first page succeeds, a navigation request throws `initialPageNotLoaded`.
+A local cache hit alone does not establish remote navigation. Until a remote first page succeeds, a navigation request throws `initialPageNotLoaded` directly to the caller. The current snapshot and load error remain in place.
 
 ## Append pages to a list
 

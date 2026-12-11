@@ -33,11 +33,9 @@ public struct Input<Value: Sendable> {
     public init(_ source: any UpdateSource<Value>, loads: Bool = true) {
         let resetSource = source as? any CompositionResetSource
         read = {
-            let outcome = source.latest
-            return .init(outcome: outcome, resetRevision: resetSource?.resetRevision ?? 0, reportedFailures: {
+            .init(value: source.availability, resetRevision: resetSource?.resetRevision ?? 0, errors: {
                 if let child = source as? Composition<Value> { return child.underlyingErrors }
-                if case .result(.failure) = outcome { return nil }
-                return source.error.map { [$0] }
+                return source.error.map { [$0] } ?? []
             })
         }
         loadSource = loads ? (source as? any LoadableSource ?? ExternalSourceLoad(source)) : nil
@@ -45,7 +43,7 @@ public struct Input<Value: Sendable> {
 
     /// Reads an observable expression. A domain `nil` is an available value.
     public init(_ read: @escaping @MainActor () -> Value) {
-        self.init(read: { .init(outcome: .result(.success(read()))) })
+        self.init(read: { .init(value: .available(read())) })
     }
 
     init(
@@ -64,17 +62,21 @@ public struct Input<Value: Sendable> {
 
     /// Relaxes an optional snapshot while keeping a single optional layer.
     public func optional<Wrapped: Sendable>() -> Input<Wrapped?> where Value == Wrapped? {
-        optional { $0 ?? nil }
+        optional { $0 }
     }
 
     private func optional<Wrapped: Sendable>(
-        _ flatten: @escaping @MainActor (Value?) -> Wrapped?
+        _ wrap: @escaping @MainActor (Value) -> Wrapped?
     ) -> Input<Wrapped?> {
         Input<Wrapped?>(read: {
             let state = read()
+            let value: Wrapped? = switch state.value {
+            case .available(let value): wrap(value)
+            case .unavailable: nil
+            }
             return .init(
-                outcome: .result(.success(flatten(state.outcome.snapshot))),
-                reportedFailures: { state.errors() }
+                value: .available(value),
+                errors: state.errors
             )
         }, loadSource: loadSource)
     }

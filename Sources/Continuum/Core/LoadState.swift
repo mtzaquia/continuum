@@ -22,9 +22,7 @@
 
 /// The current loading state of one atomic data bucket.
 ///
-/// Loading, established-snapshot state, and the latest load error are
-/// independent. A refresh can therefore fail while
-/// ``isLoaded`` remains `true`.
+/// Full snapshot loading progress and whether a snapshot is established.
 public struct LoadState: Sendable {
     /// Whether a full snapshot load is active.
     public let isLoading: Bool
@@ -34,19 +32,8 @@ public struct LoadState: Sendable {
     /// A successfully loaded empty indexed snapshot sets this value to `true`.
     public let isLoaded: Bool
 
-    /// The latest snapshot or page load failure, including persistence errors.
-    ///
-    /// A snapshot or page load retains the previous error until it settles.
-    /// Cached memory hits and entry loads preserve it. Reset clears it.
-    public let loadError: (any Error)?
-
-    init(
-        isLoading: Bool = false,
-        isLoaded: Bool = false,
-        loadError: (any Error)? = nil
-    ) {
+    init(isLoading: Bool = false, isLoaded: Bool = false) {
         self.isLoading = isLoading
         self.isLoaded = isLoaded
-        self.loadError = loadError
     }
 }

@@ -38,18 +38,18 @@ struct BucketTests {
     func singletonMemory() async throws {
         let count = Bucket(TestData.count, local: LocalSource.testStore { 0 })
 
-        #expect(count.value == nil)
+        #expect(count.value == .unavailable)
         #expect(count.isLoaded == false)
 
         try await count.load()
         try await count.put(3)
 
-        #expect(count.value == 3)
+        #expect(count.value == .available(3))
         #expect(count.isLoaded)
 
         try await count.delete()
 
-        #expect(count.value == nil)
+        #expect(count.value == .unavailable)
         #expect(count.isLoaded == false)
     }
 
@@ -76,7 +76,7 @@ struct BucketTests {
         try await labels.load()
         var updates = labels.makeAsyncIterator()
 
-        guard case .result(.success(let snapshot))? = await updates.next() else {
+        guard case .available(let snapshot)? = (await updates.next())?.value else {
             Issue.record("Expected the established snapshot")
             return
         }
@@ -92,7 +92,7 @@ struct BucketTests {
 
         try await labels.reset()
 
-        guard case .reset? = await updates.next() else {
+        guard let update = await updates.next(), case .unavailable = update.value, update.error == nil else {
             Issue.record("Expected reset")
             return
         }
@@ -105,8 +105,8 @@ struct BucketTests {
 
         try await labels.load()
 
-        #expect(labels[7] == label)
-        #expect(labels.value(for: 7) == label)
+        #expect(labels[7] == .available(label))
+        #expect(labels.value(for: 7) == .available(label))
     }
 
     @Test("Removing the final indexed value emits loaded empty")
@@ -120,7 +120,7 @@ struct BucketTests {
 
         #expect(labels.isLoaded)
         #expect(labels.isEmpty)
-        guard case .result(.success(let snapshot))? = await updates.next() else {
+        guard case .available(let snapshot)? = (await updates.next())?.value else {
             Issue.record("Expected a successful empty snapshot")
             return
         }
@@ -134,8 +134,8 @@ struct BucketTests {
         try await count.load()
         let value = count.value
 
-        #expect(value == 42)
-        #expect(count.value == 42)
+        #expect(value == .available(42))
+        #expect(count.value == .available(42))
         #expect(count.isLoaded)
     }
 
@@ -156,7 +156,7 @@ struct BucketTests {
 
         #expect(snapshot?.map(\.id) == [2, 1])
         #expect(labels.keys == [2, 1])
-        #expect(labels[1]?.text == "one")
+        #expect(labels[1].map(\.text) == .available("one"))
         #expect(labels.isLoaded)
     }
 
@@ -189,14 +189,14 @@ struct BucketTests {
         try await buying.load()
 
         #expect(buying.isLoaded)
-        #expect(buying[1]?.text == "buy")
+        #expect(buying[1].map(\.text) == .available("buy"))
         #expect(selling.isLoaded == false)
         #expect(selling.values.isEmpty)
 
         try await selling.load()
 
         #expect(selling.isLoaded)
-        #expect(selling[2]?.text == "sell")
+        #expect(selling[2].map(\.text) == .available("sell"))
         #expect(await requested.value(for: .buy) == 1)
         #expect(await requested.value(for: .sell) == 1)
     }
@@ -218,7 +218,7 @@ struct BucketTests {
         _ = await buyingUpdates.next()
         try await buying.reset()
 
-        guard case .reset? = await buyingUpdates.next() else {
+        guard let update = await buyingUpdates.next(), case .unavailable = update.value, update.error == nil else {
             Issue.record("Expected the selected partition to reset")
             return
         }
@@ -248,7 +248,7 @@ struct BucketTests {
         try await labels.load()
         try await subscription.load()
 
-        guard case .result(.success(let value))? = await updates.next() else {
+        guard case .available(let value)? = (await updates.next())?.value else {
             Issue.record("Expected the combined value")
             return
         }
@@ -256,7 +256,7 @@ struct BucketTests {
 
         try await labels.reset()
 
-        guard case .reset? = await updates.next() else {
+        guard let update = await updates.next(), case .unavailable = update.value, update.error == nil else {
             Issue.record("Expected the combined stream to reset")
             return
         }
@@ -295,7 +295,7 @@ struct BucketTests {
         )
         _ = try await refresh.value
 
-        guard case .result(.success(let snapshot))? = await updates.next() else {
+        guard case .available(let snapshot)? = (await updates.next())?.value else {
             Issue.record("Expected the refreshed snapshot")
             return
         }
@@ -331,14 +331,14 @@ struct BucketTests {
         try await labels[.buy].put(Label(id: 1, text: "buy"))
         try await labels[.sell].put(Label(id: 1, text: "sell"))
 
-        #expect(labels[.buy][1]?.text == "buy")
-        #expect(labels[.sell][1]?.text == "sell")
+        #expect(labels[.buy][1].map(\.text) == .available("buy"))
+        #expect(labels[.sell][1].map(\.text) == .available("sell"))
 
         try await labels[.buy].delete(1)
 
         #expect(labels[.buy].isLoaded)
         #expect(labels[.buy].isEmpty)
-        #expect(labels[.sell][1]?.text == "sell")
+        #expect(labels[.sell][1].map(\.text) == .available("sell"))
     }
 
     @Test("Loads coalesce within a partition but not across partitions")
@@ -391,7 +391,7 @@ struct BucketTests {
         let writes = SnapshotRecorder<[Label]>()
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 []
             } persist: { snapshot in
                 await writes.record(snapshot)
@@ -423,7 +423,7 @@ struct BucketTests {
         let authoritative = Label(id: 1, text: "published")
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 []
             } persist: { snapshot in
                 await calls.record("local")
@@ -434,10 +434,10 @@ struct BucketTests {
         try await labels.load()
 
         try await labels.mutate { mutation in
-            try await mutation.update { _ in [submitted] } remote: {
+            try await mutation.update { _ in .available([submitted]) } remote: {
                 await remoteStores.record(submitted)
                 await calls.record("remote store")
-                return .updated([authoritative])
+                return .updated(.available([authoritative]))
             }
         }
 
@@ -447,7 +447,7 @@ struct BucketTests {
         #expect(await writes.snapshots == [[submitted], [authoritative]])
 
         try await labels.mutate { mutation in
-            try await mutation.update { $0.filter { $0.id != authoritative.id } } remote: {
+            try await mutation.update { .available($0.filter { $0.id != authoritative.id }) } remote: {
                 await calls.record("remote remove")
                 return .acknowledged
             }
@@ -471,7 +471,7 @@ struct BucketTests {
         let writes = SnapshotRecorder<[Label]>()
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 []
             } persist: { snapshot in
                 await writes.record(snapshot)
@@ -481,11 +481,11 @@ struct BucketTests {
         try await labels.load()
         let mutation = Task {
             try await labels.mutate { mutation in
-                try await mutation.update { _ in [Label(id: 1, text: "draft")] } remote: {
+                try await mutation.update { _ in .available([Label(id: 1, text: "draft")]) } remote: {
                     let response = await remoteStore.load()
                     try Task.checkCancellation()
                     if fails { throw TestError.failed }
-                    return .updated([response])
+                    return .updated(.available([response]))
                 }
             }
         }
@@ -536,8 +536,8 @@ struct BucketTests {
         }
 
         #expect(labels.keys == [2])
-        #expect(labels[1] == nil)
-        #expect(labels[2]?.text == "created")
+        #expect(labels[1] == .unavailable)
+        #expect(labels[2].map(\.text) == .available("created"))
     }
 
     @Test("A remote acknowledgment retains the optimistic value")
@@ -548,23 +548,23 @@ struct BucketTests {
         try await count.load()
 
         try await count.mutate { mutation in
-            try await mutation.update { _ in 3 } remote: {
+            try await mutation.update { _ in .available(3) } remote: {
                 await stored.record(3)
                 return .acknowledged
             }
         }
 
-        #expect(count.value == 3)
+        #expect(count.value == .available(3))
         #expect(await stored.snapshots == [3])
 
         try await count.mutate { mutation in
-            try await mutation.update { _ in nil } remote: {
+            try await mutation.update { _ in .unavailable } remote: {
                 await removed.increment()
                 return .acknowledged
             }
         }
 
-        #expect(count.value == nil)
+        #expect(count.value == .unavailable)
         #expect(count.isLoaded == false)
         #expect(await removed.value == 1)
     }
@@ -576,7 +576,7 @@ struct BucketTests {
         let existing = Label(id: 1, text: "existing")
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 [existing]
             } persist: { snapshot in
                 await writes.record(snapshot)
@@ -587,7 +587,7 @@ struct BucketTests {
 
         let mutation = Task {
             try await labels.mutate { mutation in
-                try await mutation.update { $0 + [Label(id: 2, text: "new")] } remote: {
+                try await mutation.update { .available($0 + [Label(id: 2, text: "new")]) } remote: {
                     _ = await remoteStore.load()
                     throw TestError.failed
                 }
@@ -617,7 +617,7 @@ struct BucketTests {
         #expect(labels.values == [existing])
         #expect(labels.isLoaded)
         #expect(labels.loadError == nil)
-        if case .result(.success(let snapshot)) = labels.latest {
+        if case .available(let snapshot) = labels.latest.value {
             #expect(snapshot == [existing])
         } else { Issue.record("Expected the snapshot restored by rollback") }
     }
@@ -627,7 +627,7 @@ struct BucketTests {
         let writes = SnapshotRecorder<Int>()
         let count = Bucket(
             TestData.count,
-            local: LocalSource { nil } persist: { snapshot in
+            local: LocalSource.optionalFixture { nil } persist: { snapshot in
                 await writes.record(snapshot)
             }
         )
@@ -635,16 +635,16 @@ struct BucketTests {
             try await count.mutate { mutation in
                 try await mutation.update { _ in
                     Issue.record("The local edit should be skipped on an unloaded bucket")
-                    return 1
+                    return .available(1)
                 } remote: {
                     throw TestError.failed
                 }
             }
         }
         #expect(await writes.snapshots.isEmpty)
-        #expect(count.value == nil)
+        #expect(count.value == .unavailable)
         #expect(count.loadError == nil)
-        if case .reset = count.latest {} else { Issue.record("Expected the original unavailable outcome") }
+        if case .unavailable = count.latest.value, count.latest.error == nil {} else { Issue.record("Expected the original unavailable outcome") }
     }
 
     @Test("A failed remote remove rolls back local and memory state")
@@ -654,7 +654,7 @@ struct BucketTests {
         let existing = Label(id: 1, text: "existing")
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 [existing]
             } persist: { snapshot in
                 await writes.record(snapshot)
@@ -665,7 +665,7 @@ struct BucketTests {
 
         let mutation = Task {
             try await labels.mutate { mutation in
-                try await mutation.update { $0.filter { $0.id != existing.id } } remote: {
+                try await mutation.update { .available($0.filter { $0.id != existing.id }) } remote: {
                     await remoteRemove.load()
                     throw TestError.failed
                 }
@@ -694,7 +694,7 @@ struct BucketTests {
         let existing = Label(id: 1, text: "existing")
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 [existing]
             } persist: { _ in
                 await localWrites.increment()
@@ -708,7 +708,7 @@ struct BucketTests {
 
         await #expect(throws: TestError.self) {
             try await labels.mutate { mutation in
-                try await mutation.update { $0 + [Label(id: 2, text: "remote")] } remote: {
+                try await mutation.update { .available($0 + [Label(id: 2, text: "remote")]) } remote: {
                     await remoteStores.increment()
                     return .acknowledged
                 }
@@ -726,7 +726,7 @@ struct BucketTests {
         let writes = SnapshotRecorder<Int>()
         let count = Bucket(
             TestData.count,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 0
             } persist: { snapshot in
                 await writes.record(snapshot)
@@ -749,7 +749,7 @@ struct BucketTests {
         let writes = PersistenceGate<[Label]>()
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 []
             } persist: { snapshot in
                 await writes.persist(snapshot)
@@ -785,7 +785,7 @@ struct BucketTests {
         let writes = SnapshotRecorder<[Label]>()
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 nil
             } persist: { snapshot in
                 await writes.record(snapshot)
@@ -801,40 +801,51 @@ struct BucketTests {
         _ = try await (first, second)
 
         #expect(await writes.snapshots.count == 1)
-        #expect(labels[1]?.text == "remote")
+        #expect(labels[1].map(\.text) == .available("remote"))
     }
 
-    @Test("A persistence failure prevents remote publication")
+    @Test("A first load failure emits unavailability with the error")
     func remotePersistenceFailure() async {
+        let response = SnapshotGate<[Label]>()
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 nil
             } persist: { _ in
                 throw TestError.failed
             },
-            remote: RemoteSource {
-                [Label(id: 1, text: "remote")]
-            }
+            remote: RemoteSource { await response.load() }
         )
 
+        let waitingUpdate = Task {
+            var updates = labels.makeAsyncIterator()
+            return await updates.next()
+        }
+        let loading = Task { try await labels.load() }
+        await response.waitForLoads(1)
+        await response.complete(load: 1, with: [Label(id: 1, text: "remote")])
         await #expect(throws: TestError.self) {
-            try await labels.load()
+            try await loading.value
         }
 
         #expect(labels.isLoaded == false)
         #expect(labels.isEmpty)
         #expect(labels.loadError is TestError)
-        if case .result(.failure(let error)) = labels.latest {
-            #expect(error is TestError)
-        } else { Issue.record("Expected failure before any snapshot is established") }
+        #expect(labels.latest.value == .unavailable)
+        #expect(labels.latest.error is TestError)
+        let failed = await waitingUpdate.value
+        guard case .unavailable? = failed?.value else {
+            Issue.record("Expected an unavailable snapshot on the stream")
+            return
+        }
+        #expect(failed?.error is TestError)
     }
 
     @Test("A remote persistence failure retains an established empty snapshot")
     func remotePersistenceFailureWithSnapshot() async throws {
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource { [Label]() } persist: { _ in throw TestError.failed },
+            local: LocalSource.optionalFixture { [Label]() } persist: { _ in throw TestError.failed },
             remote: RemoteSource { [Label(id: 1, text: "remote")] }
         )
         try await labels.load()
@@ -842,7 +853,7 @@ struct BucketTests {
         await #expect(throws: TestError.self) { try await labels.load(using: .remote) }
         #expect(labels.isLoaded)
         #expect(labels.loadError is TestError)
-        if case .result(.success(let snapshot)) = labels.latest {
+        if case .available(let snapshot) = labels.latest.value {
             #expect(snapshot.isEmpty)
         } else { Issue.record("Expected the empty local snapshot") }
     }
@@ -965,7 +976,7 @@ struct BucketTests {
 
         #expect(snapshot?.map(\.text) == ["remote"])
         #expect(await local.value == 0)
-        #expect(labels[3]?.text == "remote")
+        #expect(labels[3].map(\.text) == .available("remote"))
     }
 
     @Test("Concurrent cached loads share one source flight")
@@ -1068,7 +1079,7 @@ struct BucketTests {
         let remote = SnapshotGate<[Label]>()
         let labels = Bucket(
             TestData.labels,
-            local: .inMemory(initialValue: [Label(id: 1, text: "memory")]),
+            local: .inMemory(initialValue: .available([Label(id: 1, text: "memory")])),
             remote: RemoteSource {
                 await remote.load()
             }
@@ -1085,7 +1096,7 @@ struct BucketTests {
 
         #expect(cached?.map(\.text) == ["memory"])
         #expect(labels.isLoading)
-        #expect(labels[1]?.text == "memory")
+        #expect(labels[1].map(\.text) == .available("memory"))
 
         await remote.complete(
             load: 1,
@@ -1120,7 +1131,7 @@ struct BucketTests {
 
         #expect(labels.isLoaded)
         #expect(labels.isLoading)
-        #expect(labels[1]?.text == "cached")
+        #expect(labels[1].map(\.text) == .available("cached"))
 
         await remote.complete(
             load: 1,
@@ -1153,7 +1164,7 @@ struct BucketTests {
             try await labels.load()
         }
 
-        #expect(labels[1]?.text == "cached")
+        #expect(labels[1].map(\.text) == .available("cached"))
         #expect(labels.isLoaded)
         #expect(labels.isLoading == false)
         #expect(labels.loadError is TestError)
@@ -1176,7 +1187,7 @@ struct BucketTests {
 
         #expect(labels.isLoaded)
         #expect(labels.isLoading == false)
-        #expect(labels[1]?.text == "existing")
+        #expect(labels[1].map(\.text) == .available("existing"))
         #expect(labels.loadError != nil)
     }
 
@@ -1186,7 +1197,7 @@ struct BucketTests {
         let writes = SnapshotRecorder<[Label]>()
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 nil
             } persist: { snapshot in
                 await writes.record(snapshot)
@@ -1263,20 +1274,20 @@ struct BucketTests {
         try await labels.load()
 
         try await labels.mutate { mutation in
-            try await mutation.update { $0 + [Label(id: 2, text: "draft")] } remote: {
+            try await mutation.update { .available($0 + [Label(id: 2, text: "draft")]) } remote: {
                 await calls.record("store 2")
-                return .updated([Label(id: 1, text: "one"), Label(id: 2, text: "remote")])
+                return .updated(.available([Label(id: 1, text: "one"), Label(id: 2, text: "remote")]))
             }
         }
         try await labels.mutate { mutation in
-            try await mutation.update { $0.filter { $0.id != 1 } } remote: {
+            try await mutation.update { .available($0.filter { $0.id != 1 }) } remote: {
                 await calls.record("remove 1")
                 return .acknowledged
             }
         }
 
         #expect(labels.keys == [2])
-        #expect(labels[2]?.text == "remote")
+        #expect(labels[2].map(\.text) == .available("remote"))
         #expect(labels.hasNextPage)
         #expect(await calls.values == ["store 2", "remove 1"])
     }
@@ -1362,7 +1373,7 @@ struct BucketTests {
         #expect(labels.hasNextPage)
         #expect(labels.isLoadingNextPage == false)
         #expect(labels.loadError as? TestError == .failed)
-        #expect(labels.state.loadError as? TestError == .failed)
+        #expect(labels.latest.error as? TestError == .failed)
 
         try await labels.load()
         #expect(labels.hasNextPage)
@@ -1396,7 +1407,7 @@ struct BucketTests {
         let cached = Label(id: 1, text: "local")
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource { await local.load() } persist: { _ in },
+            local: LocalSource.optionalFixture { await local.load() } persist: { _ in },
             remote: RemoteSource { Page(values: [first], next: 2) } nextPage: { _ in
                 try await next.load().get()
             }
@@ -1439,11 +1450,11 @@ struct BucketTests {
 
         #expect(bucket.loadError == nil)
         #expect(bucket.isLoadingNextPage)
-        #expect(bucket.value == [2])
+        #expect(bucket.value == .available([2]))
 
         await next.complete(load: 1, with: Page(values: [3], next: nil, previous: 2))
         try await forward.value
-        #expect(bucket.value == [2, 3])
+        #expect(bucket.value == .available([2, 3]))
         #expect(!bucket.hasNextPage)
     }
 
@@ -1463,32 +1474,32 @@ struct BucketTests {
         )
 
         try await bucket.load()
-        #expect(bucket.value == first)
+        #expect(bucket.value == .available(first))
         try await bucket.loadPrevious()
-        #expect(bucket.value == first)
+        #expect(bucket.value == .available(first))
         try await bucket.loadNext()
-        #expect(bucket.value == second)
+        #expect(bucket.value == .available(second))
         #expect(!bucket.hasNextPage)
         #expect(bucket.hasPreviousPage)
         #expect(bucket.pagination.hasPreviousPage)
         try await bucket.loadNext()
-        #expect(bucket.value == second)
+        #expect(bucket.value == .available(second))
 
         await #expect(throws: TestError.failed) {
             try await bucket.mutate { mutation in
-                try await mutation.update { _ in nil } remote: { throw TestError.failed }
+                try await mutation.update { _ in .unavailable } remote: { throw TestError.failed }
             }
         }
-        #expect(bucket.value == second)
+        #expect(bucket.value == .available(second))
         #expect(bucket.hasPreviousPage)
         #expect(!bucket.hasNextPage)
 
         try await bucket.loadPrevious()
-        #expect(bucket.value == first)
+        #expect(bucket.value == .available(first))
         #expect(bucket.hasNextPage)
         #expect(!bucket.hasPreviousPage)
         try await bucket.loadNext()
-        #expect(bucket.value == second)
+        #expect(bucket.value == .available(second))
         try await bucket.reset()
         #expect(!bucket.hasPreviousPage)
         #expect(!bucket.hasNextPage)
@@ -1500,7 +1511,7 @@ struct BucketTests {
         let writes = SnapshotRecorder<[Int]>()
         let bucket = Bucket(
             Key<[Int]>("previous-page-failure"),
-            local: LocalSource { await writes.snapshots.last ?? nil } persist: { snapshot in
+            local: LocalSource.optionalFixture { await writes.snapshots.last ?? nil } persist: { snapshot in
                 await writes.record(snapshot)
                 if failDuringPersistence, snapshot == [1], await attempts.value == 1 {
                     throw TestError.failed
@@ -1518,14 +1529,14 @@ struct BucketTests {
         try await bucket.load()
 
         await #expect(throws: TestError.failed) { try await bucket.loadPrevious() }
-        #expect(bucket.value == [2])
+        #expect(bucket.value == .available([2]))
         #expect(await writes.snapshots.last == .some([2]))
         #expect(bucket.hasPreviousPage)
         #expect(bucket.hasNextPage)
         #expect(bucket.loadError as? TestError == .failed)
 
         try await bucket.loadPrevious()
-        #expect(bucket.value == [1])
+        #expect(bucket.value == .available([1]))
         #expect(bucket.loadError == nil)
         #expect(!bucket.hasPreviousPage)
         #expect(await attempts.value == 2)
@@ -1554,7 +1565,7 @@ struct BucketTests {
         #expect(bucket.pagination.isLoading)
         #expect(bucket.isLoadingPreviousPage)
         #expect(!bucket.isLoadingNextPage)
-        #expect(bucket.value == [2])
+        #expect(bucket.value == .available([2]))
 
         await previous.complete(load: 1, with: Page(values: [1], next: 2))
         try await backward.value
@@ -1562,7 +1573,7 @@ struct BucketTests {
         await next.complete(load: 1, with: Page(values: [3], next: nil, previous: 2))
         await #expect(throws: CancellationError.self) { try await forward.value }
         #expect(await previous.loadCount == 1)
-        #expect(bucket.value == [1])
+        #expect(bucket.value == .available([1]))
         #expect(!bucket.pagination.isLoading)
         #expect(bucket.loadError == nil)
     }
@@ -1574,7 +1585,7 @@ struct BucketTests {
         let previousFetch = SnapshotGate<Void>()
         let bucket = Bucket(
             Key<[Int]>("superseded-page-write"),
-            local: LocalSource { await writes.snapshots.last ?? nil } persist: { snapshot in
+            local: LocalSource.optionalFixture { await writes.snapshots.last ?? nil } persist: { snapshot in
                 if snapshot == [3] { await nextWrite.load() }
                 await writes.record(snapshot)
             },
@@ -1603,14 +1614,14 @@ struct BucketTests {
         await #expect(throws: CancellationError.self) { try await forward.value }
 
         if replacementFails {
-            #expect(bucket.value == [2])
+            #expect(bucket.value == .available([2]))
             #expect(await writes.snapshots == [[2], [3], [2]])
             #expect(bucket.hasPreviousPage)
             #expect(bucket.hasNextPage)
             #expect(bucket.loadError as? TestError == .failed)
         } else {
             try await backward.value
-            #expect(bucket.value == [1])
+            #expect(bucket.value == .available([1]))
             #expect(await writes.snapshots == [[2], [3], [2], [1]])
             #expect(bucket.loadError == nil)
         }
@@ -1627,7 +1638,7 @@ struct BucketTests {
                 #expect(cursor == 1)
                 return await previous.load()
             },
-            mutate: Mutate { (value: Int) in .update { _ in [value] } }
+            mutate: Mutate { (value: Int) in .update { _ in .available([value]) } }
         )
         try await bucket.load()
         let pending = Task { try await bucket.loadPrevious() }
@@ -1636,16 +1647,16 @@ struct BucketTests {
         try await bucket.mutate(20)
         #expect(bucket.hasPreviousPage)
         #expect(bucket.hasNextPage)
-        #expect(bucket.value == [20])
+        #expect(bucket.value == .available([20]))
         await previous.complete(load: 1, with: Page(values: [1], next: 2))
         await #expect(throws: CancellationError.self) { try await pending.value }
-        #expect(bucket.value == [20])
+        #expect(bucket.value == .available([20]))
 
         let retry = Task { try await bucket.loadPrevious() }
         await previous.waitForLoads(2)
         await previous.complete(load: 2, with: Page(values: [1], next: 2))
         try await retry.value
-        #expect(bucket.value == [1])
+        #expect(bucket.value == .available([1]))
         #expect(!bucket.hasPreviousPage)
     }
 
@@ -1655,7 +1666,7 @@ struct BucketTests {
         let writes = SnapshotRecorder<[Label]>()
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 await writes.snapshots.last ?? nil
             } persist: { snapshot in
                 await writes.record(snapshot)
@@ -1780,13 +1791,16 @@ struct BucketTests {
         #expect(await pages.value(for: .sell) == 0)
     }
 
-    @Test("A local snapshot does not establish a remote page cursor")
-    func paginationPreconditions() async throws {
+    @Test("A local snapshot does not establish a remote page cursor",
+          arguments: [false, true], [false, true])
+    func paginationPreconditions(hasLocalSnapshot: Bool, hasLoadError: Bool) async throws {
+        let local: Availability<[Label]> = hasLocalSnapshot ? .available([Label(id: 1, text: "local")]) : .unavailable
         let paginated = Bucket(
             TestData.labels,
-            local: .inMemory(initialValue: [Label(id: 1, text: "local")]),
+            local: .inMemory(initialValue: local),
             remote: RemoteSource {
-                Page(
+                if hasLoadError { throw TestError.failed }
+                return Page(
                     values: [Label(id: 1, text: "one")],
                     next: 2
                 )
@@ -1798,17 +1812,20 @@ struct BucketTests {
             }
         )
 
-        try await paginated.load()
-        await #expect(throws: ContinuumError.self) {
+        if hasLoadError {
+            await #expect(throws: TestError.failed) { try await paginated.load(using: .remote) }
+        }
+        do {
             try await paginated.loadNext()
+            Issue.record("Expected an initial-page prerequisite error")
+        } catch ContinuumError.initialPageNotLoaded {
+            // A call-order error leaves the published state alone.
         }
 
-        #expect(paginated.isLoaded)
-        #expect(paginated.values == [Label(id: 1, text: "local")])
-        guard case .initialPageNotLoaded? = paginated.loadError as? ContinuumError else {
-            Issue.record("Expected the initial page error")
-            return
-        }
+        #expect(paginated.isLoaded == hasLocalSnapshot)
+        #expect(paginated.latest.value == local)
+        #expect(paginated.latest.error as? TestError == (hasLoadError ? .failed : nil))
+        #expect(paginated.loadError as? TestError == (hasLoadError ? .failed : nil))
     }
 
     enum NestedAppend: Sendable, CaseIterable {
@@ -1845,14 +1862,15 @@ struct BucketTests {
         let subscription = Bucket(TestData.subscription, remote: remote)
 
         try await subscription.load()
-        let first = subscription.value
-
-        #expect(first?.plan == "starter")
-        #expect(first?.runs.map(\.id) == [1, 2])
+        #expect(subscription.value.map(\.plan) == .available("starter"))
+        #expect(subscription.value.map { $0.runs.map(\.id) } == .available([1, 2]))
         #expect(subscription.hasNextPage)
 
         try await subscription.loadNext()
-        let merged = try #require(subscription.value)
+        guard case .available(let merged) = subscription.value else {
+            Issue.record("Expected an available subscription")
+            return
+        }
 
         #expect(merged.plan == "starter")
         #expect(merged.runs.map(\.id) == [1, 2, 3])
@@ -1860,7 +1878,7 @@ struct BucketTests {
             merged.runs.map(\.status)
                 == ["finished", "finished", "running"]
         )
-        #expect(subscription.value == merged)
+        #expect(subscription.value == .available(merged))
         #expect(subscription.hasNextPage == false)
     }
 
@@ -1871,7 +1889,7 @@ struct BucketTests {
         let snapshots = SnapshotRecorder<Subscription>()
         let subscription = Bucket(
             TestData.subscription,
-            local: LocalSource { nil } persist: { await snapshots.record($0) },
+            local: LocalSource.optionalFixture { nil } persist: { await snapshots.record($0) },
             remote: RemoteSource(pagination: .replacing(\.runs)) {
                 Page(value: first, next: 2)
             } page: { cursor in
@@ -1880,18 +1898,18 @@ struct BucketTests {
         )
 
         try await subscription.load()
-        #expect(subscription.value == first)
+        #expect(subscription.value == .available(first))
         try await subscription.mutate { mutation in
-            try await mutation.update { Subscription(plan: "local", runs: $0.runs) }
+            try await mutation.update { .available(Subscription(plan: "local", runs: $0.runs)) }
         }
 
         let updatedFirst = Subscription(plan: "local", runs: first.runs)
         let updatedSecond = Subscription(plan: "local", runs: second.runs)
         try await subscription.loadNext()
-        #expect(subscription.value == updatedSecond)
+        #expect(subscription.value == .available(updatedSecond))
         #expect(subscription.hasPreviousPage)
         try await subscription.loadPrevious()
-        #expect(subscription.value == updatedFirst)
+        #expect(subscription.value == .available(updatedFirst))
         #expect(subscription.hasNextPage)
         #expect(await snapshots.snapshots == [first, updatedFirst, updatedSecond, updatedFirst])
     }
@@ -1901,7 +1919,7 @@ struct BucketTests {
         let writes = SnapshotRecorder<[Label]>()
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 []
             } persist: { snapshot in
                 await writes.record(snapshot)
@@ -1954,7 +1972,7 @@ struct BucketTests {
         let writes = PersistenceGate<[Label]>()
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 [existing]
             } persist: { snapshot in
                 await writes.persist(snapshot)
@@ -1984,7 +2002,7 @@ struct BucketTests {
         let existing = Label(id: 1, text: "existing")
         let labels = Bucket(
             TestData.labels,
-            local: LocalSource {
+            local: LocalSource.optionalFixture {
                 [existing]
             } persist: { snapshot in
                 guard snapshot != nil else {
@@ -2006,8 +2024,8 @@ struct BucketTests {
         #expect(labels.isLoaded)
         #expect(labels.loadError as? TestError == .refresh)
         var update = await updates.next()
-        if case .reset = update { update = await updates.next() }
-        guard case .result(.success(let snapshot))? = update else {
+        if case .unavailable? = update?.value, update?.error == nil { update = await updates.next() }
+        guard case .available(let snapshot)? = (update)?.value else {
             Issue.record("Expected the snapshot restored after the failed reset")
             return
         }
@@ -2017,7 +2035,7 @@ struct BucketTests {
     @Test("An invalidation signal resets the published snapshot and its in-memory source")
     func invalidationSignal() async throws {
         let (events, continuation) = AsyncStream<Void>.makeStream()
-        let labels = Bucket(TestData.labels, local: .inMemory(initialValue: []) { events })
+        let labels = Bucket(TestData.labels, local: .inMemory(initialValue: .available([])) { events })
         try await labels.load()
         try await labels.put(Label(id: 1, text: "one"))
 
@@ -2037,7 +2055,7 @@ struct BucketTests {
         let name = Notification.Name("ContinuumTests.notificationInvalidation")
         let labels = Bucket(
             TestData.labels,
-            local: .inMemory(initialValue: [Label(id: 1, text: "one")]) {
+            local: .inMemory(initialValue: .available([Label(id: 1, text: "one")])) {
                 NotificationCenter.default.notifications(named: name)
             }
         )
@@ -2056,7 +2074,7 @@ struct BucketTests {
 }
 
 private func publishedSnapshot<Value>(of update: Update<Value>) -> Value? {
-    guard case .result(.success(let value)) = update else { return nil }
+    guard case .available(let value) = update.value else { return nil }
     return value
 }
 
