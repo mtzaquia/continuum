@@ -34,7 +34,8 @@ struct IntegrationTests {
         }
         #expect(bucket.loadError is Failure)
         if case .success = data.phase {} else { Issue.record("The refresh must leave ViewData successful") }
-        #expect(try await bucket.load() == 7)
+        try await bucket.load()
+        #expect(bucket.value == 7)
         #expect(bucket.loadError is Failure)
 
         let (failureGate, allowFailure) = AsyncStream<Void>.makeStream()
@@ -93,7 +94,7 @@ struct IntegrationTests {
             Input(bucket)
             Input(sibling)
         } transform: { $0 + $1 }
-        let model = Consumer(composition) { await composition.load(using: .remote) }
+        let model = Consumer(composition) { await composition.load(using: .remoteWhenAvailable) }
         let data = model.data
         var received = model.updates.makeAsyncIterator()
         data.connect()
@@ -256,8 +257,8 @@ extension IntegrationTests {
         let partition = buckets["selected"]
         let composition = Composition { Input(partition) } transform: { $0 }
 
-        await composition.load(using: .remote)
-        let model = Consumer(composition) { await composition.load(using: .remote) }
+        await composition.load(using: .remoteWhenAvailable)
+        let model = Consumer(composition) { await composition.load(using: .remoteWhenAvailable) }
         let data = model.data
         var received = model.updates.makeAsyncIterator()
         data.connect()

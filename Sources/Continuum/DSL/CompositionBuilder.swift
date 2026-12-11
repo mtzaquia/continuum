@@ -89,7 +89,7 @@ private final class ExternalSourceLoad: LoadableSource {
     var loadIdentity: ObjectIdentifier { ObjectIdentifier(source) }
 
     func load(in context: SourceLoadContext) async {
-        await source.load(using: context.policy)
+        await source.loadForComposition(using: context.policy)
     }
 }
 

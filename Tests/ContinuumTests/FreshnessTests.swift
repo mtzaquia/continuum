@@ -6,19 +6,23 @@ struct FreshnessTests {
     @Test("Configured bucket initializers default to unlimited cache reuse")
     func defaultFreshness() async throws {
         let service = Service()
-        let remote = RemoteSource<Key<Int>> { try await service.load() }
+        let remote = RemoteSource<Key<Int>, RemoteKind.Snapshot> { try await service.load() }
 
         let bucket = Bucket(Key<Int>("freshness.original"), remote: remote)
-        #expect(try await bucket.load() == 1)
-        #expect(try await bucket.load() == 1)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 1)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 1)
 
         let partitions = PartitionedBucket(
             Key<Int>("freshness.original.partitions"),
             partitionedBy: String.self,
             remote: { _ in remote }
         )
-        #expect(try await partitions["first"].load() == 2)
-        #expect(try await partitions["first"].load() == 2)
+        try await partitions["first"].load()
+        #expect(partitions["first"].latest.snapshot == 2)
+        try await partitions["first"].load()
+        #expect(partitions["first"].latest.snapshot == 2)
     }
 
     @Test("Cached loads reuse fresh memory and refresh at the exact boundary")
@@ -27,26 +31,64 @@ struct FreshnessTests {
         let service = Service()
         let bucket = makePartition(time: time, remote: RemoteSource { try await service.load() })
 
-        #expect(try await bucket.load() == 1)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 1)
         time.advance(by: .seconds(9))
-        #expect(try await bucket.load() == 1)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 1)
         #expect(service.calls == 1)
         time.advance(by: .seconds(1))
         #expect(bucket.value == 1)
         #expect(bucket.isLoaded)
         #expect(!bucket.isLoading)
         #expect(service.calls == 1)
-        #expect(try await bucket.load() == 2)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 2)
         time.advance(by: .seconds(9))
-        #expect(try await bucket.load() == 2)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 2)
         #expect(service.calls == 2)
+    }
+
+    @Test("Composition freshness validates only stale remote-backed inputs")
+    func mixedCompositionFreshness() async {
+        let time = TestTime()
+        let shorter = Service()
+        let longer = Service()
+        let short = makePartition(time: time, staleAfter: .seconds(5), remote: RemoteSource { try await shorter.load() })
+        let long = makePartition(time: time, staleAfter: .seconds(10), remote: RemoteSource { try await longer.load() })
+        let local = Bucket(Key<Int>("freshness.composition.local"), local: .inMemory(initialValue: 7))
+        let composition = Composition {
+            Input(short)
+            Input(long)
+            Input(local)
+        } transform: { (short: Int, long: Int, local: Int) in [short, long, local] }
+
+        await composition.load(using: .local)
+        #expect(composition.latest.snapshot == nil)
+        #expect(shorter.calls == 0)
+        #expect(longer.calls == 0)
+
+        await composition.load()
+        #expect(composition.latest.snapshot == [1, 1, 7])
+        time.advance(by: .seconds(5))
+
+        await composition.load(using: .local)
+        #expect(composition.latest.snapshot == [1, 1, 7])
+        await composition.load()
+        #expect(composition.latest.snapshot == [2, 1, 7])
+
+        await composition.load(using: .remoteWhenAvailable)
+        #expect(composition.latest.snapshot == [3, 2, 7])
+        #expect(composition.error == nil)
+        #expect(local.loadError == nil)
     }
 
     @Test("A relationship input forwards cached loads so its root applies freshness")
     func relationshipRootFreshness() async throws {
         let time = TestTime()
         let service = Service()
-        let root: ValueBucket<[Int]> = Bucket(
+        let root: ValueBucket<[Int], RemoteKind.Snapshot> = Bucket(
             Key<[Int]>("freshness.relationship.root"),
             staleAfter: .seconds(10),
             now: { time.instant },
@@ -77,9 +119,11 @@ struct FreshnessTests {
         let time = TestTime()
         let service = Service()
         let remote = makePartition(time: time, staleAfter: nil, remote: RemoteSource { try await service.load() })
-        #expect(try await remote.load() == 1)
+        try await remote.load()
+        #expect(remote.latest.snapshot == 1)
         time.advance(by: .seconds(1_000_000))
-        #expect(try await remote.load() == 1)
+        try await remote.load()
+        #expect(remote.latest.snapshot == 1)
         #expect(service.calls == 1)
 
         let local = Bucket(
@@ -87,7 +131,8 @@ struct FreshnessTests {
             local: LocalSource.testStore { 7 },
             remote: RemoteSource { try await service.load() }
         )
-        #expect(try await local.load() == 7)
+        try await local.load()
+        #expect(local.latest.snapshot == 7)
         #expect(service.calls == 1)
     }
 
@@ -99,19 +144,24 @@ struct FreshnessTests {
             staleAfter: .zero,
             remote: RemoteSource { try await service.load() }
         )
-        #expect(try await bucket.load() == 1)
-        #expect(try await bucket.load() == 2)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 1)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 2)
     }
 
-    @Test("Local-only buckets retain loaded and mutated snapshots without freshness validation")
+    @Test("Local-only buckets retain loaded and mutated snapshots")
     func localOnly() async throws {
-        let local = Bucket(Key<Int>("freshness.local"), staleAfter: .zero, local: LocalSource.testStore { 7 })
-        #expect(try await local.load() == 7)
-        #expect(try await local.load() == 7)
-        let memory = Bucket(Key<Int>("freshness.memory"), staleAfter: .zero, local: LocalSource.testStore { 0 })
+        let local = Bucket(Key<Int>("freshness.local"), local: LocalSource.testStore { 7 })
+        try await local.load()
+        #expect(local.latest.snapshot == 7)
+        try await local.load()
+        #expect(local.latest.snapshot == 7)
+        let memory = Bucket(Key<Int>("freshness.memory"), local: LocalSource.testStore { 0 })
         try await memory.load()
         try await memory.put(9)
-        #expect(try await memory.load() == 9)
+        try await memory.load()
+        #expect(memory.latest.snapshot == 9)
     }
 
     @Test("Unvalidated local data stays readable while the first cached load validates remotely")
@@ -130,9 +180,11 @@ struct FreshnessTests {
         #expect(bucket.isLoaded)
         #expect(bucket.isLoading)
         gate.finish(with: .success(8))
-        #expect(try await loading.value == 8)
+        try await loading.value
+        #expect(bucket.value == 8)
         #expect(service.writes == [8])
-        #expect(try await bucket.load() == 8)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 8)
         #expect(gate.calls == 1)
     }
 
@@ -154,8 +206,9 @@ struct FreshnessTests {
         #expect(bucket.isLoaded)
         #expect(bucket.isLoading)
         gate.finish(with: .success(2))
-        #expect(try await first.value == 2)
-        #expect(try await second.value == 2)
+        try await first.value
+        try await second.value
+        #expect(bucket.value == 2)
         #expect(gate.calls == 2)
     }
 
@@ -176,7 +229,8 @@ struct FreshnessTests {
             Issue.record("Expected the retained snapshot as the latest outcome")
         }
         service.failLoad = false
-        #expect(try await bucket.load() == 3)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 3)
         #expect(bucket.loadError == nil)
     }
 
@@ -195,7 +249,8 @@ struct FreshnessTests {
         await #expect(throws: Failure.self) { try await bucket.load() }
         #expect(bucket.value == 1)
         service.failWrites = false
-        #expect(try await bucket.load() == 3)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 3)
         #expect(service.writes == [1, 3])
     }
 
@@ -218,7 +273,8 @@ struct FreshnessTests {
         gate.finish(with: .success(0))
         _ = try await initial.value
         time.advance(by: .seconds(9))
-        #expect(try await bucket.load() == 1)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 1)
         #expect(service.calls == 1)
     }
 
@@ -229,12 +285,16 @@ struct FreshnessTests {
         let bucket = makePartition(time: time, remote: RemoteSource { try await service.load() })
         try await bucket.load()
         time.advance(by: .seconds(5))
-        #expect(try await bucket.load(using: .remote) == 2)
+        try await bucket.load(using: .remote)
+        #expect(bucket.latest.snapshot == 2)
         time.advance(by: .seconds(5))
-        #expect(try await bucket.load() == 2)
-        #expect(try await bucket.load(using: .remote) == 3)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 2)
+        try await bucket.load(using: .remote)
+        #expect(bucket.latest.snapshot == 3)
         time.advance(by: .seconds(9))
-        #expect(try await bucket.load() == 3)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 3)
     }
 
     @Test("A failed explicit refresh does not extend the prior freshness interval")
@@ -246,11 +306,13 @@ struct FreshnessTests {
         time.advance(by: .seconds(5))
         service.failLoad = true
         await #expect(throws: Failure.self) { try await bucket.load(using: .remote) }
-        #expect(try await bucket.load() == 1)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 1)
         #expect(bucket.loadError is Failure)
         service.failLoad = false
         time.advance(by: .seconds(5))
-        #expect(try await bucket.load() == 3)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 3)
     }
 
     @Test("Reset clears freshness and failed reset restores the original interval")
@@ -267,12 +329,15 @@ struct FreshnessTests {
         service.failWrites = true
         await #expect(throws: Failure.self) { try await bucket.reset() }
         service.failWrites = false
-        #expect(try await bucket.load() == 1)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 1)
         time.advance(by: .seconds(5))
-        #expect(try await bucket.load() == 2)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 2)
         try await bucket.reset()
         #expect(!bucket.isLoaded)
-        #expect(try await bucket.load() == 3)
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == 3)
         #expect(service.writes == [1, 2, nil, 3])
     }
 
@@ -286,11 +351,15 @@ struct FreshnessTests {
         time.advance(by: .seconds(5))
         try await second.load()
         time.advance(by: .seconds(5))
-        #expect(try await first.load() == 3)
-        #expect(try await second.load() == 2)
+        try await first.load()
+        #expect(first.latest.snapshot == 3)
+        try await second.load()
+        #expect(second.latest.snapshot == 2)
         time.advance(by: .seconds(5))
-        #expect(try await first.load() == 3)
-        #expect(try await second.load() == 4)
+        try await first.load()
+        #expect(first.latest.snapshot == 3)
+        try await second.load()
+        #expect(second.latest.snapshot == 4)
     }
 
     @Test("The public partition initializer forwards freshness to each selected partition")
@@ -302,9 +371,12 @@ struct FreshnessTests {
             staleAfter: .zero,
             remote: { _ in RemoteSource { try await service.load() } }
         )
-        #expect(try await bucket["first"].load() == 1)
-        #expect(try await bucket["second"].load() == 2)
-        #expect(try await bucket["first"].load() == 3)
+        try await bucket["first"].load()
+        #expect(bucket["first"].latest.snapshot == 1)
+        try await bucket["second"].load()
+        #expect(bucket["second"].latest.snapshot == 2)
+        try await bucket["first"].load()
+        #expect(bucket["first"].latest.snapshot == 3)
         #expect(bucket["second"].value == 2)
         #expect(bucket["first"] === bucket["first"])
     }
@@ -314,7 +386,7 @@ struct FreshnessTests {
         let time = TestTime()
         let service = Service()
         let key = IndexedKey<Int, Int>("freshness.pages", indexedBy: { $0 })
-        let bucket: Bucket<IndexedKey<Int, Int>, MutationAction<IndexedKey<Int, Int>>> = Bucket(
+        let bucket: IndexedBucket<Int, Int, RemoteKind.Forward> = Bucket(
             key,
             staleAfter: .seconds(10),
             now: { time.instant },
@@ -328,11 +400,14 @@ struct FreshnessTests {
         time.advance(by: .seconds(2))
         try await bucket.delete(3)
         time.advance(by: .seconds(2))
-        #expect(try await bucket.load(id: 1, using: .remote) == 1)
+        try await bucket.load(id: 1, using: .remote)
+        #expect(bucket[1] == 1)
         time.advance(by: .seconds(2))
-        #expect(try await bucket.loadNext() == [1, 2])
+        try await bucket.loadNext()
+        #expect(bucket.latest.snapshot == [1, 2])
         time.advance(by: .seconds(2))
-        #expect(try await bucket.load() == [2])
+        try await bucket.load()
+        #expect(bucket.latest.snapshot == [2])
         #expect(service.calls == 2)
     }
 
@@ -356,7 +431,7 @@ struct FreshnessTests {
         #expect(bucket.value == 7)
         gate.finish(with: .success(8))
         _ = try await mutation.value
-        #expect(try await cached.value == 2)
+        try await cached.value
         #expect(bucket.value == 2)
     }
 
@@ -364,8 +439,8 @@ struct FreshnessTests {
         time: TestTime,
         staleAfter: Duration? = .seconds(10),
         local: LocalSource<Key<Int>> = .inMemory(),
-        remote: RemoteSource<Key<Int>>? = nil
-    ) -> Bucket<Key<Int>, MutationAction<Key<Int>>> {
+        remote: RemoteSource<Key<Int>, RemoteKind.Snapshot>
+    ) -> ValueBucket<Int, RemoteKind.Snapshot> {
         Bucket(
             Key<Int>("freshness.test"),
             staleAfter: staleAfter,

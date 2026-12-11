@@ -199,7 +199,8 @@ struct MutationTests {
         for await snapshot in writes { snapshots.append(snapshot) }
         #expect(snapshots == (optimistic ? [2, 3] : [3]))
         if fails {
-            #expect(try await bucket.load() == 3)
+            try await bucket.load()
+            #expect(bucket.value == 3)
             #expect(bucket.loadError as? Failure == .refresh)
         }
     }
@@ -220,19 +221,21 @@ struct MutationTests {
                 }
             }
         )
-        #expect(try await bucket.load() == 1)
+        try await bucket.load()
+        #expect(bucket.value == 1)
 
         guard case .completedWithPersistenceFailure(let error) = try await bucket.mutate(confirmed) else {
             Issue.record("Expected a confirmed write failure")
             return
         }
         #expect(error as? Failure == .persistence)
-        #expect(try await bucket.load() == confirmed)
-        #expect(try await bucket.load(using: .local) == 1)
+        try await bucket.load()
         #expect(bucket.value == confirmed)
 
-        await #expect(throws: ContinuumError.self) { try await bucket.load(using: .remote) }
-        #expect(try await bucket.load() == confirmed)
+        let composition = Composition { Input(bucket) } transform: { $0 }
+        await composition.load(using: .local)
+        #expect(await store.value == 1)
+        #expect(bucket.value == confirmed)
         #expect(bucket.loadError == nil)
         if clear {
             guard case .reset = bucket.latest else {
@@ -242,14 +245,16 @@ struct MutationTests {
         }
 
         await #expect(throws: Failure.persistence) { try await bucket.reset() }
-        #expect(try await bucket.load() == confirmed)
+        try await bucket.load()
+        #expect(bucket.value == confirmed)
         #expect(bucket.value == confirmed)
 
         await store.setRejectWrites(false)
         try await bucket.reset()
         #expect(await store.value == nil)
         try await store.write(4)
-        #expect(try await bucket.load() == 4)
+        try await bucket.load()
+        #expect(bucket.value == 4)
         #expect(bucket.value == 4)
     }
 
@@ -271,7 +276,8 @@ struct MutationTests {
             Issue.record("Expected a confirmed write failure")
             return
         }
-        #expect(try await bucket.load() == 3)
+        try await bucket.load()
+        #expect(bucket.value == 3)
         #expect(await store.value == 2)
 
         await store.setRejectWrites(false)
@@ -281,14 +287,16 @@ struct MutationTests {
             }
         }
         #expect(await store.value == 2)
-        #expect(try await bucket.load() == 3)
+        try await bucket.load()
+        #expect(bucket.value == 3)
 
         try await bucket.mutate { mutation in
             try await mutation.update { $0 + 1 }
         }
         #expect(await store.value == 4)
         try await store.write(5)
-        #expect(try await bucket.load() == 5)
+        try await bucket.load()
+        #expect(bucket.value == 5)
         #expect(bucket.value == 5)
     }
 
@@ -330,11 +338,13 @@ struct MutationTests {
         #expect(bucket.value == 2)
         #expect(await store.value == 1)
         allowLoadToFinish.finish()
-        #expect(try await refresh.value == 3)
+        try await refresh.value
+        #expect(bucket.value == 3)
         #expect(await store.value == 3)
 
         try await store.write(4)
-        #expect(try await bucket.load(using: .local) == 4)
+        try await bucket.load(using: .local)
+        #expect(bucket.value == 4)
         #expect(bucket.value == 4)
     }
 
@@ -382,7 +392,8 @@ struct MutationTests {
         #expect(bucket.value == 1)
 
         allowLoadToFinish.finish()
-        #expect(try await load.value == 2)
+        try await load.value
+        #expect(bucket.value == 2)
         recordedWrite.finish()
         var snapshots: [Int?] = []
         for await snapshot in writes { snapshots.append(snapshot) }
@@ -452,12 +463,14 @@ struct MutationTests {
         #expect(!bucket.isLoaded)
         #expect(!bucket.hasNextPage)
 
-        #expect(try await bucket.load(using: .local) == nil)
+        try await bucket.load(using: .local)
+        #expect(!bucket.isLoaded)
         #expect(!bucket.hasNextPage)
         await #expect(throws: ContinuumError.self) { try await bucket.loadNext() }
 
         try await bucket.load(using: .remote)
-        #expect(try await bucket.loadNext() == [1, 2])
+        try await bucket.loadNext()
+        #expect(bucket.values == [1, 2])
     }
 
     @Test("An optimistic clear can resume pagination on rollback or replacement", arguments: [false, true])
@@ -495,7 +508,8 @@ struct MutationTests {
             _ = try await mutation.value
         }
         #expect(bucket.hasNextPage)
-        #expect(try await bucket.loadNext() == [reject ? 1 : 3, 2])
+        try await bucket.loadNext()
+        #expect(bucket.values == [reject ? 1 : 3, 2])
     }
 
     @Test("Each selected partition owns the handler and its snapshot")

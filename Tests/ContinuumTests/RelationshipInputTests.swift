@@ -4,7 +4,7 @@ import Testing
 
 @Suite("Relationship inputs", .timeLimit(.minutes(1)))
 struct RelationshipInputTests {
-    @Test("An indexed partition can supply an optional relationship from memory without an entry loader")
+    @Test("Remote-when-available can resolve an optional relationship from a local-only partition")
     func resolvesFromLocalPartition() async throws {
         let posts = Bucket(
             Key<[Post]>("relationship.local.posts"),
@@ -17,7 +17,6 @@ struct RelationshipInputTests {
             local: { _ in LocalSource.testStore { [Author(id: 1, name: "Local")] } }
         )[0]
         try await posts.load()
-        try await authors.load()
 
         let includeAuthors = true
         let screen = Composition {
@@ -28,7 +27,7 @@ struct RelationshipInputTests {
             resolved?.related[1]?.name
         }
 
-        await screen.load(using: .remote)
+        await screen.load(using: .remoteWhenAvailable)
         #expect(snapshot(screen.latest) == "Local")
         #expect(screen.error == nil)
         #expect(posts.loadError == nil)
@@ -62,6 +61,42 @@ struct RelationshipInputTests {
         #expect(authors.values.map(\.id) == [1])
     }
 
+    @Test("Local composition loads resolve stored relationships without reaching remote", arguments: [false, true])
+    func resolvesRelationshipsLocally(stored: Bool) async {
+        let remoteCalls = RootLoads()
+        let posts = Bucket(
+            Key<[Post]>("relationship.local-only.posts"),
+            local: LocalSource.testStore { [Post(authorID: 2)] }
+        )
+        let authors = Bucket(
+            IndexedKey<Int, Author>("relationship.local-only.authors"),
+            local: LocalSource.testStore { stored ? [Author(id: 2, name: "Stored")] : nil },
+            remote: RemoteSource {
+                await remoteCalls.record()
+                return []
+            } loadEntry: { id in
+                await remoteCalls.record()
+                return Author(id: id, name: "Remote")
+            }
+        )
+        let screen = Composition {
+            Input(posts).resolving(\.authorID, from: authors)
+        } transform: { (resolved: ResolvedSnapshot<Post, Int, Author>) in resolved.related[2]?.name }
+
+        await screen.load(using: .local)
+        await Task.yield()
+
+        if stored {
+            #expect(snapshot(screen.latest) == "Stored")
+        } else if case .reset = screen.latest {
+            // A missing entry leaves the required relationship unavailable.
+        } else {
+            Issue.record("Expected an unavailable relationship")
+        }
+        #expect(await remoteCalls.count == 0)
+        #expect(screen.error == nil)
+    }
+
     @Test("Remote root loads reuse local entries and fetch distinct missing IDs in parallel")
     func resolvesMissingEntries() async throws {
         let lookups = EntryLookups()
@@ -83,7 +118,7 @@ struct RelationshipInputTests {
             Input(posts)
         } transform: { $0.related.count + $1.count }
 
-        let load = Task { await screen.load(using: .remote) }
+        let load = Task { await screen.load(using: .remoteWhenAvailable) }
         await lookups.waitForCalls(2)
         let calls = await lookups.calls
         let rootCalls = await roots.count
@@ -180,7 +215,8 @@ struct RelationshipInputTests {
         await screen.load()
         #expect(snapshot(screen.latest) == 1)
 
-        #expect(try await posts.loadNext().count == 3)
+        try await posts.loadNext()
+        #expect(posts.value?.count == 3)
         await lookups.waitForCalls(2)
         await lookups.finish(2, with: .success("Two"))
         await lookups.finish(3, with: .failure(.offline))
@@ -328,7 +364,7 @@ struct RelationshipInputTests {
         #expect(snapshot(screen.latest) == "After reset")
     }
 
-    private func makeAuthors(_ lookups: EntryLookups) -> IdentifiedBucket<Author> {
+    private func makeAuthors(_ lookups: EntryLookups) -> IdentifiedBucket<Author, RemoteKind.Snapshot> {
         Bucket(
             IndexedKey("resolved.authors"),
             local: LocalSource.testStore { [Author(id: 1, name: "Local")] },

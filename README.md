@@ -4,7 +4,7 @@ Continuum is a Swift library for loading, observing, and combining typed snapsho
 
 - A **bucket** owns one snapshot and its load, mutation, and reset operations. An indexed bucket can also load individual entries.
 - A **partitioned bucket** creates independent buckets by key, such as one list per account.
-- A **composition** derives one result from observable inputs and coordinates their loads. Apps and other libraries can supply their own inputs through `UpdateSource` and opt into loading with `load(using:)`.
+- A **composition** derives one result from observable inputs and coordinates their loads. External `UpdateSource` inputs can opt into loading with `loadForComposition(using:)`.
 
 ## Install
 

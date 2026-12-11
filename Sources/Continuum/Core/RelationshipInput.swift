@@ -33,9 +33,13 @@ public struct ResolvedSnapshot<Element: Sendable, ID: Hashable & Sendable, Relat
 
 @MainActor
 @Observable
-private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable, Related: Sendable, RelatedOperation: Sendable>:
-    LoadableSource
-{
+private final class RelationshipInput<
+    Element: Sendable,
+    ID: Hashable & Sendable,
+    Related: Sendable,
+    RelatedOperation: Sendable,
+    RelatedRemote: RemoteSourceKind
+>: LoadableSource {
     typealias Snapshot = ResolvedSnapshot<Element, ID, Related>
     private var latest: Update<Snapshot> = .reset
     private var resolutionError: (any Error)?
@@ -45,7 +49,7 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
     @ObservationIgnored private let readRoot: @MainActor () -> CompositionInputState<[Element]>
     @ObservationIgnored private let rootLoader: (any LoadableSource)?
     @ObservationIgnored private let key: KeyPath<Element, ID>
-    @ObservationIgnored private let relatedBucket: Bucket<IndexedKey<ID, Related>, RelatedOperation>
+    @ObservationIgnored private let relatedBucket: Bucket<IndexedKey<ID, Related>, RelatedOperation, RelatedRemote>
     @ObservationIgnored private let observation = ObservationSubscription()
     private enum Lookup {
         case pending(UUID, Task<Void, Never>)
@@ -63,11 +67,12 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
     @ObservationIgnored private var previousRelatedReset: UInt
     @ObservationIgnored private var waitsAfterRelatedReset = false
     @ObservationIgnored private var rootLoad: UUID?
+    @ObservationIgnored private var localLoads = 0
 
     init(
         root: Input<[Element]>,
         key: KeyPath<Element, ID>,
-        related: Bucket<IndexedKey<ID, Related>, RelatedOperation>
+        related: Bucket<IndexedKey<ID, Related>, RelatedOperation, RelatedRemote>
     ) {
         readRoot = root.read
         rootLoader = root.loadSource
@@ -80,6 +85,14 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
 
     func load(in context: SourceLoadContext) async {
         guard !Task.isCancelled else { return }
+        let localOnly = switch context.policy {
+        case .automatic: false
+        case .local: true
+        case .remoteWhenAvailable: !relatedBucket.hasRemoteSource
+        }
+        if localOnly { localLoads += 1 }
+        defer { if localOnly { localLoads -= 1 } }
+
         let rootRevision = readRoot().resetRevision
         let relatedRevision = relatedBucket.resetRevision
         if let rootLoader {
@@ -88,12 +101,25 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
             await context.load(rootLoader)
             if rootLoad == request { rootLoad = nil }
         }
+
+        let currentRoot = readRoot()
+        var localError: (any Error)?
+        if localOnly, !Task.isCancelled, currentRoot.resetRevision == rootRevision,
+           relatedBucket.resetRevision == relatedRevision, let elements = currentRoot.outcome.snapshot,
+           elements.contains(where: needsLocalEntry) {
+            await context.load(relatedBucket)
+            localError = relatedBucket.localLoadError
+        }
         guard readRoot().resetRevision == rootRevision, relatedBucket.resetRevision == relatedRevision else {
             reconcile()
             return
         }
-        let hasPendingLookups = reconcile(explicit: !Task.isCancelled)
-        guard !Task.isCancelled, rootLoad != nil || hasPendingLookups else { return }
+        let hasPendingLookups = reconcile(
+            explicit: !Task.isCancelled,
+            allowsRemoteLookups: !localOnly,
+            localError: localError
+        )
+        guard !localOnly, !Task.isCancelled, rootLoad != nil || hasPendingLookups else { return }
 
         // Wait for the current snapshot to settle, even if a page replaces it
         // while lookups are in progress. Cancellation ends only this wait.
@@ -104,8 +130,19 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
         for await _ in stream {}
     }
 
+    private func needsLocalEntry(_ element: Element) -> Bool {
+        let id = element[keyPath: key]
+        if relatedBucket.publishedValue(for: id) != nil { return false }
+        if case .resolved = lookups[id] { return false }
+        return true
+    }
+
     @discardableResult
-    private func reconcile(explicit: Bool = false) -> Bool {
+    private func reconcile(
+        explicit: Bool = false,
+        allowsRemoteLookups: Bool? = nil,
+        localError: (any Error)? = nil
+    ) -> Bool {
         let (root, relatedValues, relatedRevision) = observation.track {
             (readRoot(), relatedBucket.values, relatedBucket.resetRevision)
         } onChange: { [weak self] in
@@ -135,7 +172,15 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
             let entries = Dictionary(uniqueKeysWithValues: relatedValues.map {
                 (relatedBucket.keySpace.input(for: $0), $0)
             })
-            return resolve(elements, available: entries, explicit: explicit)
+            // An overlapping nonlocal load can still settle its own lookups.
+            let allowsRemoteLookups = allowsRemoteLookups ?? (localLoads == 0 || !waiters.isEmpty)
+            return resolve(
+                elements,
+                available: entries,
+                explicit: explicit,
+                allowsRemoteLookups: allowsRemoteLookups,
+                localError: localError
+            )
         }
     }
 
@@ -147,7 +192,13 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
         })
     }
 
-    private func resolve(_ elements: [Element], available: [ID: Related], explicit: Bool) -> Bool {
+    private func resolve(
+        _ elements: [Element],
+        available: [ID: Related],
+        explicit: Bool,
+        allowsRemoteLookups: Bool,
+        localError: (any Error)?
+    ) -> Bool {
         var seen: Set<ID> = []
         let ids = elements.map { $0[keyPath: key] }.filter { seen.insert($0).inserted }
         let rootIsLoading = rootLoad != nil
@@ -158,7 +209,7 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
         }
 
         var entries: [ID: Related] = [:]
-        var firstError: (any Error)?
+        var firstError = localError
         var pending = false
         for id in ids {
             if let local = available[id] {
@@ -173,7 +224,7 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
             case .failed(let error) where !explicit:
                 if firstError == nil { firstError = error }
             default:
-                if !rootIsLoading, !waitsAfterRelatedReset {
+                if allowsRemoteLookups, !rootIsLoading, !waitsAfterRelatedReset {
                     startLookup(id)
                     pending = true
                 }
@@ -199,7 +250,7 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
         let task = Task { @MainActor [weak self] in
             let result: Lookup
             do {
-                result = .resolved(try await relatedBucket.load(id: id))
+                result = .resolved(try await relatedBucket.loadEntryValue(id: id))
             } catch {
                 result = .failed(error)
             }
@@ -245,9 +296,9 @@ public extension Input {
     ///   - key: The related bucket's index on each root entry.
     ///   - related: The indexed bucket that supplies related entries. It needs
     ///     a loader only for IDs that are missing from its current snapshot.
-    func resolving<Element, ID, Related, RelatedOperation>(
+    func resolving<Element, ID, Related, RelatedOperation, RelatedRemote>(
         _ key: KeyPath<Element, ID>,
-        from related: Bucket<IndexedKey<ID, Related>, RelatedOperation>
+        from related: Bucket<IndexedKey<ID, Related>, RelatedOperation, RelatedRemote>
     ) -> Input<ResolvedSnapshot<Element, ID, Related>> where Value == [Element] {
         let relationship = RelationshipInput(root: self, key: key, related: related)
         return Input<ResolvedSnapshot<Element, ID, Related>>(

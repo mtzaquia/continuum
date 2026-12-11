@@ -21,13 +21,15 @@
 //
 
 /// Selects how a load reads a whole snapshot or one indexed entry.
+///
+/// Explicit snapshot policies are available on buckets with a remote source.
 public enum LoadPolicy: Sendable {
     /// Default policy. Snapshot loads read the local source and fetch remotely
     /// on a miss or when validation is due, if a remote source exists.
     /// Entry loads reuse a published entry or fetch it with `loadEntry:`.
     case automatic
 
-    /// Reads the local source. Snapshot loads return `nil` on a miss.
+    /// Reads the local source. A published snapshot miss resets the bucket's result.
     /// An absent entry throws `ContinuumError.missingLocalData`.
     case local
 
@@ -36,15 +38,28 @@ public enum LoadPolicy: Sendable {
     case remote
 }
 
+/// Selects how a composition loads its participating inputs.
+public enum CompositionLoadPolicy: Sendable {
+    /// Reads local data and refreshes remotely when data is missing or stale
+    /// and the input has a remote source.
+    case automatic
+
+    /// Reads local data only, regardless of freshness.
+    case local
+
+    /// Loads directly from remote when the input has a remote source.
+    /// Reads local data for other inputs.
+    case remoteWhenAvailable
+}
+
 nonisolated enum SnapshotFreshness {
     case unlimited
-    case localOnly(staleAfter: Duration)
     case unvalidated(staleAfter: Duration)
     case validated(age: Duration, staleAfter: Duration)
 
     var requiresRemoteValidation: Bool {
         switch self {
-        case .unlimited, .localOnly: false
+        case .unlimited: false
         case .unvalidated: true
         case .validated(let age, let staleAfter): age >= staleAfter
         }

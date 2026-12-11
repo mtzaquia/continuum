@@ -24,7 +24,7 @@ if posts.hasNextPage {
 }
 ```
 
-A successful remote first page replaces the snapshot and establishes navigation. Later pages append entries. In an indexed bucket, duplicate IDs keep their original position and take the latest value. Return `next: nil` to mark the end. Calling `loadNext()` at the end returns the current snapshot.
+A successful remote first page replaces the snapshot and establishes navigation. Later pages append entries. In an indexed bucket, duplicate IDs keep their original position and take the latest value. Return `next: nil` to mark the end. Read the updated snapshot after awaiting `loadNext()`. At the end, the current snapshot stays published.
 
 ## Replace the visible page
 
@@ -51,7 +51,7 @@ if dashboard.hasPreviousPage {
 }
 ```
 
-Each successful request replaces the snapshot and both links. In replacing mode, `loadPrevious()` returns the current snapshot when there is no previous cursor. On an appending or non-paginated source, it throws `previousPageUnsupported` without changing the bucket. A remote refresh starts from the first-page closure.
+Each successful request replaces the snapshot and both links. In replacing mode, the current snapshot stays published when there is no previous cursor. On an appending or non-paginated source, `loadPrevious()` throws `previousPageUnsupported`. A remote refresh starts from the first-page closure.
 
 ## Paginate a nested field
 

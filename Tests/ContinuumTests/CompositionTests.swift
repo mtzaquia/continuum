@@ -151,7 +151,7 @@ struct CompositionTests {
         let (started, start) = AsyncStream<Void>.makeStream()
         let (release, unblock) = AsyncStream<Void>.makeStream()
         let repository = QuerySource<Int> { policy in
-            guard policy == .remote else { throw NumberedError(number: 1) }
+            guard policy == .remoteWhenAvailable else { throw NumberedError(number: 1) }
             start.yield(())
             for await _ in release { break }
             return 8
@@ -162,7 +162,7 @@ struct CompositionTests {
         var updates = composition.makeAsyncIterator()
         #expect(isFailure(await updates.next()))
 
-        let retry = Task { await composition.load(using: .remote) }
+        let retry = Task { await composition.load(using: .remoteWhenAvailable) }
         var starts = started.makeAsyncIterator()
         _ = await starts.next()
         #expect(composition.isLoading)
@@ -241,8 +241,8 @@ struct CompositionTests {
     }
 
     @Test("Bucket and optional partition inputs automatically use the composition load policy",
-          arguments: [LoadPolicy.automatic, .local, .remote])
-    func automaticBucketLoading(policy: LoadPolicy) async {
+          arguments: [CompositionLoadPolicy.automatic, .local, .remoteWhenAvailable])
+    func automaticBucketLoading(policy: CompositionLoadPolicy) async {
         let calls = LocalLoadCalls()
         let bucket = Bucket(
             Key<Int>("composition.auto"),
@@ -273,32 +273,32 @@ struct CompositionTests {
 
         await composition.load(using: policy)
 
-        #expect(success(composition.latest) == (policy == .remote ? "2:remote-selected" : "1:local-selected"))
-        #expect(await calls.keys == (policy == .remote ? [] : ["bucket", "selected"]))
+        #expect(success(composition.latest) == (policy == .remoteWhenAvailable ? "2:remote-selected" : "1:local-selected"))
+        #expect(await calls.keys == (policy == .remoteWhenAvailable ? [] : ["bucket", "selected"]))
         #expect(isReset(partitioned["other"].latest))
         #expect(composition.error == nil)
     }
 
-    @Test("A composition forwards the strict remote policy and recovers on an automatic load")
-    func strictRemotePolicyRecoversWithAutomatic() async {
-        let local = Bucket(Key<Int>("composition.strict.local"), local: .inMemory(initialValue: 1))
-        let remote = Bucket(Key<Int>("composition.strict.remote"), remote: RemoteSource { 2 })
+    @Test("Remote-when-available loads local-only inputs and leaves local misses unavailable")
+    func mixedInputsLoadUsingAvailableSources() async {
+        let local = Bucket(Key<Int>("composition.mixed.local"), local: LocalSource.testStore { 1 })
+        let remote = Bucket(
+            Key<Int>("composition.mixed.remote"),
+            local: .inMemory(initialValue: 10),
+            remote: RemoteSource { 2 }
+        )
+        let missing = Bucket(Key<Int>("composition.mixed.missing"))
         let composition = Composition {
             Input(local)
             Input(remote)
-        } transform: { $0 + $1 }
+            Input(missing).optional()
+        } transform: { $0 + $1 + ($2 ?? 0) }
 
-        await composition.load(using: .remote)
+        await composition.load(using: .remoteWhenAvailable)
         #expect(success(composition.latest) == 3)
-        guard case .missingRemoteSource("composition.strict.local")? =
-            (composition.error as? CompositionError)?.errors.first as? ContinuumError
-        else {
-            Issue.record("Expected the local bucket to report a missing remote source")
-            return
-        }
-
-        await composition.load()
-        #expect(success(composition.latest) == 3)
+        #expect(local.value == 1)
+        #expect(remote.value == 2)
+        #expect(isReset(missing.latest))
         #expect(composition.error == nil)
     }
 
@@ -321,7 +321,7 @@ struct CompositionTests {
         await composition.load()
         #expect(isFailure(composition.latest))
         #expect(siblingFinished)
-        await composition.load(using: .remote)
+        await composition.load(using: .remoteWhenAvailable)
         #expect(success(composition.latest) == 1)
         #expect((composition.error as? CompositionError)?.errors.count == 1)
     }
@@ -372,7 +372,7 @@ struct CompositionTests {
         let composition = Composition {
             Input(bucket)
         } transform: { $0 + 1 }
-        await composition.load(using: .remote)
+        await composition.load(using: .remoteWhenAvailable)
         #expect(isFailure(composition.latest))
         var iterator = composition.makeAsyncIterator()
         #expect(isFailure(await iterator.next()))
@@ -405,7 +405,7 @@ struct CompositionTests {
         var current = composition.makeAsyncIterator()
         #expect(success(await current.next()) == 11)
 
-        await composition.load(using: .remote)
+        await composition.load(using: .remoteWhenAvailable)
         #expect(partition.loadError is TestError)
         #expect(sibling.loadError == nil)
         #expect((composition.error as? CompositionError)?.errors.count == 1)
@@ -442,7 +442,7 @@ struct CompositionTests {
         var starts = started.makeAsyncIterator()
         _ = await starts.next()
         #expect(composition.isLoading)
-        await composition.load(using: .remote)
+        await composition.load(using: .remoteWhenAvailable)
         #expect(composition.isLoading)
         unblock.yield(())
         await first.value
@@ -457,7 +457,7 @@ struct CompositionTests {
         let (blocked, _) = AsyncStream<Void>.makeStream()
         var cancelled = false
         let source = QuerySource { policy in
-            guard policy == .remote else { throw TestError.failed }
+            guard policy == .remoteWhenAvailable else { throw TestError.failed }
             start.yield(())
             for await _ in blocked {}
             cancelled = Task.isCancelled
@@ -465,7 +465,7 @@ struct CompositionTests {
         }
         let composition = Composition { Input(source) } transform: { $0 + 1 }
         await composition.load()
-        let loading = Task { await composition.load(using: .remote) }
+        let loading = Task { await composition.load(using: .remoteWhenAvailable) }
         var starts = started.makeAsyncIterator()
         _ = await starts.next()
         loading.cancel()
@@ -563,7 +563,7 @@ struct CompositionTests {
     func flattenedLoading() async {
         var calls = 0
         let source = QuerySource<String?>(latest: .result(.success("en"))) { policy in
-            if case .remote = policy { calls += 1 }
+            if case .remoteWhenAvailable = policy { calls += 1 }
             throw TestError.failed
         }
         let input = Input(source)
@@ -571,7 +571,7 @@ struct CompositionTests {
         let _: Input<String?> = optionalInput
         let composition = Composition { optionalInput } transform: { $0 ?? "missing" }
         #expect(success(composition.latest) == "en")
-        await composition.load(using: .remote)
+        await composition.load(using: .remoteWhenAvailable)
         #expect(calls == 1)
         #expect(success(composition.latest) == "missing")
     }
@@ -620,9 +620,9 @@ struct CompositionTests {
     }
 
     @Test("Nested inputs forward the policy unless loading is disabled",
-          arguments: [LoadPolicy.automatic, .local, .remote])
-    func nestedLoading(policy: LoadPolicy) async {
-        var policies: [LoadPolicy] = []
+          arguments: [CompositionLoadPolicy.automatic, .local, .remoteWhenAvailable])
+    func nestedLoading(policy: CompositionLoadPolicy) async {
+        var policies: [CompositionLoadPolicy] = []
         let source = QuerySource { policy in
             policies.append(policy)
             return 4
@@ -652,7 +652,7 @@ struct CompositionTests {
     func sharedChildLoading() async {
         let (started, start) = AsyncStream<Void>.makeStream()
         let (release, unblock) = AsyncStream<Void>.makeStream()
-        var policies: [LoadPolicy] = []
+        var policies: [CompositionLoadPolicy] = []
         let source = QuerySource { policy in
             policies.append(policy)
             if policies.count == 1 {
@@ -670,28 +670,28 @@ struct CompositionTests {
             Input(child).optional()
         } transform: { $0 + $1 + ($2 ?? 0) }
 
-        let first = Task { await parent.load(using: .remote) }
+        let first = Task { await parent.load(using: .remoteWhenAvailable) }
         var starts = started.makeAsyncIterator()
         _ = await starts.next()
         #expect(parent.isLoading)
         #expect(child.isLoading)
-        await parent.load(using: .remote)
+        await parent.load(using: .remoteWhenAvailable)
         #expect(parent.isLoading)
         #expect(child.isLoading)
         unblock.finish()
         await first.value
         #expect(!parent.isLoading)
         #expect(!child.isLoading)
-        #expect(policies == [.remote, .remote])
+        #expect(policies == [.remoteWhenAvailable, .remoteWhenAvailable])
 
         await parent.load()
-        #expect(policies == [.remote, .remote, .automatic])
+        #expect(policies == [.remoteWhenAvailable, .remoteWhenAvailable, .automatic])
         #expect(success(parent.latest) == 3)
     }
 
     @Test("External source loads are deduplicated by source identity across inputs")
     func sharedExternalSourceLoading() async {
-        var policies: [LoadPolicy] = []
+        var policies: [CompositionLoadPolicy] = []
         let source: any UpdateSource<Int> = QuerySource { policy in
             policies.append(policy)
             return 3
@@ -704,7 +704,7 @@ struct CompositionTests {
         } transform: { $0 + $1 + ($2 ?? 0) }
 
         let passive = Composition { Input(source, loads: false) } transform: { $0 }
-        await passive.load(using: .remote)
+        await passive.load(using: .remoteWhenAvailable)
         #expect(policies.isEmpty)
         #expect(isReset(passive.latest))
 
@@ -712,8 +712,8 @@ struct CompositionTests {
         #expect(policies == [.local])
         #expect(success(parent.latest) == 9)
 
-        await parent.load(using: .remote)
-        #expect(policies == [.local, .remote])
+        await parent.load(using: .remoteWhenAvailable)
+        #expect(policies == [.local, .remoteWhenAvailable])
     }
 
     @Test("A bucket still loads through the public source contract")
@@ -721,7 +721,7 @@ struct CompositionTests {
         let bucket = Bucket(Key<Int>("composition.erased-bucket"), remote: RemoteSource { 5 })
         let source: any UpdateSource<Int> = bucket
 
-        await source.load(using: .remote)
+        await source.loadForComposition(using: .remoteWhenAvailable)
         #expect(success(source.latest) == 5)
     }
 
@@ -760,7 +760,7 @@ struct CompositionTests {
         } transform: { $0 + $1 + ($2 ?? 0) + $3 }
 
         for call in 1...2 {
-            await parent.load(using: .remote)
+            await parent.load(using: .remoteWhenAvailable)
             #expect(await bucketCalls.count(for: "bucket") == call)
             #expect(await partitionCalls.count(for: "selected") == call)
             #expect(await partitionCalls.count(for: "other") == call)
@@ -773,7 +773,7 @@ struct CompositionTests {
         let (started, signal) = AsyncStream<Void>.makeStream()
         let (resume, unblock) = AsyncStream<Void>.makeStream()
         let query = QuerySource<Int> { policy in
-            if policy == .remote {
+            if policy == .remoteWhenAvailable {
                 signal.yield(())
                 for await _ in resume { break }
             }
@@ -783,7 +783,7 @@ struct CompositionTests {
             Input(query)
         } transform: { $0 }
         await composition.load()
-        let retry = Task { await composition.load(using: .remote) }
+        let retry = Task { await composition.load(using: .remoteWhenAvailable) }
         var starts = started.makeAsyncIterator()
         _ = await starts.next()
 
@@ -892,7 +892,8 @@ struct CompositionTests {
         #expect(success(await iterator.next()) == 1)
         #expect(success(bucket.latest) == 1)
         #expect(bucket.state.loadError is TestError)
-        #expect(try await bucket.load(using: .automatic) == 1)
+        try await bucket.load(using: .automatic)
+        #expect(bucket.value == 1)
         #expect(bucket.loadError is TestError)
         #expect(success(try await firstUpdate(bucket)) == 1)
         try await bucket.put(2)
@@ -924,7 +925,7 @@ struct CompositionTests {
 
     @Test("Releasing a direct iterator releases its retained bucket")
     func directIteratorLifetime() async throws {
-        var bucket: ValueBucket<Int>? = Bucket(Key<Int>("uniform.lifetime"), local: LocalSource.testStore { 1 })
+        var bucket: ValueBucket<Int, RemoteKind.None>? = Bucket(Key<Int>("uniform.lifetime"), local: LocalSource.testStore { 1 })
         try await bucket?.load()
         weak var weakBucket = bucket
         var iterator = bucket?.makeAsyncIterator()
@@ -1193,17 +1194,17 @@ private func isFailure<T>(_ update: Update<T>?) -> Bool {
 private final class QuerySource<Value: Sendable>: UpdateSource {
     private(set) var latest: Update<Value>
     private var generation: UInt = 0
-    private let fetch: @MainActor (LoadPolicy) async throws -> Value
+    private let fetch: @MainActor (CompositionLoadPolicy) async throws -> Value
 
     init(
         latest: Update<Value> = .reset,
-        fetch: @escaping @MainActor (LoadPolicy) async throws -> Value
+        fetch: @escaping @MainActor (CompositionLoadPolicy) async throws -> Value
     ) {
         self.latest = latest
         self.fetch = fetch
     }
 
-    func load(using policy: LoadPolicy) async {
+    func loadForComposition(using policy: CompositionLoadPolicy) async {
         generation &+= 1
         let request = generation
         do {

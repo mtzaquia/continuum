@@ -7,7 +7,7 @@ Each bucket, including each selected partition, owns its operation order. Memory
 | `.automatic` | Waits for mutations and resets. Reuses memory, shares active snapshot work, or reads the local source while other reads continue. A miss or stale snapshot can start a remote replacement that supersedes earlier fetches and local reads. |
 | `.local` | Waits for mutations and resets, then reads the local source. An active refresh can finish independently. |
 | `.remote` | Waits for pending mutations and resets, then supersedes active reads. |
-| `load(id:using:)` | An automatic load can return a published entry immediately. Fetches wait for mutations and initial loading. They share work per ID unless `.remote` replaces it. Reconciliation uses the mutation queue and supersedes active pages while preserving the cursor. |
+| `load(id:using:)` | An automatic load can finish immediately when the entry is already published. Fetches wait for mutations and initial loading. They share work per ID unless `.remote` replaces it. Remote reconciliation uses the mutation queue and supersedes active pages while preserving the cursor. |
 | `loadNext()` and `loadPrevious()` | Wait for mutations, resets, and initial loading, then use the committed snapshot and links. Concurrent requests in the same direction share work. An opposite request with a destination supersedes the active page. |
 | `mutate(_:)` | Waits for prior mutations. Active loads, entry fetches, and pages continue until the mutation begins its first snapshot edit. |
 | `reset()` | Clears the publication and revokes ownership before suspending. Cancels reads and queued mutations. An endpoint already running can return to its caller, while any late edit loses ownership of the snapshot. |

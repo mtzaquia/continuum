@@ -90,8 +90,6 @@ private nonisolated extension SnapshotFreshness {
         switch self {
         case .unlimited:
             return "freshness=unlimited"
-        case .localOnly(let staleAfter):
-            return "freshness=ignored-no-remote stale-after=\(continuumSeconds(staleAfter))"
         case .unvalidated(let staleAfter):
             return "freshness=unvalidated stale-after=\(continuumSeconds(staleAfter))"
         case .validated(let age, let staleAfter):
@@ -116,7 +114,6 @@ nonisolated enum ContinuumLogEvent {
         policy: LoadPolicy,
         established: Bool
     )
-    case freshnessWithoutRemote(BucketLogIdentity, staleAfter: Duration)
     case loadReturnedMemory(BucketLogIdentity, count: Int, freshness: SnapshotFreshness)
     case loadRequiresValidation(BucketLogIdentity, freshness: SnapshotFreshness)
     case loadJoined(BucketLogIdentity, activeOperationID: String)
@@ -191,7 +188,6 @@ nonisolated enum ContinuumLogEvent {
              .persistenceCompleted:
             .trace
         case .loadRequested,
-             .freshnessWithoutRemote,
              .loadReturnedMemory,
              .loadRequiresValidation,
              .loadJoined,
@@ -216,7 +212,7 @@ nonisolated enum ContinuumLogEvent {
 
     var category: String {
         switch self {
-        case .bucketConfigured, .freshnessWithoutRemote:
+        case .bucketConfigured:
             "lifecycle"
         case .loadRequested,
              .loadReturnedMemory,
@@ -256,8 +252,6 @@ nonisolated enum ContinuumLogEvent {
         switch self {
         case .bucketConfigured:
             "•"
-        case .freshnessWithoutRemote:
-            "⚠"
         case .loadRequested,
              .localSourceStarted,
              .remoteSourceStarted,
@@ -320,11 +314,6 @@ nonisolated enum ContinuumLogEvent {
             """
             requested \(bucket.rendered) policy=\(policy.debugName) \
             established=\(established)
-            """
-        case .freshnessWithoutRemote(let bucket, let staleAfter):
-            """
-            staleAfter=\(continuumSeconds(staleAfter)) has no RemoteSource. \
-            freshness validation is disabled \(bucket.rendered)
             """
         case .loadReturnedMemory(let bucket, let count, let freshness):
             "returned established memory \(bucket.rendered) count=\(count) \(freshness.rendered)"
@@ -524,19 +513,6 @@ nonisolated func continuumDebug(
         category: event.category
     ).debug("\(message, privacy: .public)")
     #endif
-}
-
-nonisolated func continuumWarning(
-    _ event: @autoclosure () -> ContinuumLogEvent
-) {
-    let event = event()
-    let message = event.renderedMessage(
-        operationID: ContinuumLogContext.operationID
-    )
-    Logger(
-        subsystem: "eu.lelfe.continuum",
-        category: event.category
-    ).warning("\(message, privacy: .public)")
 }
 
 private nonisolated func continuumEscaped(_ value: String) -> String {

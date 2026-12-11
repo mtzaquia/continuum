@@ -9,15 +9,19 @@ struct LoadEntryTests {
         let service = Service()
         let bucket = makeBucket(service)
         try await bucket.load()
-        #expect(try await bucket.load(id: 1) == Entry(1, "old"))
+        try await bucket.load(id: 1)
+        #expect(bucket[1] == Entry(1, "old"))
         #expect(await service.calls.isEmpty)
-        #expect(try await bucket.load(id: 1, using: .remote) == Entry(1, "new"))
+        try await bucket.load(id: 1, using: .remote)
+        #expect(bucket[1] == Entry(1, "new"))
         #expect(bucket.values == [Entry(2, "old"), Entry(1, "new")])
         #expect(await service.writes.last! == bucket.values)
         let writes = await service.writes.count
-        #expect(try await bucket.load(id: 3) == Entry(3, "new"))
-        #expect(try await bucket.load(id: 3) == Entry(3, "new"))
-        #expect(bucket[3] == nil)
+        try await bucket.load(id: 3)
+        #expect(bucket[3] == Entry(3, "new"))
+        try await bucket.load(id: 3)
+        #expect(bucket[3] == Entry(3, "new"))
+        #expect(bucket.keys == [2, 1])
         #expect(await service.writes.count == writes)
         #expect(await service.calls == [1, 3, 3])
         #expect(bucket.isLoaded)
@@ -27,11 +31,15 @@ struct LoadEntryTests {
     func absentList() async throws {
         let service = Service()
         let bucket = makeBucket(service)
-        #expect(try await bucket.load(id: 1) == Entry(1, "new"))
+        try await bucket.load(id: 1)
+        #expect(bucket[1] == Entry(1, "new"))
         #expect(!bucket.isLoaded)
         #expect(bucket.values.isEmpty)
         #expect(isReset(bucket.latest))
         #expect(await service.writes.isEmpty)
+
+        try await bucket.reset()
+        #expect(bucket[1] == nil)
     }
 
     @Test("A failed entry lookup leaves the list unavailable and throws to the caller")
@@ -43,7 +51,8 @@ struct LoadEntryTests {
         #expect(bucket.loadError == nil)
         #expect(isReset(bucket.latest))
         await service.failFetch(false)
-        #expect(try await bucket.load(id: 1) == Entry(1, "new"))
+        try await bucket.load(id: 1)
+        #expect(bucket[1] == Entry(1, "new"))
         #expect(bucket.loadError == nil)
         #expect(isReset(bucket.latest))
     }
@@ -52,7 +61,8 @@ struct LoadEntryTests {
     func invalidConfigurationAndIdentity() async throws {
         let bucket = Bucket(IndexedKey<Int, Entry>("entries"), remote: RemoteSource { [Entry(1, "old")] })
         try await bucket.load()
-        #expect(try await bucket.load(id: 1) == Entry(1, "old"))
+        try await bucket.load(id: 1)
+        #expect(bucket[1] == Entry(1, "old"))
         await #expect(throws: ContinuumError.self) { try await bucket.load(id: 2) }
         let invalid = Bucket(
             IndexedKey<Int, Entry>("invalid"),
@@ -89,10 +99,12 @@ struct LoadEntryTests {
         #expect(bucket.state.loadError as? Failure == .refresh)
         #expect(value(bucket.latest) == old)
         #expect(await service.writes.last! == old)
-        #expect(try await bucket.load(id: 1) == Entry(1, "old"))
+        try await bucket.load(id: 1)
+        #expect(bucket[1] == Entry(1, "old"))
         #expect(bucket.loadError as? Failure == .refresh)
         await service.failWrite(false)
-        #expect(try await bucket.load(id: 1, using: .remote) == Entry(1, "new"))
+        try await bucket.load(id: 1, using: .remote)
+        #expect(bucket[1] == Entry(1, "new"))
         #expect(bucket.loadError as? Failure == .refresh)
         #expect(value(bucket.latest) == [Entry(1, "new")])
     }
@@ -110,9 +122,11 @@ struct LoadEntryTests {
         #expect(bucket.values == [Entry(1, "old"), Entry(2, "old")])
         gate.finish(4)
         gate.finish(3)
-        #expect(try await first.value == Entry(3, "new"))
-        #expect(try await duplicate.value == Entry(3, "new"))
-        #expect(try await second.value == Entry(4, "new"))
+        try await first.value
+        try await duplicate.value
+        #expect(bucket[3] == Entry(3, "new"))
+        try await second.value
+        #expect(bucket[4] == Entry(4, "new"))
         #expect(gate.calls.sorted() == [3, 4])
         #expect(bucket.values == [Entry(1, "old"), Entry(2, "old")])
     }
@@ -130,11 +144,12 @@ struct LoadEntryTests {
         let replacement = Task { try await bucket.load(id: 1, using: .remote) }
         await until { gate.calls.count == 3 }
         gate.finish(1)
-        #expect(try await replacement.value == Entry(1, "new"))
+        try await replacement.value
+        #expect(bucket[1] == Entry(1, "new"))
         oldContinuation.resume(returning: Entry(1, "obsolete"))
         await #expect(throws: CancellationError.self) { try await old.value }
         gate.finish(2)
-        #expect(try await other.value == Entry(2, "new"))
+        try await other.value
         #expect(bucket.values == [Entry(1, "new"), Entry(2, "new")])
     }
 
@@ -160,7 +175,7 @@ struct LoadEntryTests {
         writes.finish()
         await until { gate.calls.count == 2 }
         gate.pending.removeValue(forKey: 1)?.resume(returning: Entry(1, "fresh"))
-        #expect(try await replacement.value == Entry(1, "fresh"))
+        try await replacement.value
         await #expect(throws: CancellationError.self) { try await old.value }
         #expect(bucket[1] == Entry(1, "fresh"))
         #expect(writes.snapshots.last! == [Entry(1, "fresh")])
@@ -216,7 +231,8 @@ struct LoadEntryTests {
             }
         )
         let selected = bucket["query"]
-        #expect(try await selected.load(id: 1) == Entry(1, "query"))
+        try await selected.load(id: 1)
+        #expect(selected[1] == Entry(1, "query"))
         #expect(!selected.isLoaded)
     }
 
@@ -278,7 +294,8 @@ struct LoadEntryTests {
         let cancelled = Task { try await bucket.load(id: 1, using: .remote) }
         await until { gate.calls.count == 1 }
         cancelled.cancel()
-        #expect(try await bucket.load(id: 1) == Entry(1, "old"))
+        try await bucket.load(id: 1)
+        #expect(bucket[1] == Entry(1, "old"))
         gate.finish(1)
         await #expect(throws: CancellationError.self) { try await cancelled.value }
         #expect(bucket[1] == Entry(1, "new"))
@@ -309,7 +326,7 @@ private actor Service {
     func failFetch(_ enabled: Bool) { fetchFails = enabled }
     func failWrite(_ enabled: Bool) { writeFails = enabled }
 }
-private func makeBucket(_ service: Service) -> IndexedBucket<Int, Entry> {
+private func makeBucket(_ service: Service) -> IndexedBucket<Int, Entry, RemoteKind.Snapshot> {
     Bucket(
         IndexedKey<Int, Entry>("entries"),
         local: LocalSource { Optional<[Entry]>.none } persist: { try await service.persist($0) },
@@ -329,7 +346,7 @@ private func makeBucket(_ service: Service) -> IndexedBucket<Int, Entry> {
     }
     func finish(_ id: Int) { pending.removeValue(forKey: id)?.resume(returning: Entry(id, "new")) }
 }
-private func gatedBucket(_ gate: Gate) -> IndexedBucket<Int, Entry> {
+private func gatedBucket(_ gate: Gate) -> IndexedBucket<Int, Entry, RemoteKind.Snapshot> {
     Bucket(
         IndexedKey<Int, Entry>("gated"),
         remote: RemoteSource {

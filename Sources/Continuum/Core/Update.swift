@@ -57,18 +57,18 @@ public protocol UpdateSource<Snapshot>: AnyObject, Observable {
     /// snapshot through ``latest``.
     var error: (any Error)? { get }
 
-    /// Loads or refreshes the source using the requested policy.
+    /// Loads or refreshes the source as an input to a composition.
     ///
     /// The default for external sources is a no-op. Implement this method to
-    /// participate in composition loads. Publish failures through ``latest``
-    /// or ``error``.
-    func load(using policy: LoadPolicy) async
+    /// participate in composition loads. Honor the policy using the sources
+    /// available to this input. Publish failures through ``latest`` or ``error``.
+    func loadForComposition(using policy: CompositionLoadPolicy) async
 }
 
 public extension UpdateSource {
     var error: (any Error)? { (self as? any SnapshotLoadErrorSource)?.loadError }
 
-    func load(using policy: LoadPolicy) async {
+    func loadForComposition(using policy: CompositionLoadPolicy) async {
         if let source = self as? any LoadableSource {
             await SourceLoadContext.load(source, using: policy)
         }
@@ -104,13 +104,13 @@ final class SourceLoadContext: Sendable {
         var loads: [ObjectIdentifier: Task<Void, Never>] = [:]
     }
 
-    let policy: LoadPolicy
+    let policy: CompositionLoadPolicy
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    private init(policy: LoadPolicy) { self.policy = policy }
+    private init(policy: CompositionLoadPolicy) { self.policy = policy }
 
     @MainActor
-    static func load(_ source: any LoadableSource, using policy: LoadPolicy) async {
+    static func load(_ source: any LoadableSource, using policy: CompositionLoadPolicy) async {
         let context = Self(policy: policy)
         await withTaskCancellationHandler {
             await source.load(in: context)

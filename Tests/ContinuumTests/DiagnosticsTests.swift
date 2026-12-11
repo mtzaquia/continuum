@@ -23,7 +23,6 @@ struct DiagnosticsTests {
         let error = SensitiveError(secret: "never-log-me")
         let normalEvents: [ContinuumLogEvent] = [
             .loadRequested(identity, policy: .automatic, established: false),
-            .freshnessWithoutRemote(identity, staleAfter: .seconds(30)),
             .loadReturnedMemory(identity, count: 2, freshness: .unlimited),
             .loadRequiresValidation(identity, freshness: .unvalidated(staleAfter: .seconds(10))),
             .loadJoined(identity, activeOperationID: "AAAA1111"),
@@ -134,19 +133,6 @@ struct DiagnosticsTests {
         )
     }
 
-    @Test("Freshness warnings identify local-only buckets")
-    func freshnessWithoutRemoteWarningRendering() {
-        let event = ContinuumLogEvent.freshnessWithoutRemote(identity, staleAfter: .seconds(30))
-
-        #expect(
-            event.renderedMessage(operationID: nil)
-                == """
-                [lifecycle] ⚠ staleAfter=30.0s has no RemoteSource. \
-                freshness validation is disabled bucket="posts" version=2 instance=FACE1234
-                """
-        )
-    }
-
     @Test("Bucket setup logs the configured freshness interval")
     func freshnessConfigurationRendering() {
         let event = ContinuumLogEvent.bucketConfigured(
@@ -176,10 +162,6 @@ struct DiagnosticsTests {
         #expect(
             ContinuumLogEvent.loadReturnedMemory(identity, count: 2, freshness: .unlimited)
                 .renderedMessage(operationID: "12AB34CD") == "\(memory) freshness=unlimited"
-        )
-        #expect(
-            ContinuumLogEvent.loadReturnedMemory(identity, count: 2, freshness: .localOnly(staleAfter: .zero))
-                .renderedMessage(operationID: "12AB34CD") == "\(memory) freshness=ignored-no-remote stale-after=0.0s"
         )
         #expect(
             ContinuumLogEvent.loadReturnedMemory(identity, count: 2, freshness: .validated(age: .seconds(9), staleAfter: .seconds(10)))

@@ -28,11 +28,16 @@ The builder selects conditional branches at construction. Both sides of `if/else
 ## Load the composition
 
 ```swift
-await overview.load(using: .remote)
-try await repo.fundingSources[cardID].reset()
+await overview.load(using: .remoteWhenAvailable)
 ```
 
-`load(using:)` applies the policy to each source and loads independent sources concurrently. The same source loads once per top-level call, even across nested compositions. `isLoading` stays true while one or more calls are active. Before returning, `load` processes pending observations of the composition's inputs. When only errors change, it can update `error` without rerunning the transform.
+| Composition policy | How bucket inputs load |
+| --- | --- |
+| `.automatic` | Reuse fresh local data. Fetch remotely on a miss or when validation is due, when the bucket has a remote source. A stale local snapshot can stay visible during the refresh. |
+| `.local` | Read local data regardless of freshness. A local miss leaves the input unavailable. |
+| `.remoteWhenAvailable` | Fetch directly from the remote source when the bucket has one. Read local data for local-only buckets. |
+
+`load(using:)` loads independent sources concurrently. The same source loads once per top-level call, even across nested compositions. `isLoading` stays true while one or more calls are active. Before returning, `load` processes pending observations of the composition's inputs. When only errors change, it can update `error` without rerunning the transform.
 
 Call reset, pagination, entry loading, and mutations on the source that owns the data. [Bucket loading policies](loading.md)
 
@@ -86,11 +91,12 @@ The input reuses matching entries already loaded in the related bucket, includin
 
 - Call `posts.loadNext()` to advance the cursor. The complete pair updates as related lookups finish. A failed page is retried on `posts`.
 - Call `rows.load()` to load the root and settle or retry missing entries. The root applies its own load policy, including freshness for `.automatic`. A cached root can publish during a refresh as soon as its related entries are available. New lookups start after the root load settles. The load waits for the resulting pair to settle, including when another page arrives during lookup. Use `Input(root, loads: false)` to observe the root and resolve related entries while managing the root's loads separately.
+- A `.local` load resolves missing related entries from the related bucket's local store. `.remoteWhenAvailable` does the same for a local-only related bucket.
 - A lookup failure leaves the prior complete pair visible and appears in `rows.error`. This includes cancellation when a related-bucket mutation or reload interrupts a lookup for an entry that is still missing. The related bucket's `loadError` continues to reflect its full snapshot loads. Without a complete pair, a required input fails the composition. Use `.optional()` if the transform can accept a missing pair. Reset either bucket to invalidate the pair. After a related-bucket reset, call `rows.load()` to resolve the current root again.
 
 ## Observe an external source
 
-`UpdateSource<Snapshot>` is the public input contract behind `Input(source)`. Apps and libraries can conform a main-actor observable class with a `Sendable` snapshot. Implement `load(using:)` to respond to composition loads. Its default is a no-op for sources that only publish updates. The source owns its fetch, reset, and subscription behavior.
+`UpdateSource<Snapshot>` is the public input contract behind `Input(source)`. Apps and libraries can conform a main-actor observable class with a `Sendable` snapshot. Implement `loadForComposition(using:)` to respond to composition loads using the sources available to that input. Its default is a no-op for external sources that only publish updates. The source owns its fetch, reset, and subscription behavior.
 
 ```swift
 import Continuum
@@ -100,13 +106,13 @@ import Observation
 @Observable
 final class UnreadCountSource: UpdateSource {
   private(set) var latest: Update<Int> = .reset
-  private let fetch: @MainActor (LoadPolicy) async -> Update<Int>
+  private let fetch: @MainActor (CompositionLoadPolicy) async -> Update<Int>
 
-  init(fetch: @escaping @MainActor (LoadPolicy) async -> Update<Int>) {
+  init(fetch: @escaping @MainActor (CompositionLoadPolicy) async -> Update<Int>) {
     self.fetch = fetch
   }
 
-  func load(using policy: LoadPolicy) async {
+  func loadForComposition(using policy: CompositionLoadPolicy) async {
     let update = await fetch(policy)
     guard !Task.isCancelled else { return }
     latest = update

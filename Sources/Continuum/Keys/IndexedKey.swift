@@ -215,10 +215,12 @@ nonisolated public struct IndexedKey<
 /// An observable data bucket anchored to one ``IndexedKey``.
 public typealias IndexedBucket<
     Index: Hashable & Sendable,
-    Value: Sendable
+    Value: Sendable,
+    Remote: RemoteSourceKind
 > = Bucket<
     IndexedKey<Index, Value>,
-    MutationAction<IndexedKey<Index, Value>>
+    MutationAction<IndexedKey<Index, Value>>,
+    Remote
 >
 
 /// A partitioned observable bucket whose partitions each own one atomic
@@ -226,20 +228,23 @@ public typealias IndexedBucket<
 public typealias PartitionedIndexedBucket<
     Partition: Hashable & Sendable,
     Index: Hashable & Sendable,
-    Value: Sendable
-> = PartitionedBucket<Partition, IndexedKey<Index, Value>, MutationAction<IndexedKey<Index, Value>>>
+    Value: Sendable,
+    Remote: RemoteSourceKind
+> = PartitionedBucket<Partition, IndexedKey<Index, Value>, MutationAction<IndexedKey<Index, Value>>, Remote>
 
 /// An unpartitioned indexed collection with a typed mutation operation.
 public typealias MutableIndexedBucket<
     Index: Hashable & Sendable,
     Value: Sendable,
-    Operation: Sendable
-> = Bucket<IndexedKey<Index, Value>, Operation>
+    Operation: Sendable,
+    Remote: RemoteSourceKind
+> = Bucket<IndexedKey<Index, Value>, Operation, Remote>
 
 /// A bucket whose partitions each own an indexed collection and accept a typed mutation operation.
 public typealias PartitionedMutableIndexedBucket<
     Partition: Hashable & Sendable,
     Index: Hashable & Sendable,
     Value: Sendable,
-    Operation: Sendable
-> = PartitionedBucket<Partition, IndexedKey<Index, Value>, Operation>
+    Operation: Sendable,
+    Remote: RemoteSourceKind
+> = PartitionedBucket<Partition, IndexedKey<Index, Value>, Operation, Remote>

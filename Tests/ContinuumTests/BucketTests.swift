@@ -131,7 +131,8 @@ struct BucketTests {
     func singletonRemoteSourceInference() async throws {
         let count = Bucket(TestData.count, remote: RemoteSource { 42 })
 
-        let value = try await count.load()
+        try await count.load()
+        let value = count.value
 
         #expect(value == 42)
         #expect(count.value == 42)
@@ -150,7 +151,8 @@ struct BucketTests {
             }
         )
 
-        let snapshot = try await labels.load()
+        try await labels.load()
+        let snapshot = publishedSnapshot(of: labels.latest)
 
         #expect(snapshot?.map(\.id) == [2, 1])
         #expect(labels.keys == [2, 1])
@@ -161,7 +163,7 @@ struct BucketTests {
     @Test("The partition initializer establishes independent snapshots")
     func partitionedSnapshots() async throws {
         let requested = PartitionCounter<Purpose>()
-        let labels: PartitionedIndexedBucket<Purpose, Int, Label> = PartitionedBucket(
+        let labels: PartitionedIndexedBucket<Purpose, Int, Label, RemoteKind.Snapshot> = PartitionedBucket(
             TestData.labels,
             partitionedBy: Purpose.self,
             remote: { purpose in
@@ -184,14 +186,14 @@ struct BucketTests {
         #expect(buying.isLoaded == false)
         #expect(selling.isLoaded == false)
 
-        _ = try await buying.load()
+        try await buying.load()
 
         #expect(buying.isLoaded)
         #expect(buying[1]?.text == "buy")
         #expect(selling.isLoaded == false)
         #expect(selling.values.isEmpty)
 
-        _ = try await selling.load()
+        try await selling.load()
 
         #expect(selling.isLoaded)
         #expect(selling[2]?.text == "sell")
@@ -308,7 +310,7 @@ struct BucketTests {
             remote: { _ in RemoteSource { [] } }
         )
 
-        _ = try await labels[.buy].load()
+        try await labels[.buy].load()
 
         #expect(labels[.buy].isLoaded)
         #expect(labels[.buy].isEmpty)
@@ -523,7 +525,7 @@ struct BucketTests {
             },
             remote: RemoteSource { [Label]() }
         )
-        _ = try await labels.load()
+        try await labels.load()
 
         try await labels.mutate { mutation in
             try await mutation.update(id: existing.id) { _ in
@@ -581,7 +583,7 @@ struct BucketTests {
             },
             remote: RemoteSource { [Label]() }
         )
-        _ = try await labels.load()
+        try await labels.load()
 
         let mutation = Task {
             try await labels.mutate { mutation in
@@ -659,7 +661,7 @@ struct BucketTests {
             },
             remote: RemoteSource { [Label]() }
         )
-        _ = try await labels.load()
+        try await labels.load()
 
         let mutation = Task {
             try await labels.mutate { mutation in
@@ -702,7 +704,7 @@ struct BucketTests {
             },
             remote: RemoteSource { [Label]() }
         )
-        _ = try await labels.load()
+        try await labels.load()
 
         await #expect(throws: TestError.self) {
             try await labels.mutate { mutation in
@@ -835,7 +837,8 @@ struct BucketTests {
             local: LocalSource { [Label]() } persist: { _ in throw TestError.failed },
             remote: RemoteSource { [Label(id: 1, text: "remote")] }
         )
-        #expect((try await labels.load())?.isEmpty == true)
+        try await labels.load()
+        #expect(publishedSnapshot(of: labels.latest)?.isEmpty == true)
         await #expect(throws: TestError.self) { try await labels.load(using: .remote) }
         #expect(labels.isLoaded)
         #expect(labels.loadError is TestError)
@@ -885,7 +888,7 @@ struct BucketTests {
             }
         )
 
-        _ = try await labels.load()
+        try await labels.load()
 
         #expect(labels.keys == [1, 2])
         #expect(labels.values.map(\.text) == ["replacement", "second"])
@@ -898,7 +901,8 @@ struct BucketTests {
         #expect(labels.values.isEmpty)
         #expect(labels.isLoaded == false)
 
-        let snapshot = try await labels.load()
+        try await labels.load()
+        let snapshot = publishedSnapshot(of: labels.latest)
 
         #expect(snapshot?.isEmpty == true)
         #expect(labels.values.isEmpty)
@@ -919,8 +923,8 @@ struct BucketTests {
             }
         )
 
-        _ = try await labels.load()
-        _ = try await labels.load()
+        try await labels.load()
+        try await labels.load()
 
         #expect(await counter.value == 1)
     }
@@ -933,22 +937,10 @@ struct BucketTests {
             remote: RemoteSource { [Label(id: 5, text: "remote")] }
         )
 
-        let snapshot = try await labels.load()
+        try await labels.load()
+        let snapshot = publishedSnapshot(of: labels.latest)
 
         #expect(snapshot == [Label(id: 5, text: "remote")])
-    }
-
-    @Test("A missing remote source becomes observable state")
-    func missingRemoteSource() async {
-        let labels = Bucket(TestData.labels)
-
-        await #expect(throws: ContinuumError.self) {
-            try await labels.load(using: .remote)
-        }
-
-        #expect(labels.isLoaded == false)
-        #expect(labels.isLoading == false)
-        #expect(labels.loadError is ContinuumError)
     }
 
     @Test("A remote load skips established memory and local snapshots")
@@ -968,7 +960,8 @@ struct BucketTests {
         )
 
         try await labels.load(using: .remote)
-        let snapshot = try await labels.load(using: .remote)
+        try await labels.load(using: .remote)
+        let snapshot = publishedSnapshot(of: labels.latest)
 
         #expect(snapshot?.map(\.text) == ["remote"])
         #expect(await local.value == 0)
@@ -1023,10 +1016,10 @@ struct BucketTests {
         let remoteLoad = Task {
             try await labels.load(using: .remote)
         }
-        let snapshots = try await (cached.value, remoteLoad.value)
+        try await cached.value
+        try await remoteLoad.value
 
-        #expect(snapshots.0 == snapshots.1)
-        #expect(snapshots.0?.map(\.text) == ["remote"])
+        #expect(labels.values.map(\.text) == ["remote"])
         #expect(await local.value == 1)
         #expect(await remoteCounter.value == 1)
         #expect(labels.isLoading == false)
@@ -1062,10 +1055,10 @@ struct BucketTests {
             with: [Label(id: 2, text: "latest")]
         )
 
-        let snapshots = try await (first.value, second.value)
+        try await first.value
+        try await second.value
 
-        #expect(snapshots.0 == snapshots.1)
-        #expect(snapshots.0?.map(\.text) == ["latest"])
+        #expect(labels.values.map(\.text) == ["latest"])
         #expect(labels.keys == [2])
         #expect(labels.isLoading == false)
     }
@@ -1087,7 +1080,8 @@ struct BucketTests {
         }
         await remote.waitForLoads(1)
 
-        let cached = try await labels.load()
+        try await labels.load()
+        let cached = publishedSnapshot(of: labels.latest)
 
         #expect(cached?.map(\.text) == ["memory"])
         #expect(labels.isLoading)
@@ -1103,7 +1097,7 @@ struct BucketTests {
         #expect(labels.isLoading == false)
     }
 
-    @Test("Automatic validation publishes both phases and returns remote")
+    @Test("Automatic validation publishes both phases before completing")
     func automaticValidation() async throws {
         let local = Counter()
         let remote = SnapshotGate<[Label]>()
@@ -1133,36 +1127,13 @@ struct BucketTests {
             with: [Label(id: 2, text: "remote")]
         )
 
-        #expect(try await refresh.value?.map(\.text) == ["remote"])
+        try await refresh.value
+        #expect(publishedSnapshot(of: labels.latest)?.map(\.text) == ["remote"])
         #expect(labels.keys == [2])
         #expect(labels.isLoading == false)
         #expect(labels.loadError == nil)
         #expect(await local.value == 1)
         #expect(await remote.loadCount == 1)
-    }
-
-    @Test("An explicit remote load preserves a snapshot when no remote source is configured")
-    func remoteRequiresSource() async throws {
-        let local = Counter()
-        let labels = Bucket(
-            TestData.labels,
-            local: LocalSource.testStore {
-                await local.increment()
-                return [Label(id: 1, text: "local")]
-            }
-        )
-        try await labels.load()
-        try await labels.put(Label(id: 1, text: "memory"))
-
-        await #expect(throws: ContinuumError.self) {
-            try await labels.load(using: .remote)
-        }
-
-        #expect(await local.value == 2)
-        #expect(labels[1]?.text == "memory")
-        #expect(labels.isLoaded)
-        #expect(labels.isLoading == false)
-        #expect(labels.loadError is ContinuumError)
     }
 
     @Test("A failed remote phase preserves the published cached phase")
@@ -1244,13 +1215,15 @@ struct BucketTests {
         #expect(labels.hasNextPage == false)
         #expect(labels.isLoadingNextPage == false)
 
-        let first = try await labels.load()
+        try await labels.load()
+        let first = publishedSnapshot(of: labels.latest)
 
         #expect(first?.map(\.id) == [1, 2])
         #expect(labels.hasNextPage)
         #expect(labels.pagination.error == nil)
 
-        let merged = try await labels.loadNext()
+        try await labels.loadNext()
+        let merged = try #require(publishedSnapshot(of: labels.latest))
 
         #expect(merged.map(\.id) == [1, 2, 3])
         #expect(merged.map(\.text) == ["one", "TWO", "three"])
@@ -1263,7 +1236,8 @@ struct BucketTests {
         #expect(persisted[0]?.map(\.id) == [1, 2])
         #expect(persisted[1]?.map(\.id) == [1, 2, 3])
 
-        let exhausted = try await labels.loadNext()
+        try await labels.loadNext()
+        let exhausted = try #require(publishedSnapshot(of: labels.latest))
 
         #expect(exhausted == merged)
         #expect(await nextPages.value == 1)
@@ -1286,7 +1260,7 @@ struct BucketTests {
                 )
             }
         )
-        _ = try await labels.load()
+        try await labels.load()
 
         try await labels.mutate { mutation in
             try await mutation.update { $0 + [Label(id: 2, text: "draft")] } remote: {
@@ -1322,7 +1296,7 @@ struct BucketTests {
                 return await nextPage.load()
             }
         )
-        _ = try await labels.load()
+        try await labels.load()
 
         try await confirmation("Page loading is observable") { started in
             #expect(!withObservationTracking { labels.pagination.isLoading } onChange: { started() })
@@ -1342,9 +1316,9 @@ struct BucketTests {
                         next: nil
                     )
                 )
-                let snapshots = try await (first.value, second.value)
-                #expect(snapshots.0 == snapshots.1)
-                #expect(snapshots.0.map(\.id) == [1, 2])
+                try await first.value
+                try await second.value
+                #expect(labels.keys == [1, 2])
                 #expect(!labels.pagination.hasNextPage)
             }
         }
@@ -1373,7 +1347,7 @@ struct BucketTests {
                 )
             }
         )
-        _ = try await labels.load()
+        try await labels.load()
 
         await #expect(throws: TestError.self) {
             try await labels.loadNext()
@@ -1384,7 +1358,8 @@ struct BucketTests {
         #expect(labels.isLoadingNextPage == false)
         #expect(labels.nextPageError is TestError)
 
-        let recovered = try await labels.loadNext()
+        try await labels.loadNext()
+        let recovered = try #require(publishedSnapshot(of: labels.latest))
 
         #expect(recovered.map(\.id) == [1, 2])
         #expect(labels.hasNextPage == false)
@@ -1420,7 +1395,8 @@ struct BucketTests {
         #expect(bucket.value == [2])
 
         await next.complete(load: 1, with: Page(values: [3], next: nil, previous: 2))
-        #expect(try await forward.value == [2, 3])
+        try await forward.value
+        #expect(bucket.value == [2, 3])
         #expect(!bucket.hasPreviousPage)
     }
 
@@ -1428,7 +1404,7 @@ struct BucketTests {
     func replacingPages() async throws {
         let first = Subscription(plan: "First", runs: [Run(id: 1, status: "first")])
         let second = Subscription(plan: "Second", runs: [Run(id: 2, status: "second")])
-        let bucket = Bucket(
+        let bucket: ValueBucket<Subscription, RemoteKind.Bidirectional> = Bucket(
             Key<Subscription>("replace-pages"),
             remote: RemoteSource(pagination: .replacing) {
                 Page(value: first, next: 2)
@@ -1439,12 +1415,16 @@ struct BucketTests {
             }
         )
 
-        #expect(try await bucket.load() == first)
-        #expect(try await bucket.loadPrevious() == first)
-        #expect(try await bucket.loadNext() == second)
+        try await bucket.load()
+        #expect(bucket.value == first)
+        try await bucket.loadPrevious()
+        #expect(bucket.value == first)
+        try await bucket.loadNext()
+        #expect(bucket.value == second)
         #expect(!bucket.hasNextPage)
         #expect(bucket.hasPreviousPage)
-        #expect(try await bucket.loadNext() == second)
+        try await bucket.loadNext()
+        #expect(bucket.value == second)
 
         await #expect(throws: TestError.failed) {
             try await bucket.mutate { mutation in
@@ -1455,10 +1435,12 @@ struct BucketTests {
         #expect(bucket.hasPreviousPage)
         #expect(!bucket.hasNextPage)
 
-        #expect(try await bucket.loadPrevious() == first)
+        try await bucket.loadPrevious()
+        #expect(bucket.value == first)
         #expect(bucket.hasNextPage)
         #expect(!bucket.hasPreviousPage)
-        #expect(try await bucket.loadNext() == second)
+        try await bucket.loadNext()
+        #expect(bucket.value == second)
         try await bucket.reset()
         #expect(!bucket.hasPreviousPage)
         #expect(!bucket.hasNextPage)
@@ -1494,7 +1476,8 @@ struct BucketTests {
         #expect(bucket.nextPageError == nil)
         #expect(bucket.loadError == nil)
 
-        #expect(try await bucket.loadPrevious() == [1])
+        try await bucket.loadPrevious()
+        #expect(bucket.value == [1])
         #expect(bucket.pagination.error == nil)
         #expect(!bucket.hasPreviousPage)
         #expect(await attempts.value == 2)
@@ -1526,8 +1509,8 @@ struct BucketTests {
         #expect(bucket.value == [2])
 
         await previous.complete(load: 1, with: Page(values: [1], next: 2))
-        #expect(try await backward.value == [1])
-        #expect(try await duplicate.value == [1])
+        try await backward.value
+        try await duplicate.value
         await next.complete(load: 1, with: Page(values: [3], next: nil, previous: 2))
         await #expect(throws: CancellationError.self) { try await forward.value }
         #expect(await previous.loadCount == 1)
@@ -1564,7 +1547,8 @@ struct BucketTests {
         let retry = Task { try await bucket.loadPrevious() }
         await previous.waitForLoads(2)
         await previous.complete(load: 2, with: Page(values: [1], next: 2))
-        #expect(try await retry.value == [1])
+        try await retry.value
+        #expect(bucket.value == [1])
         #expect(!bucket.hasPreviousPage)
     }
 
@@ -1588,7 +1572,7 @@ struct BucketTests {
                 Page(values: [Label](), next: nil)
             }
         )
-        _ = try await labels.load()
+        try await labels.load()
 
         await #expect(throws: TestError.self) {
             try await labels.reset()
@@ -1626,14 +1610,15 @@ struct BucketTests {
                 await nextPage.load()
             }
         )
-        _ = try await labels.load()
+        try await labels.load()
 
         let obsolete = Task {
             try await labels.loadNext()
         }
         await nextPage.waitForLoads(1)
 
-        let refreshed = try await labels.load(using: .remote)
+        try await labels.load(using: .remote)
+        let refreshed = publishedSnapshot(of: labels.latest)
 
         await nextPage.complete(
             load: 1,
@@ -1684,14 +1669,16 @@ struct BucketTests {
             }
         )
 
-        _ = try await labels[.buy].load()
-        _ = try await labels[.sell].load()
-        _ = try await labels[.buy].loadNext()
+        let buying: IndexedBucket<Int, Label, RemoteKind.Forward> = labels[.buy]
+        let selling = labels[.sell]
+        try await buying.load()
+        try await selling.load()
+        try await buying.loadNext()
 
-        #expect(labels[.buy].keys == [1, 2])
-        #expect(labels[.buy].hasNextPage == false)
-        #expect(labels[.sell].keys == [10])
-        #expect(labels[.sell].hasNextPage)
+        #expect(buying.keys == [1, 2])
+        #expect(buying.hasNextPage == false)
+        #expect(selling.keys == [10])
+        #expect(selling.hasNextPage)
         #expect(await pages.value(for: .buy) == 1)
         #expect(await pages.value(for: .sell) == 0)
     }
@@ -1752,7 +1739,7 @@ struct BucketTests {
                 next: nil
             )
         }
-        let remote: RemoteSource<Key<Subscription>> = switch mode {
+        let remote: RemoteSource<Key<Subscription>, RemoteKind.Forward> = switch mode {
         case .identifiable:
             RemoteSource(pagination: .appending(\.runs), firstPage, page: page)
         case .indexed:
@@ -1760,13 +1747,15 @@ struct BucketTests {
         }
         let subscription = Bucket(TestData.subscription, remote: remote)
 
-        let first = try await subscription.load()
+        try await subscription.load()
+        let first = subscription.value
 
         #expect(first?.plan == "starter")
         #expect(first?.runs.map(\.id) == [1, 2])
         #expect(subscription.hasNextPage)
 
-        let merged = try await subscription.loadNext()
+        try await subscription.loadNext()
+        let merged = try #require(subscription.value)
 
         #expect(merged.plan == "starter")
         #expect(merged.runs.map(\.id) == [1, 2, 3])
@@ -1793,16 +1782,19 @@ struct BucketTests {
             }
         )
 
-        #expect(try await subscription.load() == first)
+        try await subscription.load()
+        #expect(subscription.value == first)
         try await subscription.mutate { mutation in
             try await mutation.update { Subscription(plan: "local", runs: $0.runs) }
         }
 
         let updatedFirst = Subscription(plan: "local", runs: first.runs)
         let updatedSecond = Subscription(plan: "local", runs: second.runs)
-        #expect(try await subscription.loadNext() == updatedSecond)
+        try await subscription.loadNext()
+        #expect(subscription.value == updatedSecond)
         #expect(subscription.hasPreviousPage)
-        #expect(try await subscription.loadPrevious() == updatedFirst)
+        try await subscription.loadPrevious()
+        #expect(subscription.value == updatedFirst)
         #expect(subscription.hasNextPage)
         #expect(await snapshots.snapshots == [first, updatedFirst, updatedSecond, updatedFirst])
     }
@@ -1819,7 +1811,7 @@ struct BucketTests {
             }
         )
 
-        _ = try await labels.load()
+        try await labels.load()
         #expect(await writes.snapshots.isEmpty)
 
         #expect(labels.isEmpty)
@@ -1871,7 +1863,7 @@ struct BucketTests {
                 await writes.persist(snapshot)
             }
         )
-        _ = try await labels.load()
+        try await labels.load()
 
         let mutation = Task {
             try await labels.reset()
@@ -1938,7 +1930,8 @@ struct BucketTests {
         }
         continuation.finish()
 
-        #expect(try await labels.load(using: .local) == nil)
+        try await labels.load()
+        #expect(publishedSnapshot(of: labels.latest) == nil)
         #expect(labels.isEmpty)
     }
 
@@ -1959,9 +1952,15 @@ struct BucketTests {
         }
 
         #expect(!labels.isLoaded)
-        #expect(try await labels.load(using: .local) == nil)
+        try await labels.load()
+        #expect(publishedSnapshot(of: labels.latest) == nil)
         #expect(labels.isEmpty)
     }
+}
+
+private func publishedSnapshot<Value>(of update: Update<Value>) -> Value? {
+    guard case .result(.success(let value)) = update else { return nil }
+    return value
 }
 
 private enum TestError: Error {

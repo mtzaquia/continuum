@@ -34,13 +34,39 @@ nonisolated struct RemotePageLinks<Space: ContinuumKeySpace>: Sendable {
     let previous: Fetch?
 }
 
+/// The remote capability carried by a bucket's type.
+public protocol RemoteSourceKind: Sendable {}
+
+/// A kind that can load a snapshot remotely.
+public protocol RemoteLoadingKind: RemoteSourceKind {}
+
+/// A kind that can load at least the next remote page.
+public protocol PaginatedRemoteKind: RemoteLoadingKind {}
+
+/// The remote kinds provided by Continuum.
+public enum RemoteKind {
+    /// A bucket with only a local source.
+    public enum None: RemoteSourceKind {}
+
+    /// A remote source that loads a whole snapshot.
+    public enum Snapshot: RemoteLoadingKind {}
+
+    /// A remote source that appends subsequent pages.
+    public enum Forward: PaginatedRemoteKind {}
+
+    /// A remote source that replaces pages in either direction.
+    public enum Bidirectional: PaginatedRemoteKind {}
+}
+
 /// How a paginated remote source applies a fetched page to its snapshot.
-nonisolated public struct PaginationMode<Snapshot: Sendable>: Sendable {
+nonisolated public struct PaginationMode<Snapshot: Sendable, Kind: RemoteSourceKind>: Sendable {
     fileprivate let allowsPreviousPage: Bool
     let apply: @Sendable (Snapshot, Snapshot) -> Snapshot
+}
 
+public extension PaginationMode where Kind == RemoteKind.Bidirectional {
     /// Shows the fetched page as the complete snapshot.
-    public static var replacing: Self {
+    static var replacing: Self {
         Self(allowsPreviousPage: true, apply: { _, incoming in incoming })
     }
 
@@ -49,7 +75,7 @@ nonisolated public struct PaginationMode<Snapshot: Sendable>: Sendable {
     /// The initial page establishes the entire snapshot. Subsequent pages in
     /// either direction update the selected field and preserve its siblings.
     /// - Parameter field: A writable path that leaves other copies of the snapshot untouched.
-    public static func replacing<Field>(
+    static func replacing<Field>(
         _ field: WritableKeyPath<Snapshot, Field> & Sendable
     ) -> Self {
         Self(allowsPreviousPage: true) { current, incoming in
@@ -58,13 +84,15 @@ nonisolated public struct PaginationMode<Snapshot: Sendable>: Sendable {
             return result
         }
     }
+}
 
+public extension PaginationMode where Kind == RemoteKind.Forward {
     /// Appends pages to a nested collection using each element's `id`.
     ///
     /// A duplicate keeps its first position and takes the incoming value.
     /// Fields outside the collection stay as they are in the current snapshot.
     /// - Parameter collection: A writable path that leaves other copies of the snapshot untouched.
-    public static func appending<Element: Identifiable & Sendable>(
+    static func appending<Element: Identifiable & Sendable>(
         _ collection: WritableKeyPath<Snapshot, [Element]> & Sendable
     ) -> Self where Element.ID: SendableMetatype {
         appending(collection, indexedBy: \.id)
@@ -77,7 +105,7 @@ nonisolated public struct PaginationMode<Snapshot: Sendable>: Sendable {
     /// - Parameters:
     ///   - collection: A writable path that leaves other copies of the snapshot untouched.
     ///   - index: The stable identity of each element.
-    public static func appending<Element: Sendable, Index: Hashable & SendableMetatype>(
+    static func appending<Element: Sendable, Index: Hashable & SendableMetatype>(
         _ collection: WritableKeyPath<Snapshot, [Element]> & Sendable,
         indexedBy index: KeyPath<Element, Index> & Sendable
     ) -> Self {
@@ -92,7 +120,7 @@ nonisolated public struct PaginationMode<Snapshot: Sendable>: Sendable {
     }
 }
 
-public extension PaginationMode where Snapshot: RangeReplaceableCollection {
+public extension PaginationMode where Snapshot: RangeReplaceableCollection, Kind == RemoteKind.Forward {
     /// Accumulates pages by appending each incoming collection.
     static var appending: Self {
         Self(allowsPreviousPage: false, apply: { $0 + $1 })
@@ -106,21 +134,24 @@ public extension PaginationMode where Snapshot: RangeReplaceableCollection {
 /// a local snapshot first. ``LoadPolicy/remote`` starts with this source.
 /// The bucket stores successful results in its local source before publication.
 nonisolated public struct RemoteSource<
-    Space: ContinuumKeySpace
+    Space: ContinuumKeySpace,
+    Kind: RemoteSourceKind
 >: Sendable {
     let operation: @Sendable () async throws -> RemoteSnapshot<Space>
-    let pagination: PaginationMode<Space.Snapshot>?
+    let pagination: PaginationMode<Space.Snapshot, Kind>?
     let loadEntry: (@Sendable (Space.Input) async throws -> Space.Value)?
 
     var isPaginated: Bool { pagination != nil }
     var supportsPreviousPage: Bool { pagination?.allowsPreviousPage == true }
+}
 
+public extension RemoteSource where Kind == RemoteKind.Snapshot {
     /// Loads a complete snapshot and optionally loads individual entries.
     ///
     /// - Parameters:
     ///   - load: The operation that returns the full snapshot.
     ///   - loadEntry: An indexed entry lookup. The returned entry must match its requested ID.
-    public init(
+    init(
         _ load: @escaping @Sendable () async throws -> Space.Snapshot,
         loadEntry: (@Sendable (Space.Input) async throws -> Space.Value)? = nil
     ) {
@@ -128,7 +159,9 @@ nonisolated public struct RemoteSource<
         pagination = nil
         self.loadEntry = loadEntry
     }
+}
 
+public extension RemoteSource where Kind == RemoteKind.Forward {
     /// Loads an initial array page and appends subsequent pages.
     ///
     /// Indexed buckets retain the first position of each index and use the
@@ -138,7 +171,7 @@ nonisolated public struct RemoteSource<
     ///   - firstPage: The operation that returns the initial page.
     ///   - loadEntry: An optional lookup for individual indexed entries.
     ///   - nextPage: The operation that fetches a page using the preceding cursor.
-    public init<Element: Sendable, Cursor: Sendable>(
+    init<Element: Sendable, Cursor: Sendable>(
         _ firstPage: @escaping @Sendable () async throws -> Page<Space.Snapshot, Cursor>,
         loadEntry: (@Sendable (Space.Input) async throws -> Space.Value)? = nil,
         nextPage: @escaping @Sendable (Cursor) async throws -> Page<Space.Snapshot, Cursor>
@@ -155,14 +188,16 @@ nonisolated public struct RemoteSource<
     ///   - firstPage: The operation that returns the initial page.
     ///   - loadEntry: An optional lookup for individual indexed entries.
     ///   - page: The operation that fetches the page identified by a next cursor.
-    public init<Element: Sendable, Cursor: Sendable>(
+    init<Element: Sendable, Cursor: Sendable>(
         _ firstPage: @escaping @Sendable () async throws -> Page<Space.Snapshot, Cursor>,
         loadEntry: (@Sendable (Space.Input) async throws -> Space.Value)? = nil,
         page: @escaping @Sendable (Cursor) async throws -> Page<Space.Snapshot, Cursor>
     ) where Space.Snapshot == [Element] {
         self.init(pagination: .appending, firstPage, loadEntry: loadEntry, page: page)
     }
+}
 
+public extension RemoteSource where Kind: PaginatedRemoteKind {
     /// Loads pages using the specified snapshot behavior.
     ///
     /// The initial page establishes the snapshot. Later pages are applied using
@@ -175,8 +210,8 @@ nonisolated public struct RemoteSource<
     ///   - firstPage: The operation that returns the initial page.
     ///   - loadEntry: An optional lookup for individual indexed entries.
     ///   - page: The operation that fetches the page identified by a cursor.
-    public init<Cursor: Sendable>(
-        pagination: PaginationMode<Space.Snapshot>,
+    init<Cursor: Sendable>(
+        pagination: PaginationMode<Space.Snapshot, Kind>,
         _ firstPage: @escaping @Sendable () async throws -> Page<Space.Snapshot, Cursor>,
         loadEntry: (@Sendable (Space.Input) async throws -> Space.Value)? = nil,
         page: @escaping @Sendable (Cursor) async throws -> Page<Space.Snapshot, Cursor>
@@ -188,8 +223,6 @@ nonisolated public struct RemoteSource<
         self.pagination = pagination
         self.loadEntry = loadEntry
     }
-
-
 }
 
 private nonisolated func remoteSnapshot<

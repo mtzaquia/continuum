@@ -23,7 +23,7 @@ Each created bucket subscribes for its lifetime. A reset failure is logged and l
 
 For a session change that reuses a bucket, stop submitting old-session work and await `reset()` before exposing the next session. Event delivery is asynchronous.
 
-For a custom source, call `reset()` explicitly to clear storage or `load(using: .local)` to read updated data.
+For a custom source, call `reset()` explicitly to clear storage. To read updated local data, use `load()` on a local-only bucket or `load(using: .local)` on a bucket with a remote source.
 
 ## Understand observable resets
 

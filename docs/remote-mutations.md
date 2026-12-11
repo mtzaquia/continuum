@@ -71,11 +71,11 @@ Mutate { (edit: PostEdit) in
 
 | Snapshot | Standalone | Partitioned |
 | --- | --- | --- |
-| Single value | `MutableValueBucket<Value, Operation>` | `PartitionedMutableValueBucket<Partition, Value, Operation>` |
-| Indexed by `Identifiable.id` | `MutableIdentifiedBucket<Value, Operation>` | `PartitionedMutableIdentifiedBucket<Partition, Value, Operation>` |
-| Custom index | `MutableIndexedBucket<ID, Value, Operation>` | `PartitionedMutableIndexedBucket<Partition, ID, Value, Operation>` |
+| Single value | `MutableValueBucket<Value, Operation, Remote>` | `PartitionedMutableValueBucket<Partition, Value, Operation, Remote>` |
+| Indexed by `Identifiable.id` | `MutableIdentifiedBucket<Value, Operation, Remote>` | `PartitionedMutableIdentifiedBucket<Partition, Value, Operation, Remote>` |
+| Custom index | `MutableIndexedBucket<ID, Value, Operation, Remote>` | `PartitionedMutableIndexedBucket<Partition, ID, Value, Operation, Remote>` |
 
-For a custom key space, spell the types `Bucket<Space, Operation>` and `PartitionedBucket<Partition, Space, Operation>`.
+Use the remote kind as the final type argument, such as `RemoteKind.None` or `RemoteKind.Snapshot`. For a custom key space, spell the types `Bucket<Space, Operation, Remote>` and `PartitionedBucket<Partition, Space, Operation, Remote>`. [Remote kinds](partitioning.md)
 
 ## Supply a mutation closure at the call site
 
