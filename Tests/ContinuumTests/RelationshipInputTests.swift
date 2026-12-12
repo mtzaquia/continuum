@@ -144,8 +144,8 @@ struct RelationshipInputTests {
     func refresh() async throws {
         let posts = ValueBucket(
             [Int].self,
-            remote: RemoteSource { Page(values: [1], next: 1) }
-                nextPage: { (_: Int) in Page(values: [1, 2], next: nil) }
+            remote: RemoteSource { Page(value: [1], next: 1) }
+                next: { (_: Int) in Page(value: [1, 2], next: nil) }
         )
         var calls: [Int] = []
         let screen = Composition {
@@ -411,10 +411,10 @@ struct RelationshipInputTests {
         let posts = ValueBucket(
             [Post].self,
             remote: RemoteSource {
-                Page(values: [Post(authorID: 1)], next: 1)
-            } nextPage: { (_: Int) in
+                Page(value: [Post(authorID: 1)], next: 1)
+            } next: { (_: Int) in
                 await pages.record()
-                return Page(values: [Post(authorID: 2), Post(authorID: 3)], next: nil)
+                return Page(value: [Post(authorID: 2), Post(authorID: 3)], next: nil)
             }
         )
         let screen = Composition {
@@ -458,8 +458,8 @@ struct RelationshipInputTests {
         let posts = ValueBucket(
             [Post].self,
             remote: RemoteSource {
-                Page(values: [Post(authorID: 2)], next: 1)
-            } nextPage: { (_: Int) in Page(values: [Post(authorID: 3)], next: nil) }
+                Page(value: [Post(authorID: 2)], next: 1)
+            } next: { (_: Int) in Page(value: [Post(authorID: 3)], next: nil) }
         )
         let screen = Composition {
             Input(posts).resolving(\.authorID) { try await lookups.load($0) }

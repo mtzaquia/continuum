@@ -32,11 +32,7 @@ struct InvalidationSignal: Sendable {
     ///
     /// - Parameter events: A factory for the bucket's sendable event sequence.
     ///   An iteration failure is logged and ends the subscription.
-    init<
-        Events: AsyncSequence & Sendable
-    >(
-        _ events: @escaping @Sendable () -> Events
-    ) {
+    init(_ events: @escaping @Sendable () -> any AsyncSequence & Sendable) {
         observation = { invalidate, fail in
             do {
                 for try await _ in events() {

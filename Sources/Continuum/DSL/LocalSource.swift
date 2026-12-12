@@ -29,17 +29,21 @@
 public struct LocalSource<Snapshot: Sendable>: Sendable {
     struct Access: Sendable {
         let read: @Sendable () async throws -> Availability<Snapshot>
-        let write: @Sendable (Availability<Snapshot>) async throws -> Availability<Snapshot>
+        let write: @Sendable (LocalWrite<Snapshot>) async throws -> Availability<Snapshot>
     }
 
     let access: Access?
     let initialValue: Availability<Snapshot>
     let invalidationSignal: InvalidationSignal?
 
-    private init(initialValue: Availability<Snapshot>, invalidationSignal: InvalidationSignal?) {
+    fileprivate init(
+        initialValue: Availability<Snapshot> = .unavailable,
+        invalidationSignal: InvalidationSignal? = nil,
+        access: Access? = nil
+    ) {
         self.initialValue = initialValue
         self.invalidationSignal = invalidationSignal
-        access = nil
+        self.access = access
     }
 
     /// Creates a store that returns the snapshot it committed.
@@ -58,9 +62,20 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
         _ operation: @escaping @Sendable () async throws -> Availability<Snapshot>,
         persist persistence: @escaping @Sendable (Availability<Snapshot>) async throws -> Availability<Snapshot>
     ) {
-        access = Access(read: operation, write: persistence)
-        initialValue = .unavailable
-        invalidationSignal = nil
+        self.init(access: Access(read: operation) { try await persistence($0.payload) })
+    }
+
+    /// Creates a store that receives each remote page before publication.
+    ///
+    /// - Parameters:
+    ///   - operation: Reads the complete stored snapshot.
+    ///   - persistence: Applies a write and returns the complete committed snapshot.
+    ///     Only `.clear` may return `.unavailable`.
+    public static func paginated(
+        _ operation: @escaping @Sendable () async throws -> Availability<Snapshot>,
+        persist persistence: @escaping @Sendable (LocalWrite<Snapshot>) async throws -> Availability<Snapshot>
+    ) -> PaginatedLocalSource<Snapshot> {
+        PaginatedLocalSource(base: Self(access: Access(read: operation, write: persistence)), append: nil)
     }
 
     /// Uses each bucket’s published snapshot as its local store.
@@ -82,5 +97,87 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
         invalidationSignal: @escaping @Sendable () -> Events
     ) -> Self {
         Self(initialValue: initialValue, invalidationSignal: InvalidationSignal(invalidationSignal))
+    }
+}
+
+/// A write to a paginated local source. Remote payloads contain just one page.
+nonisolated public enum LocalWrite<Snapshot: Sendable>: Sendable {
+    /// The first page of a new remote load, including a refresh.
+    case initialPage(Snapshot)
+    /// The incoming page for the current cursor.
+    case nextPage(Snapshot)
+    /// A complete snapshot from a mutation or rollback.
+    case replace(Snapshot)
+    /// A reset, mutation or rollback that removes the snapshot.
+    case clear
+
+    init(_ snapshot: Availability<Snapshot>) {
+        switch snapshot {
+        case .available(let value): self = .replace(value)
+        case .unavailable: self = .clear
+        }
+    }
+
+    var payload: Availability<Snapshot> {
+        switch self {
+        case .initialPage(let value), .nextPage(let value), .replace(let value): .available(value)
+        case .clear: .unavailable
+        }
+    }
+}
+
+/// Storage for a bucket with a paginated remote.
+///
+/// Use `LocalSource.paginated` for custom storage. In memory, each initial page
+/// replaces the snapshot. Later pages append to the selected collection.
+public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
+    let base: LocalSource<Snapshot>
+    let append: (@Sendable (Snapshot, Snapshot) -> Snapshot)?
+
+    /// Appends all elements, including duplicates.
+    public static func inMemory<Element>(
+        initialValue: Availability<Snapshot> = .unavailable,
+        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil
+    ) -> Self where Snapshot == [Element] {
+        inMemory(initialValue: initialValue, appending: \.self, invalidationSignal: invalidationSignal)
+    }
+
+    /// Appends new IDs and updates existing IDs in place.
+    public static func inMemory<ID: SendableMetatype, Item>(
+        initialValue: Availability<Snapshot> = .unavailable,
+        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil
+    ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
+        inMemory(initialValue: initialValue, appending: \.self, invalidationSignal: invalidationSignal)
+    }
+
+    /// Appends all elements of a nested array and preserves its sibling fields.
+    public static func inMemory<Element: Sendable>(
+        initialValue: Availability<Snapshot> = .unavailable,
+        appending collection: WritableKeyPath<Snapshot, [Element]> & Sendable,
+        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil
+    ) -> Self {
+        let base = LocalSource(initialValue: initialValue, invalidationSignal: invalidationSignal.map(InvalidationSignal.init))
+        return Self(base: base) { current, page in
+            var result = current
+            result[keyPath: collection].append(contentsOf: page[keyPath: collection])
+            return result
+        }
+    }
+
+    /// Appends new IDs to a nested collection and updates overlapping IDs in
+    /// place. Fields outside the collection retain their current values.
+    public static func inMemory<ID: SendableMetatype, Item>(
+        initialValue: Availability<Snapshot> = .unavailable,
+        appending collection: WritableKeyPath<Snapshot, IdentifiedArray<ID, Item>> & Sendable,
+        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil
+    ) -> Self {
+        let base = LocalSource(initialValue: initialValue, invalidationSignal: invalidationSignal.map(InvalidationSignal.init))
+        return Self(base: base) { current, page in
+            var result = current
+            var items = current[keyPath: collection]
+            for item in page[keyPath: collection] { items.updateOrAppend(item) }
+            result[keyPath: collection] = items
+            return result
+        }
     }
 }

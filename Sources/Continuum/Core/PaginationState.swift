@@ -20,41 +20,13 @@
 //  SOFTWARE.
 //
 
-enum PageDirection: String, Sendable {
-    case next
-    case previous
-
-    var operation: String { "\(rawValue)-page" }
-}
-
-/// The current navigation state of one paginated bucket.
+/// The forward navigation state of one paginated bucket.
 ///
 /// Read `isLoading` on the bucket for initial loads and refreshes.
-public struct PaginationState<Remote: PaginatedRemoteKind>: Sendable {
+public struct PaginationState: Sendable {
     /// Whether the next page is currently loading.
-    public var isLoadingNextPage: Bool { loading == .next }
+    public let isLoadingNextPage: Bool
 
-    /// Whether the current snapshot has a cursor for a following page.
+    /// Whether the last committed page supplied a next cursor.
     public let hasNextPage: Bool
-
-    private let loading: PageDirection?
-    private let previousPageAvailable: Bool
-
-    init(
-        loading: PageDirection?,
-        hasNextPage: Bool,
-        hasPreviousPage: Bool
-    ) {
-        self.loading = loading
-        self.hasNextPage = hasNextPage
-        previousPageAvailable = hasPreviousPage
-    }
-}
-
-public extension PaginationState where Remote: BidirectionalRemoteKind {
-    /// Whether the previous page is currently loading.
-    var isLoadingPreviousPage: Bool { loading == .previous }
-
-    /// Whether the current snapshot has a cursor for a preceding page.
-    var hasPreviousPage: Bool { previousPageAvailable }
 }

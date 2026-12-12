@@ -164,22 +164,20 @@ nonisolated enum ContinuumLogEvent {
     )
     case persistenceStarted(BucketLogIdentity, destinations: Int)
     case persistenceCompleted(BucketLogIdentity, destinations: Int)
-    case paginationRequested(BucketLogIdentity, direction: String = "next")
+    case paginationRequested(BucketLogIdentity)
     case paginationWaitingForLoad(
         BucketLogIdentity,
         activeOperationID: String
     )
     case paginationJoined(
         BucketLogIdentity,
-        activeOperationID: String,
-        direction: String = "next"
+        activeOperationID: String
     )
-    case paginationExhausted(BucketLogIdentity, count: Int, direction: String = "next")
+    case paginationExhausted(BucketLogIdentity, count: Int)
     case paginationCompleted(
         BucketLogIdentity,
         count: Int,
-        hasNextPage: Bool,
-        direction: String = "next"
+        hasNextPage: Bool
     )
     case invalidationReceived(BucketLogIdentity)
     case invalidationStreamFailed(BucketLogIdentity, error: any Error)
@@ -402,26 +400,26 @@ nonisolated enum ContinuumLogEvent {
             wrote local snapshots \(bucket.rendered) \
             destinations=\(destinations)
             """
-        case .paginationRequested(let bucket, let direction):
-            "requested \(direction) page \(bucket.rendered)"
+        case .paginationRequested(let bucket):
+            "requested next page \(bucket.rendered)"
         case .paginationWaitingForLoad(let bucket, let activeOperationID):
             """
             waiting for initial load \(bucket.rendered) \
             active=\(continuumShortIdentifier(activeOperationID))
             """
-        case .paginationJoined(let bucket, let activeOperationID, let direction):
+        case .paginationJoined(let bucket, let activeOperationID):
             """
-            joined active \(direction) page \(bucket.rendered) \
+            joined active next page \(bucket.rendered) \
             active=\(continuumShortIdentifier(activeOperationID))
             """
-        case .paginationExhausted(let bucket, let count, let direction):
+        case .paginationExhausted(let bucket, let count):
             """
-            skipped \(direction) page because pagination is exhausted \
+            skipped next page because pagination is exhausted \
             \(bucket.rendered) count=\(count)
             """
-        case .paginationCompleted(let bucket, let count, let hasNextPage, let direction):
+        case .paginationCompleted(let bucket, let count, let hasNextPage):
             """
-            loaded \(direction) page \(bucket.rendered) count=\(count) \
+            loaded next page \(bucket.rendered) count=\(count) \
             next-page=\(hasNextPage)
             """
         case .invalidationReceived(let bucket):

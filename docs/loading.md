@@ -18,7 +18,7 @@ Use `name:` for an optional [diagnostic label](diagnostics.md). Two buckets with
 
 ## Configure sources
 
-Each bucket has one writable local source and can have one remote source. Omit `local:` to get an independent in-memory store. A `Partitioned` factory receives the key and returns a configured bucket. [Local persistence](persistence.md) · [Partitioned buckets](partitioning.md)
+Each bucket has one writable local source and can have one remote source. Omit `local:` for an independent in-memory store. For a paginated nested collection, specify its writable key path. A `Partitioned` factory receives the key and returns a configured bucket. [Local persistence](persistence.md) · [Partitioned buckets](partitioning.md)
 
 Swift infers the remote kind from `remote:`. Use that kind as the final generic argument when you annotate a bucket, including the bucket type inside `Partitioned`.
 
@@ -26,10 +26,9 @@ Swift infers the remote kind from `remote:`. Use that kind as the final generic 
 | --- | --- | --- |
 | Omit `remote:` | `RemoteKind.None` | `load()` and `load(using: .local)` |
 | Load a whole snapshot | `RemoteKind.Snapshot` | Also supports `load(using: .remote)` and `staleAfter:` |
-| Append pages | `RemoteKind.Forward` | Explicit snapshot policies and freshness, plus `loadNext()` |
-| Replace pages | `RemoteKind.Bidirectional` | Explicit snapshot policies and freshness, plus `loadNext()` and `loadPrevious()` |
+| Fetch pages | `RemoteKind.Paginated` | Explicit snapshot policies and freshness, plus `pagination` and `loadNext()` |
 
-[Pagination modes](pagination.md)
+[Pagination and local storage](pagination.md)
 
 ## Select a load policy
 
@@ -77,7 +76,7 @@ let values = items.elements  // [7, 0]
 
 Use the same ID property in every local read, remote page, committed write and whole-collection edit. For example, `\Post.id` and `\Post.authorID` can both produce `IdentifiedArray<Int, Post>`. Swift checks the ID type, but the source chooses the property. Continuum keeps each replacement collection’s own index. Switching properties changes what `posts[42]` looks up.
 
-Use `IdentifiedArrayOf<Post>(uniqueElements: posts)` only when IDs are unique. If an API can return repeated IDs, build `IdentifiedArrayOf<Post>(posts, uniquingIDsWith: { _, latest in latest })` in the source. Overlapping [pages](pagination.md) update existing entries in place.
+Use `IdentifiedArrayOf<Post>(uniqueElements: posts)` only when IDs are unique. If an API can return repeated IDs, build `IdentifiedArrayOf<Post>(posts, uniquingIDsWith: { _, latest in latest })` in the source. In memory, overlapping [pages](pagination.md) update existing entries in place.
 
 `.unavailable` means there is no snapshot. An available collection can have `items.isEmpty == true`. For an empty list placeholder in a view, use `(try? posts.value.get()) ?? []` when the items are `Identifiable`. Editing a local copy leaves the bucket unchanged. Use [`mutate`](remote-mutations.md) to publish edits.
 

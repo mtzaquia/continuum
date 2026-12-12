@@ -22,6 +22,28 @@ extension LocalSource {
         }
     }
 
+    /// A custom store that merges incoming pages against its current contents.
+    static func paginatedFixture<ID: SendableMetatype, Item>(
+        _ read: @escaping @Sendable () async throws -> Snapshot?,
+        persist: @escaping @Sendable (Snapshot?) async throws -> Void
+    ) -> PaginatedLocalSource<Snapshot> where Snapshot == IdentifiedArray<ID, Item> {
+        paginated { try await Availability(fixture: read()) } persist: { write in
+            let snapshot: Snapshot?
+            switch write {
+            case .initialPage(let value), .replace(let value):
+                snapshot = value
+            case .nextPage(let page):
+                var items = try await read() ?? page
+                for item in page { items.updateOrAppend(item) }
+                snapshot = items
+            case .clear:
+                snapshot = nil
+            }
+            try await persist(snapshot)
+            return Availability(fixture: snapshot)
+        }
+    }
+
     /// Adapts optional storage used by existing nonoptional test fixtures.
     static func optionalFixture(
         _ read: @escaping @Sendable () async throws -> Snapshot?,
@@ -46,7 +68,7 @@ private actor FixtureStore<Snapshot: Sendable> {
 }
 
 extension Availability {
-    init(fixture: Value?) {
+    nonisolated init(fixture: Value?) {
         if let fixture { self = .available(fixture) } else { self = .unavailable }
     }
 }

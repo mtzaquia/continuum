@@ -46,7 +46,7 @@ struct OperationOrderingTests {
             IdentifiedArray<Int, Int>.self,
             remote: RemoteSource {
                 Page(value: indexedInts([1]), next: 2)
-            } nextPage: { _ in
+            } next: { _ in
                 Page(value: indexedInts(await source.wait()), next: Optional<Int>.none)
             }
         )
@@ -172,18 +172,18 @@ struct OperationOrderingTests {
         #expect(await disk.value == 1)
     }
 
-    @Test("Concurrent requests in the same direction share a page during its write")
+    @Test("Concurrent next-page requests share a page during its write")
     func joinCommittingPage() async throws {
         let disk = PageDisk()
         let writing = OperationGate<Void>()
         let (requests, requested) = AsyncStream<Void>.makeStream()
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
-            local: LocalSource.optionalFixture { await disk.value.map(indexedInts) } persist: { snapshot in
+            local: LocalSource.paginatedFixture { await disk.value.map(indexedInts) } persist: { snapshot in
                 if snapshot?.elements == [1, 2] { await writing.wait() }
                 await disk.write(snapshot?.elements)
             },
-            remote: RemoteSource { Page(value: indexedInts([1]), next: 2) } nextPage: { cursor in
+            remote: RemoteSource { Page(value: indexedInts([1]), next: 2) } next: { cursor in
                 Page(value: indexedInts([cursor]), next: cursor + 1)
             }
         )
@@ -536,7 +536,7 @@ struct OperationOrderingTests {
             IdentifiedArray<Int, Int>.self,
             remote: RemoteSource {
                 Page(value: indexedInts([1]), next: 1)
-            } nextPage: { (_: Int) in
+            } next: { (_: Int) in
                 await pageEntered.finish(())
                 return Page(value: indexedInts([3]), next: Optional<Int>.none)
             },
@@ -617,10 +617,10 @@ struct OperationOrderingTests {
         let disk = PageDisk()
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
-            local: LocalSource.optionalFixture { await disk.value.map(indexedInts) } persist: { await disk.write($0?.elements) },
+            local: LocalSource.paginatedFixture { await disk.value.map(indexedInts) } persist: { await disk.write($0?.elements) },
             remote: RemoteSource {
                 Page(value: indexedInts([1]), next: 1)
-            } nextPage: { (_: Int) in Page(value: indexedInts([2]), next: Optional<Int>.none) }
+            } next: { (_: Int) in Page(value: indexedInts([2]), next: Optional<Int>.none) }
         )
         try await bucket.load()
         let reset = Task { try await bucket.reset() }

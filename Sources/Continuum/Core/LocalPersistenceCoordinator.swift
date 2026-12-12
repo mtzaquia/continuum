@@ -25,7 +25,7 @@
 @MainActor
 final class LocalPersistenceCoordinator<Snapshot: Sendable> {
     private let readStored: @Sendable () async throws -> Availability<Snapshot>
-    private let writeStored: @Sendable (Availability<Snapshot>) async throws -> Availability<Snapshot>
+    private let writeStored: @Sendable (LocalWrite<Snapshot>) async throws -> Availability<Snapshot>
     private let logIdentity: BucketLogIdentity
     private var tail: Task<Void, Never>?
 
@@ -36,7 +36,7 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
         readStored = access.read
         writeStored = { proposed in
             let stored = try await access.write(proposed)
-            guard stored.isAvailable == proposed.isAvailable else {
+            guard stored.isAvailable == proposed.payload.isAvailable else {
                 throw ContinuumError.inconsistentStoredAvailability(namespace: logIdentity.namespace)
             }
             return stored
@@ -58,14 +58,10 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
         }
     }
 
-    enum WritePurpose {
-        case snapshot, page, rollback
-    }
-
     @discardableResult
     func persist(
-        _ snapshot: Availability<Snapshot>,
-        purpose: WritePurpose = .snapshot
+        _ proposal: LocalWrite<Snapshot>,
+        rollback: Bool = false
     ) async throws -> Availability<Snapshot> {
         writes += 1
         defer {
@@ -78,18 +74,23 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
         let write = writeStored
         let read = readStored
         let logIdentity = logIdentity
-        return try await enqueue(ignoringCancellation: purpose == .rollback) {
-            let previous = purpose == .page ? try await read() : nil
+        return try await enqueue(ignoringCancellation: rollback) {
+            let previous: Availability<Snapshot>?
+            if case .nextPage = proposal {
+                previous = try await read()
+            } else {
+                previous = nil
+            }
             try Task.checkCancellation()
             continuumDebug(.persistenceStarted(logIdentity, destinations: 1))
             do {
-                let stored = try await write(snapshot)
+                let stored = try await write(proposal)
                 try Task.checkCancellation()
                 continuumDebug(.persistenceCompleted(logIdentity, destinations: 1))
                 return stored
             } catch {
                 if let previous {
-                    do { _ = try await write(previous) } catch {
+                    do { _ = try await write(LocalWrite(previous)) } catch {
                         continuumDebug(.operationFailed(logIdentity, operation: "page-rollback", error: error))
                     }
                 }

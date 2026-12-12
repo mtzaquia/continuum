@@ -23,16 +23,28 @@ struct LocalSourceTests {
         let store = Store<[Int]>(nil)
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
-            local: LocalSource {
+            local: LocalSource.paginated {
                 await Availability(fixture: store.value.map(indexedInts))
-            } persist: { proposed in
-                let stored = proposed.map { indexedInts($0.filter { $0 > 0 }.sorted()) }
-                await store.write(try stored.get().elements)
-                return stored
+            } persist: { write in
+                let proposed: [Int]
+                switch write {
+                case .initialPage(let page):
+                    #expect(page.elements == [3, -1, 1])
+                    proposed = page.elements
+                case .nextPage(let page):
+                    #expect(page.elements == [2, -2])
+                    proposed = (await store.value ?? []) + page.elements
+                case .replace, .clear:
+                    Issue.record("Expected a remote page")
+                    return .unavailable
+                }
+                let stored = proposed.filter { $0 > 0 }.sorted()
+                await store.write(stored)
+                return .available(indexedInts(stored))
             },
             remote: RemoteSource {
                 Page(value: indexedInts([3, -1, 1]), next: 7)
-            } nextPage: { cursor in
+            } next: { cursor in
                 #expect(cursor == 7)
                 return Page(value: indexedInts([2, -2]), next: Optional<Int>.none)
             }
@@ -44,6 +56,70 @@ struct LocalSourceTests {
         #expect(try bucket.value.get().elements == [1, 2, 3])
         #expect(!bucket.pagination.hasNextPage)
         #expect(await store.value == (try? bucket.value.get().elements))
+    }
+
+    @Test("Paginated storage distinguishes refreshes, pages, edits and resets")
+    func paginatedWrites() async throws {
+        let store = Store<Int>(nil)
+        let (writes, log) = AsyncStream<String>.makeStream()
+        let bucket = Bucket(
+            Int.self,
+            local: LocalSource.paginated {
+                Availability(fixture: await store.value)
+            } persist: { write in
+                let stored: Int?
+                switch write {
+                case .initialPage(let value):
+                    log.yield("initial")
+                    stored = value
+                case .nextPage(let value):
+                    log.yield("next")
+                    stored = value
+                case .replace(let value):
+                    log.yield("replace")
+                    stored = value
+                case .clear:
+                    log.yield("clear")
+                    stored = nil
+                }
+                await store.write(stored)
+                return Availability(fixture: stored)
+            },
+            remote: RemoteSource { Page(value: 1, next: 2) } next: { Page(value: $0, next: nil) },
+            mutate: { (value: Int) in .update { _ in .available(value) } }
+        )
+        try await bucket.load(using: .remote)
+        try await bucket.loadNext()
+        #expect(bucket.value == .available(2))
+        try await bucket.mutate(3)
+        #expect(bucket.value == .available(3))
+        try await bucket.load(using: .remote)
+        #expect(bucket.value == .available(1))
+        #expect(bucket.pagination.hasNextPage)
+        try await bucket.reset()
+        #expect(!bucket.pagination.hasNextPage)
+        #expect(await store.value == nil)
+        log.finish()
+        var received: [String] = []
+        for await entry in writes { received.append(entry) }
+        #expect(received == ["initial", "next", "replace", "initial", "clear"])
+    }
+
+    @Test("An in-memory signal clears the paginated snapshot and its cursor")
+    func invalidatePagination() async throws {
+        let (events, signal) = AsyncStream<Void>.makeStream()
+        let bucket = Bucket(
+            local: .inMemory(invalidationSignal: { events }),
+            remote: RemoteSource { Page(value: [1], next: 2) } next: { Page(value: [$0], next: nil) }
+        )
+        try await bucket.load()
+        var updates = bucket.makeAsyncIterator()
+        #expect(await updates.next()?.value == .available([1]))
+        #expect(bucket.pagination.hasNextPage)
+        signal.yield(())
+        #expect(await updates.next()?.value == .unavailable)
+        #expect(!bucket.pagination.hasNextPage)
+        signal.finish()
     }
 
     @Test("Optimistic, acknowledged and confirmed edits use the stored value")
@@ -611,17 +687,17 @@ struct LocalSourceTests {
         #expect(await store.value == 4)
     }
 
-    @Test("A fresh automatic hit preserves pagination when storage changes externally")
+    @Test("A fresh automatic hit keeps the publication until the store applies the page")
     func freshHitPreservesPage() async throws {
         let store = Store<[Int]>(nil)
         let (started, request) = AsyncStream<Void>.makeStream()
         let (blocked, release) = AsyncStream<Void>.makeStream()
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
-            local: LocalSource.optionalFixture { await store.value.map(indexedInts) } persist: { await store.write($0?.elements) },
+            local: LocalSource.paginatedFixture { await store.value.map(indexedInts) } persist: { await store.write($0?.elements) },
             remote: RemoteSource {
                 Page(value: indexedInts([1]), next: 1)
-            } nextPage: { (_: Int) in
+            } next: { (_: Int) in
                 request.yield(())
                 request.finish()
                 for await _ in blocked {}
@@ -633,13 +709,13 @@ struct LocalSourceTests {
         #expect(bucket.latest.value == .available(indexedInts([1])))
         let oldPage = Task { try await bucket.loadNext() }
         for await _ in started {}
-        await store.write(nil)
+        await store.write([10])
         try await bucket.load()
         #expect(bucket.latest.value == .available(indexedInts([1])))
         release.finish()
         try await oldPage.value
-        #expect(await store.value == [1, 2])
-        #expect(try bucket.value.get().elements == [1, 2])
+        #expect(await store.value == [10, 2])
+        #expect(try bucket.value.get().elements == [10, 2])
     }
 
     @Test("Rollback restores the source value captured before an optimistic edit")

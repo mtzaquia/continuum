@@ -387,12 +387,12 @@ struct FreshnessTests {
     func partialUpdates() async throws {
         let time = TestTime()
         let service = Service()
-        let bucket: IndexedBucket<Int, Int, ItemEdit<Int, Int>, RemoteKind.Forward> = Bucket(
+        let bucket: IndexedBucket<Int, Int, ItemEdit<Int, Int>, RemoteKind.Paginated> = Bucket(
             IdentifiedArray<Int, Int>.self,
             staleAfter: .seconds(10),
             remote: RemoteSource {
                 Page(value: indexedInts([try await service.load()]), next: 1)
-            } nextPage: { (_: Int) in Page(value: indexedInts([2]), next: Optional<Int>.none) },
+            } next: { (_: Int) in Page(value: indexedInts([2]), next: Optional<Int>.none) },
             mutate: editItems
         )
         bucket.now = { time.instant }

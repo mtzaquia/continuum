@@ -15,13 +15,13 @@ The same applies when the local read starts first. Once the remote has reserved 
 | `.automatic` | Joins a snapshot fetch. Reuses fresh publications and refreshes stale ones directly from remote. An unloaded bucket reads local storage first, sharing an active read. Only automatic callers wait for a follow-up refresh. |
 | `.local` | Joins a local read or starts one. Can run during a snapshot fetch. Waits for mutations, resets and commits. |
 | `.remote` | Joins a snapshot fetch, supersedes a page fetch and leaves a local read running. Waits for mutations, resets and commits. A forced refresh requested during a commit starts a new fetch afterward. |
-| `loadNext()` and `loadPrevious()` | Wait for mutations, resets and initial loading. Requests in the same direction share work through publication. An opposite request with a destination supersedes a fetch. During a commit it waits and uses the resulting cursor. |
+| `loadNext()` | Waits for mutations, resets and initial loading. Concurrent requests share the same page through publication. |
 | `mutate(_:)` | Waits for prior mutations. Active reads continue until the plan edits the snapshot. An edit waits for an active commit before reading its input, including when a remote-first endpoint finishes during the write. |
 | `reset()` | Waits for an active commit, then clears the publication, revokes ownership and cancels reads and queued mutations. An endpoint already running can return to its caller, while any late edit loses ownership of the snapshot. |
 
 ## Finish persistence in order
 
-Local I/O is serialized across suspension points. A page write captures the prior stored snapshot and attempts to restore it if the write fails. A forced snapshot refresh skips local reads. If another refresh arrives during its commit, each caller receives the outcome of its own refresh. [Commit ordering](persistence.md#commit-ordering)
+Local I/O is serialized across suspension points. Before `.nextPage`, Continuum reads the stored snapshot. If the write fails, it attempts to restore that snapshot with `.replace` or `.clear`. A forced snapshot refresh skips local reads. If another refresh arrives during its commit, each caller receives the outcome of its own refresh. [Commit ordering](persistence.md#commit-ordering)
 
 Source closures and the closures in a mutation plan must finish for queued work to advance. Awaiting another queued operation on the same bucket from one of those closures can deadlock.
 

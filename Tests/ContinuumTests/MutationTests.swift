@@ -526,7 +526,7 @@ struct MutationTests {
             IdentifiedArray<Int, Int>.self,
             remote: RemoteSource {
                 Page(value: indexedInts([1]), next: 2)
-            } nextPage: { cursor in
+            } next: { cursor in
                 Page(value: indexedInts([cursor]), next: nil)
             },
             mutate: { (clear: SnapshotClear) in
@@ -567,7 +567,7 @@ struct MutationTests {
             IdentifiedArray<Int, Int>.self,
             remote: RemoteSource {
                 Page(value: indexedInts([1]), next: 2)
-            } nextPage: { cursor in
+            } next: { cursor in
                 Page(value: indexedInts([cursor]), next: nil)
             },
             mutate: { (reject: Bool) in

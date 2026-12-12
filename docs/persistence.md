@@ -2,7 +2,7 @@
 
 The local source determines the committed snapshot. A remote source supplies new data and, for paginated loads, the cursors. The bucket publishes the result of the local write. For example, if the store sorts a page, the next page builds on that sorted collection.
 
-Omit `local:` to use each bucket’s published snapshot as its in-memory store. Pass a `LocalSource { … } persist: { … }` as `local:` to use your own store.
+Omit `local:` to use each bucket’s published snapshot as its in-memory store. Use `LocalSource { … } persist: { … }` for custom snapshot storage and [`LocalSource.paginated`](pagination.md#store-pages-yourself) for paginated remotes. For nested pagination in memory, select the collection with `.inMemory(appending:)`.
 
 `LocalSource.inMemory(initialValue: .available(value))` publishes the seed at construction. An omitted seed leaves the bucket unavailable. Reset clears the seed along with later writes.
 
@@ -53,11 +53,12 @@ In memory, publishing a snapshot completes the write. The following order applie
 
 | Operation | Order |
 | --- | --- |
-| Remote load or page navigation | Persist the complete snapshot, then publish the write result. |
+| Whole-snapshot remote | Persist the complete snapshot, then publish the write result. |
+| Paginated remote | Send `.initialPage` or `.nextPage` and publish the complete stored snapshot with the new cursor. |
 | Optimistic edit | Show the edit immediately, then adopt the stored result before calling the endpoint. A failed write throws before the endpoint starts. |
 | Mutation acknowledgment | Keep the stored result of the optimistic edit. |
 | Confirmed mutation edit | Show the server confirmation while writing it, then adopt the stored result. If the write fails while the mutation owns the snapshot, return `.completedWithPersistenceFailure(error)`. |
-| `reset()` | Clear the publication and pagination, then persist `.unavailable`. |
+| `reset()` | Clear the publication and pagination, then persist `.unavailable` or `.clear` for paginated storage. |
 
 If an unconfirmed mutation or reset fails while it still owns the snapshot, Continuum restores the prior publication and attempts to restore storage. If a confirmed write fails, the confirmed state stays published, including when the confirmation cleared the snapshot. Automatic loads reuse that state unless remote validation is due. Explicit local snapshot loads still read storage while the confirmed state stays published. A successful snapshot write or reset lets local loads publish again. [Mutation results](remote-mutations.md#handle-mutation-results)
 

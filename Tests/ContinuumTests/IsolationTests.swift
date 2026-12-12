@@ -8,11 +8,11 @@ nonisolated struct IsolationTests {
         let source = LocalSource<Int>.inMemory(initialValue: .available(42))
         let (isLoading, isLoaded, pagination) = await MainActor.run {
             let bucket = ValueBucket(
-                Int.self,
-                remote: RemoteSource(pagination: .replacing) {
-                    Page(value: 1, next: 2)
-                } page: { cursor in
-                    Page(value: cursor, next: nil, previous: 1)
+                [Int].self,
+                remote: RemoteSource {
+                    Page(value: [1], next: 2)
+                } next: { cursor in
+                    Page(value: [cursor], next: nil)
                 }
             )
             return (bucket.isLoading, bucket.isLoaded, bucket.pagination)
@@ -22,8 +22,6 @@ nonisolated struct IsolationTests {
         #expect(isLoading == false)
         #expect(isLoaded == false)
         #expect(!pagination.isLoadingNextPage)
-        #expect(!pagination.isLoadingPreviousPage)
         #expect(pagination.hasNextPage == false)
-        #expect(pagination.hasPreviousPage == false)
     }
 }

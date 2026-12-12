@@ -24,12 +24,12 @@ struct BucketTypeTests {
     @Test("Array pages append and identified pages update existing entries")
     func paginatedArrays() async throws {
         let source = RemoteSource {
-            Page(values: [2, 1], next: 3)
-        } page: { Page(values: [1, $0], next: nil) }
+            Page(value: [2, 1], next: 3)
+        } next: { Page(value: [1, $0], next: nil) }
         let value = ValueBucket(remote: source)
         let indexed = Bucket(remote: RemoteSource {
             Page(value: indexedInts([2, 1]), next: 3)
-        } page: { Page(value: indexedInts([1, $0]), next: nil) })
+        } next: { Page(value: indexedInts([1, $0]), next: nil) })
 
         try await value.load()
         try await indexed.load()
@@ -356,17 +356,15 @@ extension BucketTypeTests {
         #expect(!bucket[1].isAvailable)
     }
 
-    @Test("Indexed pages retain their snapshot type through iteration and relationships", arguments: [false, true])
-    func indexedPages(explicit: Bool) async throws {
+    @Test("Indexed pages retain their snapshot type through iteration and relationships")
+    func indexedPages() async throws {
         let first: @Sendable () -> Page<Posts, Int> = {
             Page(value: [Post(id: 7, authorID: 3, title: "A"), Post(id: 0, authorID: 3, title: "B")], next: 1)
         }
         let next: @Sendable (Int) -> Page<Posts, Int> = { _ in
             Page(value: [Post(id: 7, authorID: 3, title: "C"), Post(id: 2, authorID: 5, title: "D")], next: nil)
         }
-        let source = explicit
-            ? RemoteSource(pagination: .appending, first, page: next)
-            : RemoteSource(first, page: next)
+        let source = RemoteSource(first, next: next)
         let bucket = Bucket(remote: source)
         let rows = Composition {
             Input(bucket).resolving(\.authorID) { id in String(id) }

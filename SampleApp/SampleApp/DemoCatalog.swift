@@ -43,7 +43,7 @@ nonisolated struct DemoActivity: Identifiable, Sendable {
 
 @Observable
 final class DemoCatalog {
-    let products: IndexedBucket<Int, Product, CatalogMutation, RemoteKind.Forward>
+    let products: IndexedBucket<Int, Product, CatalogMutation, RemoteKind.Paginated>
     let recommendations: Partitioned<Shelf, IdentifiedBucket<Product, RemoteKind.Snapshot>>
 
     private(set) var activity = [
@@ -68,16 +68,15 @@ final class DemoCatalog {
         products = Bucket(
             name: "sample.products",
             staleAfter: .zero,
-            local: LocalSource {
+            local: LocalSource.paginated {
                 await cache.load()
-            } persist: { snapshot in
-                await cache.persist(snapshot)
-                return snapshot
+            } persist: { write in
+                try await cache.persist(write)
             },
             remote: RemoteSource {
                 let page = try await remote.products(after: nil)
                 return Page(value: Products(uniqueElements: page.values), next: page.next)
-            } nextPage: { cursor in
+            } next: { cursor in
                 let page = try await remote.products(after: cursor)
                 return Page(value: Products(uniqueElements: page.values), next: page.next)
             },
@@ -279,7 +278,20 @@ private actor DemoCache {
     }
 
     func load() -> Availability<Products> { snapshot }
-    func persist(_ snapshot: Availability<Products>) { self.snapshot = snapshot }
+
+    func persist(_ write: LocalWrite<Products>) throws -> Availability<Products> {
+        switch write {
+        case .initialPage(let products), .replace(let products):
+            snapshot = .available(products)
+        case .nextPage(let page):
+            var products = try snapshot.get()
+            for product in page { products.updateOrAppend(product) }
+            snapshot = .available(products)
+        case .clear:
+            snapshot = .unavailable
+        }
+        return snapshot
+    }
 }
 
 private actor DemoRemote {
