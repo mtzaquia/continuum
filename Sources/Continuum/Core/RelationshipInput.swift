@@ -33,96 +33,57 @@ public struct ResolvedSnapshot<Element: Sendable, ID: Hashable & Sendable, Relat
 
 @MainActor
 @Observable
-private final class RelationshipInput<
-    Element: Sendable,
-    ID: Hashable & Sendable,
-    Related: Sendable,
-    RelatedOperation: Sendable,
-    RelatedRemote: RemoteSourceKind
->: LoadableSource {
+private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable, Related: Sendable>: LoadableSource {
     typealias Snapshot = ResolvedSnapshot<Element, ID, Related>
+
     private var availability: Availability<Snapshot> = .unavailable
     private var resolutionError: (any Error)?
+    private var revision = InputRevision()
+
+    private let root: Input<[Element]>
+    private let key: KeyPath<Element, ID>
+    private let resolve: @MainActor @Sendable (ID) async throws -> Related
+    private let observation = ObservationSubscription()
+    @ObservationIgnored private var rootRevision = InputRevision()
     @ObservationIgnored private var readRootErrors: @MainActor () -> [any Error] = { [] }
-
-    private var resetRevision: UInt = 0
-    @ObservationIgnored private let readRoot: @MainActor () -> CompositionInputState<[Element]>
-    @ObservationIgnored private let rootLoader: (any LoadableSource)?
-    @ObservationIgnored private let key: KeyPath<Element, ID>
-    @ObservationIgnored private let relatedBucket: Bucket<IndexedKey<ID, Related>, RelatedOperation, RelatedRemote>
-    @ObservationIgnored private let observation = ObservationSubscription()
-    private enum Lookup {
-        case pending(UUID, Task<Void, Never>)
-        case resolved(Related)
-        case failed(any Error)
-
-        func cancel() {
-            if case .pending(_, let task) = self { task.cancel() }
-        }
-    }
-
-    @ObservationIgnored private var lookups: [ID: Lookup] = [:]
+    @ObservationIgnored private var results: [ID: Result<Related, any Error>] = [:]
+    @ObservationIgnored private var pending: [ID: Task<Void, Never>] = [:]
     @ObservationIgnored private var waiters: [UUID: AsyncStream<Void>.Continuation] = [:]
-    @ObservationIgnored private var previousRootReset: UInt
-    @ObservationIgnored private var previousRelatedReset: UInt
-    @ObservationIgnored private var waitsAfterRelatedReset = false
-    @ObservationIgnored private var rootLoad: UUID?
-    @ObservationIgnored private var localLoads = 0
 
     init(
         root: Input<[Element]>,
         key: KeyPath<Element, ID>,
-        related: Bucket<IndexedKey<ID, Related>, RelatedOperation, RelatedRemote>
+        resolve: @escaping @MainActor @Sendable (ID) async throws -> Related
     ) {
-        readRoot = root.read
-        rootLoader = root.loadSource
+        self.root = root
         self.key = key
-        relatedBucket = related
-        previousRootReset = root.read().resetRevision
-        previousRelatedReset = related.resetRevision
+        self.resolve = resolve
         reconcile()
+    }
+
+    func read() -> CompositionInputState<Snapshot> {
+        .init(value: availability, revision: revision, errors: {
+            let rootErrors = self.readRootErrors()
+            if let resolutionError = self.resolutionError { return rootErrors + [resolutionError] }
+            return rootErrors
+        })
     }
 
     func load(in context: SourceLoadContext) async {
         guard !Task.isCancelled else { return }
-        let localOnly = switch context.policy {
-        case .automatic: false
-        case .local: true
-        case .remoteWhenAvailable: !relatedBucket.hasRemoteSource
+        // Only retry failures from before this load. The root can publish and
+        // start new lookups while its own load is still running.
+        let retry = resolutionError != nil
+        let previous = rootRevision
+        if let source = root.loadSource { await context.load(source) }
+        guard !Task.isCancelled else { return }
+        if retry || !observation.change.isCurrent {
+            reconcile(retryFailures: retry && previous == rootRevision)
         }
-        if localOnly { localLoads += 1 }
-        defer { if localOnly { localLoads -= 1 } }
+        guard !pending.isEmpty else { return }
 
-        let rootRevision = readRoot().resetRevision
-        let relatedRevision = relatedBucket.resetRevision
-        if let rootLoader {
-            let request = UUID()
-            rootLoad = request
-            await context.load(rootLoader)
-            if rootLoad == request { rootLoad = nil }
-        }
-
-        let currentRoot = readRoot()
-        var localError: (any Error)?
-        if localOnly, !Task.isCancelled, currentRoot.resetRevision == rootRevision,
-           relatedBucket.resetRevision == relatedRevision, case .available(let elements) = currentRoot.value,
-           elements.contains(where: needsLocalEntry) {
-            await context.load(relatedBucket)
-            localError = relatedBucket.localLoadError
-        }
-        guard readRoot().resetRevision == rootRevision, relatedBucket.resetRevision == relatedRevision else {
-            reconcile()
-            return
-        }
-        let hasPendingLookups = reconcile(
-            explicit: !Task.isCancelled,
-            allowsRemoteLookups: !localOnly,
-            localError: localError
-        )
-        guard !localOnly, !Task.isCancelled, rootLoad != nil || hasPendingLookups else { return }
-
-        // Wait for the current snapshot to settle, even if a page replaces it
-        // while lookups are in progress. Cancellation ends only this wait.
+        // A page can add more IDs while this load waits. Cancelling a caller
+        // ends only its wait, leaving the observed input alive.
         let id = UUID()
         let (stream, continuation) = AsyncStream<Void>.makeStream()
         waiters[id] = continuation
@@ -130,136 +91,71 @@ private final class RelationshipInput<
         for await _ in stream {}
     }
 
-    private func needsLocalEntry(_ element: Element) -> Bool {
-        let id = element[keyPath: key]
-        if relatedBucket[id].isAvailable { return false }
-        if case .resolved = lookups[id] { return false }
-        return true
-    }
-
-    @discardableResult
-    private func reconcile(
-        explicit: Bool = false,
-        allowsRemoteLookups: Bool? = nil,
-        localError: (any Error)? = nil
-    ) -> Bool {
-        let (root, relatedValues, relatedRevision) = observation.track {
-            (readRoot(), relatedBucket.values, relatedBucket.resetRevision)
-        } onChange: { [weak self] in
+    private func reconcile(retryFailures: Bool = false) {
+        let state = observation.track(root.read) { [weak self] in
             self?.reconcile()
         }
-
-        readRootErrors = root.errors
-        let relatedWasReset = relatedRevision != previousRelatedReset
-        if root.resetRevision != previousRootReset || relatedWasReset {
-            clear()
+        readRootErrors = state.errors
+        let reset = rootRevision.reset != state.revision.reset
+        if state.revision != rootRevision || !state.value.isAvailable {
+            for task in pending.values { task.cancel() }
+            pending.removeAll()
+            results.removeAll()
         }
-        if relatedWasReset { waitsAfterRelatedReset = true }
-        if explicit { waitsAfterRelatedReset = false }
-        previousRootReset = root.resetRevision
-        previousRelatedReset = relatedRevision
-
-        switch root.value {
-        case .unavailable:
-            if !root.errors().isEmpty {
-                if resolutionError != nil { resolutionError = nil }
-                if availability.isAvailable { availability = .unavailable }
-                finishWaiting()
-            } else if availability.isAvailable || resolutionError != nil {
-                clear()
-            }
-            return false
-        case .available(let elements):
-            let entries = Dictionary(uniqueKeysWithValues: relatedValues.map {
-                (relatedBucket.keySpace.input(for: $0), $0)
-            })
-            // An overlapping nonlocal load can still settle its own lookups.
-            let allowsRemoteLookups = allowsRemoteLookups ?? (localLoads == 0 || !waiters.isEmpty)
-            return resolve(
-                elements,
-                available: entries,
-                explicit: explicit,
-                allowsRemoteLookups: allowsRemoteLookups,
-                localError: localError
-            )
+        rootRevision = state.revision
+        if reset || !state.value.isAvailable {
+            availability = .unavailable
+            resolutionError = nil
+            revision.reset &+= 1
+            finishWaiting()
         }
-    }
+        guard case .available(let elements) = state.value else { return }
 
-    func read() -> CompositionInputState<Snapshot> {
-        .init(value: availability, resetRevision: resetRevision, errors: {
-            let rootErrors = self.readRootErrors()
-            if let resolutionError = self.resolutionError { return rootErrors + [resolutionError] }
-            return rootErrors
-        })
-    }
-
-    private func resolve(
-        _ elements: [Element],
-        available: [ID: Related],
-        explicit: Bool,
-        allowsRemoteLookups: Bool,
-        localError: (any Error)?
-    ) -> Bool {
         var seen: Set<ID> = []
         let ids = elements.map { $0[keyPath: key] }.filter { seen.insert($0).inserted }
-        let rootIsLoading = rootLoad != nil
-        if !rootIsLoading {
-            for id in Array(lookups.keys) where !seen.contains(id) || available[id] != nil {
-                lookups.removeValue(forKey: id)?.cancel()
-            }
+        for (id, task) in pending where !seen.contains(id) {
+            task.cancel()
+            pending[id] = nil
         }
+        results = results.filter { seen.contains($0.key) }
 
-        var entries: [ID: Related] = [:]
-        var firstError = localError
-        var pending = false
+        var related: [ID: Related] = [:]
+        var firstError: (any Error)?
         for id in ids {
-            if let local = available[id] {
-                entries[id] = local
-                continue
-            }
-            switch lookups[id] {
-            case .resolved(let value):
-                entries[id] = value
-            case .pending:
-                pending = true
-            case .failed(let error) where !explicit:
+            switch results[id] {
+            case .success(let value):
+                related.updateValue(value, forKey: id)
+            case .failure(let error) where !retryFailures:
                 if firstError == nil { firstError = error }
             default:
-                if allowsRemoteLookups, !rootIsLoading, !waitsAfterRelatedReset {
-                    startLookup(id)
-                    pending = true
-                }
+                if pending[id] == nil { startLookup(id) }
             }
         }
+        guard pending.isEmpty else { return }
 
-        guard !pending else { return true }
-        if entries.count == ids.count {
-            waitsAfterRelatedReset = false
-            resolutionError = nil
-            availability = .available(.init(root: elements, related: entries))
-        } else if !rootIsLoading, let firstError {
-            resolutionError = firstError
+        // Publish only complete pairs. Report the first failure in root order.
+        resolutionError = firstError
+        if firstError == nil {
+            revision.refresh = rootRevision.refresh
+            availability = .available(.init(root: elements, related: related))
         }
-        if !rootIsLoading { finishWaiting() }
-        return false
+        finishWaiting()
     }
 
     private func startLookup(_ id: ID) {
-        let request = UUID()
-        let relatedBucket = relatedBucket
-        let task = Task { @MainActor [weak self] in
-            let result: Lookup
+        pending[id] = Task { @MainActor [weak self, resolve] in
+            guard !Task.isCancelled else { return }
+            let result: Result<Related, any Error>
             do {
-                result = .resolved(try await relatedBucket.load(id: id))
+                result = .success(try await resolve(id))
             } catch {
-                result = .failed(error)
+                result = .failure(error)
             }
-            guard let self, !Task.isCancelled,
-                  case .pending(let current, _) = lookups[id], current == request else { return }
-            lookups[id] = result
-            reconcile()
+            guard let self, !Task.isCancelled else { return }
+            pending[id] = nil
+            results[id] = result
+            if pending.isEmpty { reconcile() }
         }
-        lookups[id] = .pending(request, task)
     }
 
     private func finishWaiting() {
@@ -267,40 +163,29 @@ private final class RelationshipInput<
         waiters.removeAll()
     }
 
-    private func clear() {
-        for lookup in lookups.values { lookup.cancel() }
-        lookups.removeAll()
-        resolutionError = nil
-        resetRevision &+= 1
-        availability = .unavailable
-        finishWaiting()
-    }
-
     deinit {
-        for lookup in lookups.values { lookup.cancel() }
+        for task in pending.values { task.cancel() }
     }
 }
 
 public extension Input {
-    /// Resolves each distinct ID referenced by this array input.
+    /// Resolves each distinct ID in this array and publishes the root and related values together.
     ///
-    /// Reuses entries already in the related bucket. Distinct missing IDs
-    /// load concurrently through its `loadEntry:` closure. The input supplies
-    /// the root and resolved entries together as one ``ResolvedSnapshot``.
-    /// A failed lookup retains the last complete pair when available.
-    /// Call the composition's `load()` to retry and paginate on the buckets.
-    /// If this input has loading disabled, the root is observed and lookups
-    /// still follow the available root.
+    /// The input observes the root. Reads inside `resolve` do not establish dependencies.
+    /// Pages and edits reuse results for IDs still present. A successful full remote
+    /// refresh resolves all IDs again. Resetting the root discards the pair.
+    ///
+    /// A failed lookup preserves the last complete pair. Load the composition to retry
+    /// failed IDs. Load policies and `loads: false` only control loading the root.
     ///
     /// - Parameters:
-    ///   - key: The related bucket's index on each root entry.
-    ///   - related: The indexed bucket that supplies related entries. It needs
-    ///     a loader only for IDs that are missing from its current snapshot.
-    func resolving<Element, ID, Related, RelatedOperation, RelatedRemote>(
+    ///   - key: The related ID on each root element.
+    ///   - resolve: Returns a value for one ID. Distinct lookups can run concurrently.
+    func resolving<Element, ID, Related>(
         _ key: KeyPath<Element, ID>,
-        from related: Bucket<IndexedKey<ID, Related>, RelatedOperation, RelatedRemote>
+        _ resolve: @escaping @MainActor @Sendable (ID) async throws -> Related
     ) -> Input<ResolvedSnapshot<Element, ID, Related>> where Value == [Element] {
-        let relationship = RelationshipInput(root: self, key: key, related: related)
+        let relationship = RelationshipInput(root: self, key: key, resolve: resolve)
         return Input<ResolvedSnapshot<Element, ID, Related>>(
             read: relationship.read,
             loadSource: relationship

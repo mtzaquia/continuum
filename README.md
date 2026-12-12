@@ -2,8 +2,8 @@
 
 Continuum is a Swift library for loading, observing, and combining typed snapshots.
 
-- A **bucket** owns one snapshot and its load, mutation, and reset operations. An indexed bucket can also load individual entries.
-- A **partitioned bucket** creates independent buckets by key, such as one list per account.
+- A **bucket** owns one snapshot and its load, mutation, and reset operations. An indexed bucket exposes [ordered items](docs/loading.md#read-indexed-items) through `items` and supports lookup by ID.
+- **`Partitioned`** creates and retains one bucket per key, such as one list per account.
 - A **composition** derives one result from observable inputs and coordinates their loads. External `UpdateSource` inputs can opt into loading with `loadForComposition(using:)`.
 
 ## Install
@@ -24,9 +24,9 @@ To install the 3.0 prerelease, pin `3.0.0-beta.2` in Swift Package Manager or se
 
 ## Five-minute start
 
-This example uses the 3.0.0-beta.2 API.
+This example uses the unreleased API on this branch. For the published beta, see the [beta.2 examples](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.2#five-minute-start).
 
-Use `Key<Value>` for one value or `IndexedKey<ID, Value>` for an ordered collection. In this example, a bucket loads posts and a composition turns them into titles. Replace the example `RemoteSource` closure with your client call.
+Use `ValueBucket(Profile.self)` for a single value and `IndexedBucket(id: \Post.id)` for an ordered collection. In this example, a bucket loads posts and a composition turns them into titles. Replace the example `RemoteSource` closure with your client call.
 
 ```swift
 import Continuum
@@ -38,8 +38,8 @@ nonisolated struct Post: Identifiable, Sendable {
 
 @MainActor
 func showPostTitles() async {
-  let posts = Bucket(
-    IndexedKey<Post.ID, Post>("posts"),
+  let posts = IndexedBucket(
+    id: \Post.id,
     remote: RemoteSource { [Post(id: 1, title: "Hello, Continuum")] }
   )
   let titles = Composition { Input(posts) } transform: { posts in
@@ -61,11 +61,11 @@ The composition loads `posts` and derives the titles from its snapshot. Retain t
 
 ## Documentation
 
-The guides describe the API at this repository revision. For a tagged release, use the guides at that tag.
+The guides describe the API at this repository revision, including [unreleased changes](CHANGELOG.md#unreleased). For a tagged release, use the guides at that tag.
 
 - [Configure bucket sources and load data](docs/loading.md).
 - [Partition a bucket](docs/partitioning.md) by account, filter, or another identity.
-- [Compose live values](docs/composition.md), resolve related entries, or [observe an external source](docs/composition.md#observe-an-external-source).
+- [Compose live values](docs/composition.md), [resolve related entries](docs/composition.md#resolve-related-entries), or [observe an external source](docs/composition.md#observe-an-external-source).
 - [Paginate a bucket](docs/pagination.md) and retry a failed page.
 - [Persist snapshots](docs/persistence.md), [apply optimistic mutations](docs/remote-mutations.md), or [reset invalid data](docs/invalidation.md).
 - [Understand ordering and cancellation](docs/operation-ordering.md), [manage lifetime](docs/resource-lifetime.md), and [inspect diagnostics](docs/diagnostics.md).

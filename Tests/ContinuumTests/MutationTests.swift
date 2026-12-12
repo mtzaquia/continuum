@@ -7,8 +7,8 @@ struct MutationTests {
     @Test("A typed handler edits loaded snapshots and persists authoritative entries")
     func typedHandler() async throws {
         let service = CardService()
-        let cards = Bucket(
-            IndexedKey<Int, Card>("cards"),
+        let cards = IndexedBucket(
+            id: \Card.id,
             local: LocalSource.optionalFixture { [Card(id: 1, name: "Old"), Card(id: 2, name: "Other")] } persist: {
                 await service.persist($0)
             },
@@ -66,8 +66,8 @@ struct MutationTests {
         let initial = [1, 2, 3, 4].map { Card(id: $0, name: "Original \($0)") }
         let temporary = Card(id: -2, name: "Temporary")
         let replacement = Card(id: destination, name: "Replacement")
-        let cards = Bucket(
-            IndexedKey<Int, Card>("ordered-indexed-edit"),
+        let cards = IndexedBucket(
+            id: \Card.id,
             local: LocalSource.optionalFixture { initial } persist: { await service.persist($0) },
             mutate: Mutate { (edit: IndexedEdit) in
                 switch edit {
@@ -96,7 +96,7 @@ struct MutationTests {
 
     @Test("A returned optional nil is an established snapshot")
     func optionalServerSnapshot() async throws {
-        let bucket = Bucket(Key<Int?>("optional-response"), local: LocalSource.availabilityFixture { .available(1) })
+        let bucket = ValueBucket(Int?.self, local: LocalSource.availabilityFixture { .available(1) })
         try await bucket.load()
 
         try await bucket.mutate { mutation in
@@ -114,8 +114,8 @@ struct MutationTests {
 
     @Test("Mutations keep a prior load failure visible")
     func preservesLoadError() async throws {
-        let bucket = Bucket(
-            Key<Int>("mutation-load-error"),
+        let bucket = ValueBucket(
+            Int.self,
             local: LocalSource.testStore { 1 },
             remote: RemoteSource { throw Failure.refresh }
         )
@@ -146,8 +146,8 @@ struct MutationTests {
 
     @Test("An optimistic or confirmed clear emits one unavailable update with no error", arguments: [false, true])
     func mutationClearDropsLoadError(remoteFirst: Bool) async throws {
-        let bucket = Bucket(
-            Key<Int>("clear-after-refresh-failure"),
+        let bucket = ValueBucket(
+            Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: RemoteSource { throw Failure.refresh },
             mutate: Mutate { (remoteFirst: Bool) in
@@ -181,14 +181,14 @@ struct MutationTests {
     @Test("An optimistic clear restores the prior load error on rollback or replacement",
           arguments: [false, true])
     func optimisticClearRestoresLoadError(reject: Bool) async throws {
-        let bucket = Bucket(
-            Key<Int>("clear-recovery-after-refresh-failure"),
+        let bucket = ValueBucket(
+            Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: RemoteSource { throw Failure.refresh }
         )
         await #expect(throws: Failure.refresh) { try await bucket.load(using: .remote) }
 
-        let edit: MutationAction<Key<Int>> = { mutation in
+        let edit: MutationAction<Int> = { mutation in
             try await mutation.update { _ in .unavailable } remote: {
                 #expect(bucket.latest.value == .unavailable)
                 #expect(bucket.error == nil)
@@ -213,8 +213,8 @@ struct MutationTests {
         let (writing, didStartWrite) = AsyncStream<Void>.makeStream()
         let (resume, allowWriteToFinish) = AsyncStream<Void>.makeStream()
         let (writes, recordedWrite) = AsyncStream<Int?>.makeStream()
-        let bucket = Bucket(
-            Key<Int>("confirmed-write"),
+        let bucket = ValueBucket(
+            Int.self,
             local: LocalSource.optionalFixture { 1 } persist: { value in
                 recordedWrite.yield(value)
                 guard value == 3 else { return }
@@ -273,8 +273,8 @@ struct MutationTests {
     func failedConfirmationProtectsPublication(clear: Bool) async throws {
         let store = ConfirmationStore()
         let confirmed: Availability<Int> = clear ? .unavailable : .available(2)
-        let bucket = Bucket(
-            Key<Int>("unpersisted-confirmation"),
+        let bucket = ValueBucket(
+            Int.self,
             local: LocalSource.optionalFixture { await store.value } persist: { try await store.write($0) },
             mutate: Mutate { (value: Availability<Int>) in
                 .remote {
@@ -325,8 +325,8 @@ struct MutationTests {
     @Test("Rollback preserves an unpersisted confirmation until a later write succeeds")
     func rollbackKeepsUnpersistedConfirmation() async throws {
         let store = ConfirmationStore()
-        let bucket = Bucket(
-            Key<Int>("unpersisted-confirmation-rollback"),
+        let bucket = ValueBucket(
+            Int.self,
             local: LocalSource.optionalFixture { await store.value } persist: { try await store.write($0) }
         )
         try await bucket.load()
@@ -360,7 +360,8 @@ struct MutationTests {
         #expect(await store.value == 4)
         try await store.write(5)
         try await bucket.load()
-        #expect(bucket.value == .available(5))
+        #expect(bucket.value == .available(4))
+        try await bucket.load(using: .local)
         #expect(bucket.value == .available(5))
     }
 
@@ -372,8 +373,8 @@ struct MutationTests {
         let (resume, allowLoadToFinish) = AsyncStream<Void>.makeStream()
         defer { allowLoadToFinish.finish() }
 
-        let bucket = Bucket(
-            Key<Int>("unpersisted-confirmation-refresh"),
+        let bucket = ValueBucket(
+            Int.self,
             staleAfter: .zero,
             local: LocalSource.optionalFixture { await store.value } persist: { try await store.write($0) },
             remote: RemoteSource {
@@ -414,10 +415,10 @@ struct MutationTests {
 
     @Test("A later failure rolls back only unconfirmed edits in a live handler")
     func rollbackKeepsAcknowledgedEdit() async throws {
-        let bucket = Bucket(Key<Int>("confirmed-checkpoint"), local: LocalSource.testStore { 1 })
+        let bucket = ValueBucket(Int.self, local: LocalSource.testStore { 1 })
         try await bucket.load()
 
-        let mutate: @MainActor (@escaping MutationAction<Key<Int>>) async throws -> Void = bucket.mutate
+        let mutate: @MainActor (@escaping MutationAction<Int>) async throws -> Void = bucket.mutate
         await #expect(throws: Failure.edit) {
             try await mutate { mutation in
                 try await mutation.update { _ in .available(2) } remote: { .acknowledged }
@@ -434,8 +435,8 @@ struct MutationTests {
         let (writes, recordedWrite) = AsyncStream<Int?>.makeStream()
         defer { allowLoadToFinish.finish() }
 
-        let bucket = Bucket(
-            Key<Int>("no-change-plan"),
+        let bucket = ValueBucket(
+            Int.self,
             local: LocalSource.optionalFixture { 1 } persist: { recordedWrite.yield($0) },
             remote: RemoteSource {
                 didStartLoad.finish()
@@ -468,8 +469,8 @@ struct MutationTests {
     func skipOrClearSnapshot() async throws {
         let service = CardService()
         let original = Card(id: 1, name: "Original")
-        let bucket = Bucket(
-            Key<[Card]>("skip-or-clear"),
+        let bucket = ValueBucket(
+            [Card].self,
             local: LocalSource.optionalFixture { [original] } persist: { await service.persist($0) },
             mutate: Mutate { (clear: Bool) in
                 .remote { await service.request() } apply: { _, _ in
@@ -502,8 +503,8 @@ struct MutationTests {
 
     @Test("A committed snapshot clear discards the pagination cursor", arguments: SnapshotClear.allCases)
     func clearDiscardsPagination(_ clear: SnapshotClear) async throws {
-        let bucket = Bucket(
-            IndexedKey<Int, Int>("clear-pagination", indexedBy: { $0 }),
+        let bucket = IndexedBucket(
+            id: \Int.self,
             remote: RemoteSource {
                 Page(values: [1], next: 2)
             } nextPage: { cursor in
@@ -521,15 +522,15 @@ struct MutationTests {
             }
         )
         try await bucket.load(using: .remote)
-        #expect(bucket.hasNextPage)
+        #expect(bucket.pagination.hasNextPage)
 
         try await bucket.mutate(clear)
         #expect(!bucket.isLoaded)
-        #expect(!bucket.hasNextPage)
+        #expect(!bucket.pagination.hasNextPage)
 
         try await bucket.load(using: .local)
         #expect(!bucket.isLoaded)
-        #expect(!bucket.hasNextPage)
+        #expect(!bucket.pagination.hasNextPage)
         await #expect(throws: ContinuumError.self) { try await bucket.loadNext() }
 
         try await bucket.load(using: .remote)
@@ -543,8 +544,8 @@ struct MutationTests {
         let (resume, allowRequestToFinish) = AsyncStream<Void>.makeStream()
         defer { allowRequestToFinish.finish() }
 
-        let bucket = Bucket(
-            IndexedKey<Int, Int>("optimistic-clear-pagination", indexedBy: { $0 }),
+        let bucket = IndexedBucket(
+            id: \Int.self,
             remote: RemoteSource {
                 Page(values: [1], next: 2)
             } nextPage: { cursor in
@@ -555,7 +556,7 @@ struct MutationTests {
                     didStartRequest.finish()
                     for await _ in resume {}
                     if reject { throw Failure.edit }
-                    return .updated(.available([3]))
+                    return .updated(.available(.init(uniqueElements: [3], id: \Int.self)))
                 }
             }
         )
@@ -563,7 +564,7 @@ struct MutationTests {
         let mutation = Task { try await bucket.mutate(reject) }
         for await _ in started {}
         #expect(!bucket.isLoaded)
-        #expect(!bucket.hasNextPage)
+        #expect(!bucket.pagination.hasNextPage)
         allowRequestToFinish.finish()
 
         if reject {
@@ -571,26 +572,25 @@ struct MutationTests {
         } else {
             _ = try await mutation.value
         }
-        #expect(bucket.hasNextPage)
+        #expect(bucket.pagination.hasNextPage)
         try await bucket.loadNext()
         #expect(bucket.values == [reject ? 1 : 3, 2])
     }
 
     @Test("Each selected partition owns the handler and its snapshot")
     func partitionedHandler() async throws {
-        let bucket = PartitionedBucket(
-            Key<String>("labels"),
-            partitionedBy: String.self,
-            remote: { partition in RemoteSource { partition } },
-            mutate: { _ in
-                Mutate { (operation: LabelOperation) in
+        let bucket = Partitioned { (partition: String) in
+            ValueBucket(
+                String.self,
+                remote: RemoteSource { partition },
+                mutate: Mutate { (operation: LabelOperation) in
                     switch operation {
                     case let .append(suffix):
                         return .update { .available($0 + suffix) }
                     }
                 }
-            }
-        )
+            )
+        }
         try await bucket["first"].load()
         try await bucket["second"].load()
 
@@ -605,8 +605,8 @@ struct MutationTests {
         let (started, didStartRequest) = AsyncStream<Void>.makeStream()
         let (resume, allowRequestToFinish) = AsyncStream<Void>.makeStream()
         let original = Card(id: 1, name: "Original")
-        let bucket = Bucket(
-            IndexedKey<Int, Card>("remote-first-entry"),
+        let bucket = IndexedBucket(
+            id: \Card.id,
             local: LocalSource.optionalFixture { [original] } persist: { await service.persist($0) },
             mutate: Mutate { (operation: ConfirmedRename) in
                 return .remote(id: operation.id) {

@@ -24,17 +24,11 @@ import Foundation
 
 /// A configuration, loading prerequisite, or source contract error.
 public enum ContinuumError: LocalizedError, Sendable {
-    /// The local source has no snapshot or no matching entry.
-    case missingLocalData(namespace: String)
+    /// The local store reported absence after a replacement or a value after a clear.
+    case inconsistentStoredAvailability(namespace: String)
 
-    /// The paginated key space has not loaded its initial remote page.
+    /// The paginated bucket has not loaded its initial remote page.
     case initialPageNotLoaded(namespace: String)
-
-    /// The source returned an entry whose index differs from the requested index.
-    case mismatchedEntryIdentity(namespace: String)
-
-    /// A typed operation was submitted to a bucket without a matching handler.
-    case missingMutationHandler(namespace: String)
 
     /// Snapshot edits in the same mutation must run sequentially.
     case concurrentMutationEdit
@@ -42,15 +36,10 @@ public enum ContinuumError: LocalizedError, Sendable {
     /// A caller-facing description of the error.
     public var errorDescription: String? {
         switch self {
-        case .missingMutationHandler(let namespace):
-            "No Mutate handler is configured for data bucket \(namespace.debugDescription)."
         case .concurrentMutationEdit:
             "Snapshot edits in a bucket mutation must run sequentially."
-
-        case .missingLocalData(let namespace):
-            "The LocalSource has no matching data for bucket \(namespace.debugDescription)."
-        case .mismatchedEntryIdentity(let namespace):
-            "The indexed entry loader returned a different index for data bucket \(namespace.debugDescription)."
+        case .inconsistentStoredAvailability(let namespace):
+            "The local write returned unexpected availability for bucket \(namespace.debugDescription)."
         case .initialPageNotLoaded(let namespace):
             "The initial remote page has not been loaded for data bucket \(namespace.debugDescription)."
         }

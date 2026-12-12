@@ -31,9 +31,9 @@ public struct Input<Value: Sendable> {
     /// Composition loads forward their policy to the source by default.
     /// Set `loads` to `false` to observe it without forwarding loads.
     public init(_ source: any UpdateSource<Value>, loads: Bool = true) {
-        let resetSource = source as? any CompositionResetSource
+        let revisionSource = source as? any CompositionRevisionSource
         read = {
-            .init(value: source.availability, resetRevision: resetSource?.resetRevision ?? 0, errors: {
+            .init(value: source.availability, revision: revisionSource?.inputRevision ?? .init(), errors: {
                 if let child = source as? Composition<Value> { return child.underlyingErrors }
                 return source.error.map { [$0] } ?? []
             })

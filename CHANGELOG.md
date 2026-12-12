@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- A local read can now publish during a remote snapshot fetch. Concurrent `.remote` calls share the fetch. A refresh requested during a commit waits and starts a new fetch afterward. Superseded loads throw `CancellationError` to all their callers. [Overlapping operations](docs/operation-ordering.md)
+- `load()` joins an active snapshot load, reuses a fresh publication, and refreshes a stale publication directly from remote. Unloaded buckets still read local storage first. To pick up external writes, use `load(using: .local)`, now available on local-only buckets too. This also applies when rollback restores different published and stored values. [Load policies and rollback example](docs/loading.md#select-a-load-policy)
+- Replace `Bucket(Key<Profile>("profile"))` with `ValueBucket(Profile.self)` and `Bucket(IndexedKey<Post.ID, Post>("posts"))` with `IndexedBucket(id: \Post.id)`. The key-space protocols and custom key-space conformances are gone. Use a value type or an ID key path and move storage names and schema versions into the custom store. An optional `name:` labels errors and diagnostics. [Loading](docs/loading.md)
+- Read `IndexedBucket.items` as an `IdentifiedArray` from Swift Identified Collections. Use `items[position]` for positions and `items[id: key]` for IDs. Pass a sendable key path to `id:`. Derived IDs can use computed properties. [Indexed access](docs/loading.md#read-indexed-items)
+- Annotate local sources with the snapshot type, such as `LocalSource<[Post]>`. Use `ValueBucket<Value, Operation, Remote>` or `IndexedBucket<ID, Item, Operation, Remote>` for typed operations. For closure mutations, use `DirectValueBucket<Value, Remote>` or `DirectIndexedBucket<ID, Item, Remote>`. Typed mutation handlers are required for typed operations, so `missingMutationHandler` is no longer needed.
+- Use `RemoteSource<Snapshot, Kind>` for snapshot and page loaders. Move `loadEntry:` into `Input(posts).resolving(\.authorID) { id in try await api.author(id) }`. Replace `load(id:)` and `load(id:using:)` with a published lookup or a direct service call. The resolver observes only the root and runs independently of the root's load policy. [Relationships](docs/composition.md#resolve-related-entries)
+- Use `Mutate<Operation, Snapshot>`, `Mutation<Snapshot>`, `MutationAction<Snapshot>` and `MutationPlan<Snapshot>`. Indexed edits now receive and return `IdentifiedArray<ID, Item>`. Published and stored snapshots remain arrays. [Indexed mutations](docs/remote-mutations.md#edit-an-indexed-collection)
+- Replace `PartitionedBucket` and the partition-specific aliases with `Partitioned<Key, BucketType>`. Construct a bucket inside the factory. [Partitioning](docs/partitioning.md)
+- Read `hasNextPage`, `isLoadingNextPage`, `hasPreviousPage` and `isLoadingPreviousPage` through `bucket.pagination`. Replace `pagination.isLoading` with the relevant directional flag. Call `loadNext()` and `loadPrevious()` on the bucket. [Pagination](docs/pagination.md)
+- In-memory sources use the published snapshot directly. Custom stores still serialize reads and writes.
+- A custom `LocalSource` must return its committed snapshot from `persist:`. Migrate `Void` writes by returning the input after a successful write if the store saves it unchanged. [Local writes](docs/persistence.md#return-the-stored-snapshot)
+- A fetch can still be superseded. Once a local write is reserved, competing operations wait for the commit and publication. A failed reset during an optimistic edit restores the last committed state. [Operation ordering](docs/operation-ordering.md)
+
 ## 3.0.0-beta.2
 
 Continuum 3.0 gives buckets typed source capabilities and publishes snapshot availability and load errors together.

@@ -1,23 +1,36 @@
 @testable import Continuum
 import Testing
 
-extension Bucket where Operation == MutationAction<Space> {
-    func put(_ value: Space.Value) async throws {
+extension ValueBucket where Operation == MutationAction<Value> {
+    func put(_ value: Value) async throws {
         try #require(isLoaded)
-        let key = keySpace
-        try await mutate { mutation in
-            try await mutation.update { .available(key.storing(value, in: .available($0))) }
-        }
+        try await mutate { try await $0.update { _ in .available(value) } }
     }
 
-    func delete(_ input: Space.Input) async throws {
-        let key = keySpace
-        try await mutate { mutation in
-            try await mutation.update { key.removing(input, from: .available($0)) }
-        }
-    }
-
-    func delete() async throws where Space.Input == SingletonInput {
+    func delete() async throws {
         try await mutate { try await $0.update { _ in .unavailable } }
+    }
+}
+
+extension IndexedBucket where Operation == MutationAction<IdentifiedArray<ID, Item>> {
+    func put(_ value: Item) async throws {
+        try #require(isLoaded)
+        try await mutate { mutation in
+            try await mutation.update { items in
+                var items = items
+                items.updateOrAppend(value)
+                return .available(items)
+            }
+        }
+    }
+
+    func delete(_ input: ID) async throws {
+        try await mutate { mutation in
+            try await mutation.update { items in
+                var items = items
+                items.remove(id: input)
+                return .available(items)
+            }
+        }
     }
 }

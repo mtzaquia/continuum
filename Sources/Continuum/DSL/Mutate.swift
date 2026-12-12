@@ -20,6 +20,8 @@
 //  SOFTWARE.
 //
 
+import IdentifiedCollections
+
 /// The outcome of a mutation that returned successfully.
 public enum MutationResult: Sendable {
     /// The operation succeeded. This includes skipped edits and endpoint-only actions.
@@ -40,8 +42,11 @@ public enum MutationApplication<Value: Sendable>: Sendable {
 }
 
 /// Handles the typed operations submitted to a bucket's `mutate(_:)` method.
-public struct Mutate<Operation: Sendable, Space: ContinuumKeySpace>: Sendable {
-    let plan: @MainActor @Sendable (Operation) -> MutationPlan<Space>
+///
+/// `Snapshot` is the value for a ``ValueBucket`` and an `IdentifiedArray<ID, Item>`
+/// for an ``IndexedBucket``. The bucket infers it when you pass the handler inline.
+public struct Mutate<Operation: Sendable, Snapshot: Sendable>: Sendable {
+    let plan: @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
 
     /// Creates a handler that returns one mutation for the bucket to execute.
     ///
@@ -49,24 +54,28 @@ public struct Mutate<Operation: Sendable, Space: ContinuumKeySpace>: Sendable {
     /// or throwing work in the returned plan's closures.
     /// - Parameter plan: A closure that maps the submitted operation to a mutation plan.
     public init(
-        _ plan: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Space>
+        _ plan: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
     ) {
         self.plan = plan
     }
 }
 
+extension Mutate where Operation == MutationAction<Snapshot> {
+    static var direct: Self { Self { MutationPlan($0) } }
+}
+
 /// A mutation closure accepted by a bucket without a custom operation type.
-public typealias MutationAction<Space: ContinuumKeySpace> =
-    @MainActor @Sendable (Mutation<Space>) async throws -> Void
+public typealias MutationAction<Snapshot: Sendable> =
+    @MainActor @Sendable (Mutation<Snapshot>) async throws -> Void
 
 /// A snapshot edit, remote action, or decision to skip the mutation.
 ///
 /// Return a plan from a ``Mutate`` handler. The bucket executes it in the
 /// mutation queue after the handler returns.
-public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
-    let execute: MutationAction<Space>?
+public struct MutationPlan<Snapshot: Sendable>: Sendable {
+    let execute: MutationAction<Snapshot>?
 
-    fileprivate init(_ execute: MutationAction<Space>?) {
+    fileprivate init(_ execute: MutationAction<Snapshot>?) {
         self.execute = execute
     }
 
@@ -83,8 +92,8 @@ public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
     ///   - edit: Transforms the published snapshot. Return `.unavailable` to clear it.
     ///   - remote: Confirms or replaces the edit after a successful local write.
     public static func update(
-        _ edit: @escaping @MainActor @Sendable (Space.Snapshot) throws -> Availability<Space.Snapshot>,
-        remote: (@MainActor @Sendable () async throws -> Mutation<Space>.RemoteOutcome<Availability<Space.Snapshot>>)? = nil
+        _ edit: @escaping @MainActor @Sendable (Snapshot) throws -> Availability<Snapshot>,
+        remote: (@MainActor @Sendable () async throws -> Mutation<Snapshot>.RemoteOutcome<Availability<Snapshot>>)? = nil
     ) -> Self {
         Self { mutation in try await mutation.update(edit, remote: remote) }
     }
@@ -98,11 +107,11 @@ public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
     ///   - id: The index of the entry to edit.
     ///   - edit: Replaces the existing entry.
     ///   - remote: Confirms or replaces the edit after a successful local write.
-    public static func update<ID, Value>(
+    public static func update<ID, Item>(
         id: ID,
-        _ edit: @escaping @MainActor @Sendable (Value) throws -> Value,
-        remote: (@MainActor @Sendable () async throws -> Mutation<Space>.RemoteOutcome<Value>)? = nil
-    ) -> Self where Space == IndexedKey<ID, Value> {
+        _ edit: @escaping @MainActor @Sendable (Item) throws -> Item,
+        remote: (@MainActor @Sendable () async throws -> Mutation<Snapshot>.RemoteOutcome<Item>)? = nil
+    ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
         Self { mutation in try await mutation.update(id: id, edit, remote: remote) }
     }
 
@@ -122,7 +131,7 @@ public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
     ///     `.noChange` to skip the edit or `.update(.unavailable)` to clear the snapshot.
     public static func remote<Response>(
         _ operation: @escaping @MainActor @Sendable () async throws -> Response,
-        apply: @escaping @MainActor @Sendable (Space.Snapshot, Response) -> MutationApplication<Availability<Space.Snapshot>>
+        apply: @escaping @MainActor @Sendable (Snapshot, Response) -> MutationApplication<Availability<Snapshot>>
     ) -> Self {
         Self { mutation in try await mutation.applyRemote(operation, apply: apply) }
     }
@@ -134,11 +143,11 @@ public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
     ///   - operation: The service work, including when the entry is unavailable.
     ///   - apply: Combines the entry with the response. Return `.noChange`
     ///     to skip the edit. A replacement entry can have a different index.
-    public static func remote<ID, Value, Response>(
+    public static func remote<ID, Item, Response>(
         id: ID,
         _ operation: @escaping @MainActor @Sendable () async throws -> Response,
-        apply: @escaping @MainActor @Sendable (Value, Response) -> MutationApplication<Value>
-    ) -> Self where Space == IndexedKey<ID, Value> {
+        apply: @escaping @MainActor @Sendable (Item, Response) -> MutationApplication<Item>
+    ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
         Self { mutation in
             try await mutation.applyRemote(id: id, operation, apply: apply)
         }
@@ -147,7 +156,7 @@ public struct MutationPlan<Space: ContinuumKeySpace>: Sendable {
 
 /// Edits the snapshot owned by a running bucket mutation.
 @MainActor
-public final class Mutation<Space: ContinuumKeySpace> {
+public final class Mutation<Snapshot: Sendable> {
     /// The successful outcome of the remote step paired with an optimistic edit.
     public enum RemoteOutcome<Value: Sendable>: Sendable {
         /// Confirms the optimistic edit that the bucket already persisted.
@@ -158,18 +167,18 @@ public final class Mutation<Space: ContinuumKeySpace> {
     }
 
     enum Publication {
-        case optimistic(Availability<Space.Snapshot>)
-        case confirmed(Availability<Space.Snapshot>)
+        case optimistic(Availability<Snapshot>)
+        case confirmed(Availability<Snapshot>)
         case acknowledged
     }
 
     private struct Edit<Response> {
-        let snapshot: Availability<Space.Snapshot>
-        let confirmed: (Response) -> Availability<Space.Snapshot>
+        let snapshot: Availability<Snapshot>
+        let confirmed: (Availability<Snapshot>, Response) -> Availability<Snapshot>
     }
 
-    private let keySpace: Space
-    private let read: () -> Availability<Space.Snapshot>
+    private let read: () -> Availability<Snapshot>
+    private let beforeEdit: () async -> Void
     private let ownsState: () -> Bool
     private let publish: (Publication) async throws -> Void
     private let remoteStarted: () -> Void
@@ -178,68 +187,72 @@ public final class Mutation<Space: ContinuumKeySpace> {
     private(set) var result: MutationResult = .completed
 
     init(
-        keySpace: Space,
-        read: @escaping () -> Availability<Space.Snapshot>,
+        read: @escaping () -> Availability<Snapshot>,
+        beforeEdit: @escaping () async -> Void,
         ownsState: @escaping () -> Bool,
         publish: @escaping (Publication) async throws -> Void,
         remoteStarted: @escaping () -> Void
     ) {
-        self.keySpace = keySpace
         self.read = read
+        self.beforeEdit = beforeEdit
         self.ownsState = ownsState
         self.publish = publish
         self.remoteStarted = remoteStarted
     }
 
-    /// The complete snapshot, while the mutation owns it.
-    public var snapshot: Availability<Space.Snapshot> { isActive && ownsState() ? read() : .unavailable }
+    /// The current editable snapshot, while the mutation owns it.
+    ///
+    /// An indexed mutation uses the same ID key path as the bucket's `items`.
+    /// The bucket publishes and persists the resulting elements as an array.
+    public var snapshot: Availability<Snapshot> { isActive && ownsState() ? read() : .unavailable }
 
     /// Edits the published snapshot and optionally runs a remote step.
     ///
     /// Return `.unavailable` from the edit to clear the snapshot. An empty collection
-    /// remains loaded. A successful optimistic write is followed by `remote`,
-    /// if supplied. Return `.acknowledged` to keep the write or `.updated` to
-    /// replace it with the server's value.
+    /// remains loaded. A successful optimistic write publishes the local
+    /// source's result before running `remote`, if supplied. Return `.acknowledged`
+    /// to keep the write or `.updated` to replace it with the server's value.
     ///
     /// An unloaded bucket skips `edit` and still runs any paired `remote`.
     /// A successful response is discarded on that path. Endpoint errors throw.
     public func update(
-        _ edit: (Space.Snapshot) throws -> Availability<Space.Snapshot>,
-        remote: (@MainActor () async throws -> RemoteOutcome<Availability<Space.Snapshot>>)? = nil
+        _ edit: (Snapshot) throws -> Availability<Snapshot>,
+        remote: (@MainActor () async throws -> RemoteOutcome<Availability<Snapshot>>)? = nil
     ) async throws {
         try await apply({ snapshot in
             guard case .available(let snapshot) = snapshot else { return nil }
-            return Edit(snapshot: try edit(snapshot), confirmed: { $0 })
+            return Edit(snapshot: try edit(snapshot), confirmed: { _, response in response })
         }, remote: remote)
     }
 
     /// Edits an entry in the published snapshot and optionally runs a remote step.
     ///
-    /// A successful optimistic write is followed by `remote`, if supplied.
+    /// A successful optimistic write publishes the local source's result before
+    /// running `remote`, if supplied. Confirmation updates the entry in that result.
     /// Return `.acknowledged` to keep the write or `.updated` to replace it
     /// with the server's entry, including a changed index.
     ///
     /// A missing snapshot or entry skips `edit` and still runs any paired
     /// `remote`. A successful response is discarded on that path. Endpoint errors throw.
-    public func update<ID, Value>(
+    public func update<ID, Item>(
         id: ID,
-        _ edit: (Value) throws -> Value,
-        remote: (@MainActor () async throws -> RemoteOutcome<Value>)? = nil
-    ) async throws where Space == IndexedKey<ID, Value> {
+        _ edit: (Item) throws -> Item,
+        remote: (@MainActor () async throws -> RemoteOutcome<Item>)? = nil
+    ) async throws where Snapshot == IdentifiedArray<ID, Item> {
         try await apply({ snapshot in
             guard case .available(let snapshot) = snapshot,
-                  case .available(let value) = keySpace.value(for: id, in: snapshot) else { return nil }
+                  let value = snapshot[id: id] else { return nil }
             let updated = try edit(value)
-            let optimistic = keySpace.replacing(id, with: updated, in: snapshot)
-            let optimisticID = keySpace.input(for: updated)
-            return Edit(snapshot: .available(optimistic), confirmed: { confirmed in
-                .available(self.keySpace.replacing(optimisticID, with: confirmed, in: optimistic))
+            let optimistic = snapshot.replacing(id, with: updated)
+            let optimisticID = updated[keyPath: snapshot.id]
+            return Edit(snapshot: .available(optimistic), confirmed: { stored, confirmed in
+                stored.map { $0.replacing(optimisticID, with: confirmed) }
             })
         }, remote: remote)
     }
 
     private func apply<Response>(
-        _ prepare: (Availability<Space.Snapshot>) throws -> Edit<Response>?,
+        _ prepare: (Availability<Snapshot>) throws -> Edit<Response>?,
         remote: (@MainActor () async throws -> RemoteOutcome<Response>)?
     ) async throws {
         try requireActive()
@@ -247,6 +260,8 @@ public final class Mutation<Space: ContinuumKeySpace> {
         isUpdating = true
         defer { isUpdating = false }
 
+        await beforeEdit()
+        try requireActive()
         let edit = try prepare(read())
         if let edit {
             try await publish(.optimistic(edit.snapshot))
@@ -264,29 +279,30 @@ public final class Mutation<Space: ContinuumKeySpace> {
         case .acknowledged:
             try await publishConfirmation(.acknowledged)
         case .updated(let response):
-            try await publishConfirmation(.confirmed(edit.confirmed(response)))
+            try await publishConfirmation(.confirmed(edit.confirmed(read(), response)))
         }
     }
 
     fileprivate func applyRemote<Response>(
         _ remote: @MainActor () async throws -> Response,
-        apply: (Space.Snapshot, Response) -> MutationApplication<Availability<Space.Snapshot>>
+        apply: (Snapshot, Response) -> MutationApplication<Availability<Snapshot>>
     ) async throws {
         let response = try await runRemote(remote)
+        await beforeEdit()
         guard isActive, ownsState(), case .available(let snapshot) = read(),
               case .update(let updated) = apply(snapshot, response) else { return }
         try await publishConfirmation(.confirmed(updated))
     }
 
-    fileprivate func applyRemote<ID, Value, Response>(
+    fileprivate func applyRemote<ID, Item, Response>(
         id: ID,
         _ remote: @MainActor () async throws -> Response,
-        apply: (Value, Response) -> MutationApplication<Value>
-    ) async throws where Space == IndexedKey<ID, Value> {
+        apply: (Item, Response) -> MutationApplication<Item>
+    ) async throws where Snapshot == IdentifiedArray<ID, Item> {
         try await applyRemote(remote) { snapshot, response in
-            guard case .available(let value) = keySpace.value(for: id, in: snapshot),
+            guard let value = snapshot[id: id],
                   case .update(let updated) = apply(value, response) else { return .noChange }
-            return .update(.available(keySpace.replacing(id, with: updated, in: snapshot)))
+            return .update(.available(snapshot.replacing(id, with: updated)))
         }
     }
 
@@ -319,4 +335,20 @@ public final class Mutation<Space: ContinuumKeySpace> {
     }
 
     func invalidate() { isActive = false }
+}
+
+private extension IdentifiedArray {
+    // When an edit changes identity, preserve the destination's position on collision.
+    func replacing(_ key: ID, with item: Element) -> Self {
+        guard let position = index(id: key) else { return self }
+        var result = self
+        let destination = item[keyPath: id]
+        if destination != key, result.index(id: destination) != nil {
+            result.remove(id: key)
+            result[id: destination] = item
+        } else {
+            result[position] = item
+        }
+        return result
+    }
 }

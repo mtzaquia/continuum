@@ -1,32 +1,32 @@
 # Partition a bucket
 
-Use `PartitionedBucket` when the same snapshot shape has independent identities. For example, each account can have its own ordered list of posts.
+Use `Partitioned` to create one bucket per key, such as a list of posts for each account. Configure an ordinary bucket inside the factory.
 
 ```swift
-let postsByAccount: PartitionedIdentifiedBucket<Account.ID, Post, RemoteKind.Snapshot> = PartitionedBucket(
-  IndexedKey("account-posts"),
-  partitionedBy: Account.ID.self,
-  remote: { accountID in
-    RemoteSource { try await client.posts(accountID: accountID) }
-  }
-)
+let postsByAccount = Partitioned { (accountID: Account.ID) in
+  IndexedBucket(
+    id: \Post.id,
+    remote: RemoteSource { try await client.posts(accountID: accountID) }
+  )
+}
 
 let posts = postsByAccount[accountID]
 try await posts.load()
 ```
 
-Subscripting creates a `Bucket` on first access and reuses it for equal keys. The `local:`, `remote:`, and `mutate:` factories each receive the partition key when its bucket is created. Omit `local:` to give each partition its own in-memory store. Load, mutate, reset, paginate, or pass the selected bucket to `Input`. Each bucket owns its own snapshot, load error, freshness, in-flight work, and pagination cursor.
+The first subscript for a key runs the factory synchronously on the main actor. Concurrent requests for equal keys get the same instance. A caller outside the main actor can use `await postsByAccount[accountID]` with a sendable key. Keep the factory short and perform I/O in the source closures.
 
-Every bucket in a container shares the remote kind inferred from its `remote:` factory. The subscript preserves that type and its available operations. [Remote kinds](loading.md#configure-sources)
+Create a fresh bucket inside the factory for independent snapshots, errors, freshness, mutations and pagination. If you use custom persistence, include the partition key in the storage address. Resetting a bucket preserves its identity and active subscriptions. Each selected bucket can participate in a [composition](composition.md).
 
-Partition keys must be `Hashable & Sendable`. Combine fields in a value type when several fields identify one snapshot. The container retains every accessed bucket. For unbounded keys such as search text, scope the container to a session. [Resource lifetime](resource-lifetime.md)
+Keys must be hashable. The container retains every selected object for its lifetime. For unbounded keys such as search text, scope the container to a session. [Resource lifetime](resource-lifetime.md)
 
-## Choose a bucket type
+## Annotate a partition
 
-| Snapshot | Standalone | Partitioned |
-| --- | --- | --- |
-| One value (`Key`) | `ValueBucket<Value, Remote>` | `PartitionedValueBucket<Partition, Value, Remote>` |
-| Collection indexed by `Identifiable.id` | `IdentifiedBucket<Value, Remote>` | `PartitionedIdentifiedBucket<Partition, Value, Remote>` |
-| Collection with a custom index | `IndexedBucket<ID, Value, Remote>` | `PartitionedIndexedBucket<Partition, ID, Value, Remote>` |
+Use `Partitioned<Partition, BucketType>` when a property or protocol requires a type annotation. The returned bucket keeps its [remote capabilities](loading.md#configure-sources) and [typed mutations](remote-mutations.md#annotate-a-typed-bucket).
 
-For a custom index, pass `indexedBy:` with a sendable key path or closure. When storing a key path separately, preserve its `& Sendable` type. For buckets with typed operations, use the [mutation aliases](remote-mutations.md#annotate-a-typed-bucket).
+```swift
+@MainActor
+protocol PostRepository {
+  var postsByAccount: Partitioned<Account.ID, IdentifiedBucket<Post, RemoteKind.Snapshot>> { get }
+}
+```

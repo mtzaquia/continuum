@@ -122,10 +122,16 @@ public extension UpdateSource {
     }
 }
 
-// Keeps invalidation visible when Observation coalesces a reset and its replacement.
+// Preserve resets and successful snapshot refreshes across coalesced observations.
+// Pages and edits keep the same revision so relationships can reuse matching IDs.
+struct InputRevision: Equatable, Sendable {
+    var reset: UInt = 0
+    var refresh: UInt = 0
+}
+
 @MainActor
-protocol CompositionResetSource: AnyObject {
-    var resetRevision: UInt { get }
+protocol CompositionRevisionSource: AnyObject {
+    var inputRevision: InputRevision { get }
 }
 
 /// A participant in a composition load.

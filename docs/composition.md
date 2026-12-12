@@ -33,13 +33,13 @@ await overview.load(using: .remoteWhenAvailable)
 
 | Composition policy | How bucket inputs load |
 | --- | --- |
-| `.automatic` | Reuse fresh local data. Fetch remotely on a miss or when validation is due, when the bucket has a remote source. A stale local snapshot can stay visible during the refresh. |
+| `.automatic` | Reuse fresh publications, refresh stale snapshots directly from remote, and read local storage first for unloaded buckets. |
 | `.local` | Read local data regardless of freshness. A local miss leaves the input unavailable. |
 | `.remoteWhenAvailable` | Fetch directly from the remote source when the bucket has one. Read local data for local-only buckets. |
 
 `load(using:)` loads independent sources concurrently. The same source loads once per top-level call, even across nested compositions. `isLoading` stays true while one or more calls are active. Before returning, `load` processes pending observations of the composition's inputs. When only errors change, it can update `error` without rerunning the transform.
 
-Call reset, pagination, entry loading, and mutations on the source that owns the data. [Bucket loading policies](loading.md)
+Call reset, pagination, and mutations on the source that owns the data. [Bucket loading policies](loading.md)
 
 ## Observe outcomes and resets
 
@@ -69,11 +69,14 @@ An error-only change can produce an update without running the transform again. 
 
 ## Resolve related entries
 
-Use `Input(root).resolving(_:from:)` when a collection refers to entries in an indexed bucket.
+When posts refer to authors by ID, use `resolving` to look up each distinct author. The closure can check a bucket's published items before calling a service.
 
 ```swift
 let rows = Composition {
-  Input(posts).resolving(\.authorID, from: authors)
+  Input(posts).resolving(\.authorID) { id in
+    if let author = authors.items[id: id] { return author }
+    return try await api.author(id)
+  }
 } transform: { snapshot in
   snapshot.root.map { post in
     FeedRow(post: post, author: snapshot.related[post.authorID])
@@ -83,14 +86,13 @@ let rows = Composition {
 await rows.load()
 ```
 
-The root array supplies row order. The dictionary supplies authors by ID. `FeedRow` in this example accepts an optional author because a Swift dictionary subscript returns an optional.
+The input observes `posts`. It runs lookups for distinct IDs concurrently, then publishes a single `ResolvedSnapshot` with the posts in root order and a dictionary keyed by author ID. The resolver keeps results in this input. Reading `authors` inside the closure neither subscribes to changes nor writes fetched authors back. If edits to `authors` should update the rows immediately, declare `Input(authors)` separately and use its current values in the transform.
 
-The input reuses matching entries in the related bucket, including a selected partition. It checks local storage for missing IDs and can fetch them remotely when the source provides `loadEntry:`. Distinct missing IDs load concurrently. An entry absent from local storage with no remote entry loader reports `ContinuumError.missingLocalData`. The input publishes the root and related entries together.
-
-- Call `posts.loadNext()` to advance the cursor. The complete pair updates as related lookups finish. A failed page is retried on `posts`.
-- Call `rows.load()` to load the root and settle or retry missing entries. The root applies its own load policy, including freshness for `.automatic`. A cached root can publish during a refresh as soon as its related entries are available. New lookups start after the root load settles. The load waits for the resulting pair to settle, including when another page arrives during lookup. Use `Input(root, loads: false)` to observe the root and resolve related entries while managing the root's loads separately.
-- A `.local` load resolves missing related entries from the local store. With `.remoteWhenAvailable`, the root follows its source policy, while the relationship reuses available entries and can fetch missing IDs through its entry loader.
-- A lookup failure leaves the prior complete pair visible and appears in `rows.error`. This includes cancellation when a related-bucket mutation or reload interrupts a lookup for an entry that is still missing. The related bucket's `error` reflects its snapshot and page loads. Without a complete pair, a required input fails the composition. Use `.optional()` if the transform can accept a missing pair. Reset either bucket to invalidate the pair. After a related-bucket reset, call `rows.load()` to resolve the current root again.
+- **Load.** `rows.load()` loads the root and waits for its relationships to settle. Policies apply to the root. Even `.local` can call the API through this closure. Use `Input(posts, loads: false)` to manage root loads yourself while still resolving published posts.
+- **Paginate or edit.** Call `posts.loadNext()` to advance the cursor. The page can finish before its authors arrive. Pages and edits reuse existing results and pending work for IDs still present. An ID that leaves the root is discarded.
+- **Refresh.** A successful full remote load of `posts` resolves every ID again, even if the same posts return. A local cache hit reuses existing results. A complete cached pair can appear while a refresh runs.
+- **Retry.** While lookups are pending or if one fails, the last complete pair stays visible. Check `rows.error` for failures. Call `rows.load()` to retry failed IDs for the current root. The root still applies its own freshness policy. A failed page request is retried on `posts`.
+- **Reset.** Resetting `posts` clears the pair and cancels outstanding lookups. Resetting `authors` alone leaves the pair intact.
 
 ## Observe an external source
 

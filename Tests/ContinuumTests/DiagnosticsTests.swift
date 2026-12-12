@@ -14,7 +14,6 @@ struct DiagnosticsTests {
 
     private let identity = BucketLogIdentity(
         namespace: "posts",
-        version: 2,
         instanceID: "FACE1234-0000-0000-0000-000000000000"
     )
 
@@ -113,7 +112,6 @@ struct DiagnosticsTests {
     func loadRendering() {
         let identity = BucketLogIdentity(
             namespace: "posts\n\"private\"\\archive",
-            version: 3,
             instanceID: "face1234-more"
         )
         let event = ContinuumLogEvent.loadRequested(
@@ -127,7 +125,7 @@ struct DiagnosticsTests {
                 == """
                 [load][op:12AB34CD] ⇢ requested \
                 bucket="posts\\n\\\"private\\\"\\\\archive" \
-                version=3 instance=FACE1234 \
+                instance=FACE1234 \
                 policy=remote established=true
                 """
         )
@@ -148,7 +146,7 @@ struct DiagnosticsTests {
         #expect(
             event.renderedMessage(operationID: nil)
                 == """
-                [lifecycle] • configured bucket="posts" version=2 instance=FACE1234 \
+                [lifecycle] • configured bucket="posts" instance=FACE1234 \
                 local=1 writable=1 remote=true paginated=false invalidations=0 stale-after=1.25s
                 """
         )
@@ -156,8 +154,8 @@ struct DiagnosticsTests {
 
     @Test("Cached load decisions report freshness, age, and interval")
     func freshnessDecisionRendering() {
-        let memory = "[load][op:12AB34CD] ✓ returned established memory bucket=\"posts\" version=2 instance=FACE1234 count=2"
-        let validation = "[load][op:12AB34CD] ↻ requires remote validation bucket=\"posts\" version=2 instance=FACE1234"
+        let memory = "[load][op:12AB34CD] ✓ returned established memory bucket=\"posts\" instance=FACE1234 count=2"
+        let validation = "[load][op:12AB34CD] ↻ requires remote validation bucket=\"posts\" instance=FACE1234"
 
         #expect(
             ContinuumLogEvent.loadReturnedMemory(identity, count: 2, freshness: .unlimited)
@@ -190,7 +188,7 @@ struct DiagnosticsTests {
             event.renderedMessage(operationID: "ABCDEF12")
                 == """
                 [mutation][op:ABCDEF12] ✓ completed mutate \
-                bucket="posts" version=2 instance=FACE1234 \
+                bucket="posts" instance=FACE1234 \
                 count=42 established=true
                 """
         )
@@ -209,7 +207,7 @@ struct DiagnosticsTests {
             rendered
                 == """
                 [operation][op:BADF00D0] ✗ load failed \
-                bucket="posts" version=2 instance=FACE1234 \
+                bucket="posts" instance=FACE1234 \
                 error=SensitiveError
                 """
         )

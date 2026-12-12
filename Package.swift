@@ -21,9 +21,15 @@ let package = Package(
             targets: ["Continuum"]
         ),
     ],
+    dependencies: [
+        .package(url: "https://github.com/pointfreeco/swift-identified-collections", from: "1.1.1"),
+    ],
     targets: [
         .target(
             name: "Continuum",
+            dependencies: [
+                .product(name: "IdentifiedCollections", package: "swift-identified-collections"),
+            ],
             swiftSettings: swiftSettings
         ),
         .testTarget(

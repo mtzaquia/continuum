@@ -12,11 +12,27 @@
 
 When an edit is skipped, a supplied `remote:` still throws on failure. A successful response, including `.updated(value)`, is discarded and the plan returns `.completed`.
 
-Endpoint-only actions and skipped edits leave active reads running. If the bucket has a remote source, call `load(using: .remote)` after an action that changes server data to fetch a fresh snapshot.
+Endpoint-only actions and skipped edits leave active reads running. If an action changes server data and you need a request that starts after the action, let any earlier snapshot fetch finish before calling `load(using: .remote)`. Otherwise the call can join that fetch. [Overlapping operations](operation-ordering.md#choose-which-work-to-share)
 
 Load a custom source to publish its snapshot before editing it. In-memory seeds publish at construction. Both an empty collection and an available `nil` payload are editable. A whole-snapshot edit returns `.available(snapshot)` to publish a snapshot or `.unavailable` to clear it.
 
 A clear also clears the bucket's load error. Rolling back an optimistic clear restores the prior snapshot and its error. A server-confirmed replacement after an optimistic clear restores the earlier load error and page cursor.
+
+## Edit an indexed collection
+
+A value bucket passes its value directly to the edit. An indexed bucket passes an `IdentifiedArray<ID, Item>` with the bucket's ID key path. This applies to `mutation.snapshot`, whole-collection edits, and remote responses that replace a whole collection. Local sources, remote sources, `bucket.latest`, and composition inputs continue to use `[Item]`.
+
+```swift
+try await favorites.mutate { mutation in
+  try await mutation.update { items in
+    var items = items
+    items.updateOrAppend(post)
+    return .available(items)
+  }
+}
+```
+
+To remove an entry, call `items.remove(id: postID)` on the editable copy. For a replacement array returned by a service, use `IdentifiedArray(posts, id: \Post.id, uniquingIDsWith: { _, latest in latest })` to keep the last value for each ID. Use `update(id:)` when the edit itself changes an ID.
 
 ## Declare a typed handler
 
@@ -27,8 +43,8 @@ enum PostEdit: Sendable {
   case rename(Post.ID, title: String)
 }
 
-let posts = Bucket(
-  IndexedKey<Post.ID, Post>("posts"),
+let posts = IndexedBucket(
+  id: \Post.id,
   remote: RemoteSource { try await client.posts() },
   mutate: Mutate { (edit: PostEdit) in
     switch edit {
@@ -46,7 +62,7 @@ try await posts.load()
 try await posts.mutate(.rename(postID, title: "Draft"))
 ```
 
-When an edit runs, Continuum publishes and stores it before calling `remote:`. An edit or storage failure throws before the endpoint starts. Return `.acknowledged` to keep the optimistic write or `.updated(value)` to publish the confirmed value and attempt a second write. For whole-snapshot edits, pass the snapshot's availability to `.updated`.
+When an edit runs, Continuum shows it immediately, then adopts the local write result before calling `remote:`. An edit or storage failure throws before the endpoint starts. Return `.acknowledged` to keep the stored result or `.updated(value)` to publish the confirmed value and attempt a second write. Entry confirmations apply to the stored collection, preserving any changes the store made to other members. For whole-snapshot edits, pass the snapshot's availability to `.updated`.
 
 An indexed edit that assigns a new ID keeps the edited entry's position. If the destination ID already exists, that entry keeps its position and takes the replacement value, and Continuum removes the old ID. The same rules apply to remote-first edits.
 
@@ -73,11 +89,13 @@ Mutate { (edit: PostEdit) in
 
 | Snapshot | Standalone | Partitioned |
 | --- | --- | --- |
-| Single value | `MutableValueBucket<Value, Operation, Remote>` | `PartitionedMutableValueBucket<Partition, Value, Operation, Remote>` |
-| Indexed by `Identifiable.id` | `MutableIdentifiedBucket<Value, Operation, Remote>` | `PartitionedMutableIdentifiedBucket<Partition, Value, Operation, Remote>` |
-| Custom index | `MutableIndexedBucket<ID, Value, Operation, Remote>` | `PartitionedMutableIndexedBucket<Partition, ID, Value, Operation, Remote>` |
+| Single value | `ValueBucket<Value, Operation, Remote>` | `Partitioned<Partition, ValueBucket<Value, Operation, Remote>>` |
+| Indexed by `Identifiable.id` | `MutableIdentifiedBucket<Value, Operation, Remote>` | `Partitioned<Partition, MutableIdentifiedBucket<Value, Operation, Remote>>` |
+| Custom index | `IndexedBucket<ID, Value, Operation, Remote>` | `Partitioned<Partition, IndexedBucket<ID, Value, Operation, Remote>>` |
 
-For a custom key space, spell the types `Bucket<Space, Operation, Remote>` and `PartitionedBucket<Partition, Space, Operation, Remote>`. [Remote kinds](loading.md#configure-sources)
+Swift infers the snapshot type for an inline handler. When declaring one separately, use `Mutate<Operation, Value>` for a single value or `Mutate<PostEdit, IdentifiedArray<Post.ID, Post>>` for the indexed example above. The same snapshot type goes into `MutationPlan<Snapshot>`, `Mutation<Snapshot>`, and `MutationAction<Snapshot>`.
+
+The bucket's [remote configuration](loading.md#configure-sources) determines which loading operations it exposes.
 
 ## Supply a mutation closure at the call site
 

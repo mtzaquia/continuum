@@ -20,19 +20,17 @@
 //  SOFTWARE.
 //
 
-nonisolated struct RemoteSnapshot<
-    Space: ContinuumKeySpace
->: Sendable {
-    let snapshot: Space.Snapshot
-    let pages: RemotePageLinks<Space>?
+nonisolated struct RemoteSnapshot<Snapshot: Sendable>: Sendable {
+    let snapshot: Snapshot
+    let pages: RemotePageLinks<Snapshot>?
 }
 
-nonisolated struct RemotePageLinks<Space: ContinuumKeySpace>: Sendable {
-    typealias Fetch = @Sendable () async throws -> RemoteSnapshot<Space>
+nonisolated struct RemotePageLinks<Snapshot: Sendable>: Sendable {
+    typealias Fetch = @Sendable () async throws -> RemoteSnapshot<Snapshot>
 
     let next: Fetch?
     let previous: Fetch?
-    let apply: @Sendable (Space.Snapshot, Space.Snapshot) -> Space.Snapshot
+    let apply: @Sendable (Snapshot, Snapshot) -> Snapshot
 }
 
 /// The remote capability carried by a bucket's type.
@@ -47,9 +45,6 @@ public protocol PaginatedRemoteKind: RemoteLoadingKind {}
 /// A kind that can load remote pages in either direction.
 public protocol BidirectionalRemoteKind: PaginatedRemoteKind {}
 
-/// A kind that can load individual entries remotely.
-public protocol RemoteEntryLoadingKind: RemoteLoadingKind {}
-
 /// The remote kinds provided by Continuum.
 public enum RemoteKind {
     /// A bucket with only a local source.
@@ -63,13 +58,7 @@ public enum RemoteKind {
 
     /// A remote source that replaces pages in either direction.
     public enum Bidirectional: BidirectionalRemoteKind {}
-
-    /// Adds an entry loader while preserving the base source's snapshot and page capabilities.
-    public enum WithEntries<Base: RemoteLoadingKind>: RemoteEntryLoadingKind {}
 }
-
-extension RemoteKind.WithEntries: PaginatedRemoteKind where Base: PaginatedRemoteKind {}
-extension RemoteKind.WithEntries: BidirectionalRemoteKind where Base: BidirectionalRemoteKind {}
 
 /// How a paginated remote source applies a fetched page to its snapshot.
 nonisolated public struct PaginationMode<Snapshot: Sendable, Kind: PaginatedRemoteKind>: Sendable {
@@ -125,7 +114,7 @@ public extension PaginationMode where Kind == RemoteKind.Forward {
             var result = current
             result[keyPath: collection] = orderedUniqueValues(
                 current[keyPath: collection] + incoming[keyPath: collection],
-                indexedBy: { $0[keyPath: index] }
+                indexedBy: index
             )
             return result
         }
@@ -139,43 +128,22 @@ public extension PaginationMode where Snapshot: RangeReplaceableCollection, Kind
     }
 }
 
-/// The remote loading capability for one atomic ``Bucket`` snapshot.
+/// The remote loading capability for one atomic snapshot in a ``ValueBucket`` or ``IndexedBucket``.
 ///
 /// A bucket accepts at most one remote source. Automatic loads reach it on a
 /// local miss or when remote validation is due. Due validation can publish
 /// a local snapshot first. ``LoadPolicy/remote`` starts with this source.
-/// The bucket stores successful results in its local source before publication.
-nonisolated public struct RemoteSource<
-    Space: ContinuumKeySpace,
-    Kind: RemoteSourceKind
->: Sendable {
-    let operation: @Sendable () async throws -> RemoteSnapshot<Space>
-    let loadEntry: (@Sendable (Space.Input) async throws -> Space.Value)?
-
-    var isPaginated: Bool { Kind.self is any PaginatedRemoteKind.Type }
+/// The bucket writes successful results to custom storage before publication.
+/// The same array source can back a value bucket or any index on its elements.
+nonisolated public struct RemoteSource<Snapshot: Sendable, Kind: RemoteLoadingKind>: Sendable {
+    let operation: RemotePageLinks<Snapshot>.Fetch
 }
 
 public extension RemoteSource where Kind == RemoteKind.Snapshot {
     /// Loads a complete snapshot.
     /// - Parameter load: The operation that returns the full snapshot.
-    init(_ load: @escaping @Sendable () async throws -> Space.Snapshot) {
+    init(_ load: @escaping @Sendable () async throws -> Snapshot) {
         operation = { RemoteSnapshot(snapshot: try await load(), pages: nil) }
-        loadEntry = nil
-    }
-}
-
-public extension RemoteSource where Space: IndexedKeySpace, Kind == RemoteKind.WithEntries<RemoteKind.Snapshot> {
-    /// Loads a complete snapshot and supports individual entry lookups.
-    ///
-    /// - Parameters:
-    ///   - load: The operation that returns the full snapshot.
-    ///   - loadEntry: An indexed entry lookup. The returned entry must match its requested ID.
-    init(
-        _ load: @escaping @Sendable () async throws -> Space.Snapshot,
-        loadEntry: @escaping @Sendable (Space.Input) async throws -> Space.Value
-    ) {
-        operation = { RemoteSnapshot(snapshot: try await load(), pages: nil) }
-        self.loadEntry = loadEntry
     }
 }
 
@@ -189,9 +157,9 @@ public extension RemoteSource where Kind == RemoteKind.Forward {
     ///   - firstPage: The operation that returns the initial page.
     ///   - nextPage: The operation that fetches a page using the preceding cursor.
     init<Element: Sendable, Cursor: Sendable>(
-        _ firstPage: @escaping @Sendable () async throws -> Page<Space.Snapshot, Cursor>,
-        nextPage: @escaping @Sendable (Cursor) async throws -> Page<Space.Snapshot, Cursor>
-    ) where Space.Snapshot == [Element] {
+        _ firstPage: @escaping @Sendable () async throws -> Page<Snapshot, Cursor>,
+        nextPage: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
+    ) where Snapshot == [Element] {
         self.init(pagination: .appending, firstPage, page: nextPage)
     }
 
@@ -204,38 +172,10 @@ public extension RemoteSource where Kind == RemoteKind.Forward {
     ///   - firstPage: The operation that returns the initial page.
     ///   - page: The operation that fetches the page identified by a next cursor.
     init<Element: Sendable, Cursor: Sendable>(
-        _ firstPage: @escaping @Sendable () async throws -> Page<Space.Snapshot, Cursor>,
-        page: @escaping @Sendable (Cursor) async throws -> Page<Space.Snapshot, Cursor>
-    ) where Space.Snapshot == [Element] {
+        _ firstPage: @escaping @Sendable () async throws -> Page<Snapshot, Cursor>,
+        page: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
+    ) where Snapshot == [Element] {
         self.init(pagination: .appending, firstPage, page: page)
-    }
-}
-
-public extension RemoteSource where Space: IndexedKeySpace, Kind == RemoteKind.WithEntries<RemoteKind.Forward> {
-    /// Loads array pages in order and supports individual entry lookups.
-    /// - Parameters:
-    ///   - firstPage: The operation that returns the initial page.
-    ///   - loadEntry: An indexed entry lookup. The result must match the requested ID.
-    ///   - nextPage: The operation that fetches the page identified by a next cursor.
-    init<Element: Sendable, Cursor: Sendable>(
-        _ firstPage: @escaping @Sendable () async throws -> Page<Space.Snapshot, Cursor>,
-        loadEntry: @escaping @Sendable (Space.Input) async throws -> Space.Value,
-        nextPage: @escaping @Sendable (Cursor) async throws -> Page<Space.Snapshot, Cursor>
-    ) where Space.Snapshot == [Element] {
-        self.init(pagination: .appending, firstPage, loadEntry: loadEntry, page: nextPage)
-    }
-
-    /// Loads array pages in order and supports individual entry lookups.
-    /// - Parameters:
-    ///   - firstPage: The operation that returns the initial page.
-    ///   - loadEntry: An indexed entry lookup. The result must match the requested ID.
-    ///   - page: The operation that fetches the page identified by a next cursor.
-    init<Element: Sendable, Cursor: Sendable>(
-        _ firstPage: @escaping @Sendable () async throws -> Page<Space.Snapshot, Cursor>,
-        loadEntry: @escaping @Sendable (Space.Input) async throws -> Space.Value,
-        page: @escaping @Sendable (Cursor) async throws -> Page<Space.Snapshot, Cursor>
-    ) where Space.Snapshot == [Element] {
-        self.init(pagination: .appending, firstPage, loadEntry: loadEntry, page: page)
     }
 }
 
@@ -252,51 +192,24 @@ public extension RemoteSource where Kind: PaginatedRemoteKind {
     ///   - firstPage: The operation that returns the initial page.
     ///   - page: The operation that fetches the page identified by a cursor.
     init<Cursor: Sendable>(
-        pagination: PaginationMode<Space.Snapshot, Kind>,
-        _ firstPage: @escaping @Sendable () async throws -> Page<Space.Snapshot, Cursor>,
-        page: @escaping @Sendable (Cursor) async throws -> Page<Space.Snapshot, Cursor>
+        pagination: PaginationMode<Snapshot, Kind>,
+        _ firstPage: @escaping @Sendable () async throws -> Page<Snapshot, Cursor>,
+        page: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
     ) {
-        operation = Self.pageOperation(pagination: pagination, firstPage, page: page)
-        loadEntry = nil
-    }
-}
-
-public extension RemoteSource {
-    /// Loads pages using the specified snapshot behavior and supports individual entry lookups.
-    /// - Parameters:
-    ///   - pagination: How each fetched page updates the current snapshot.
-    ///   - firstPage: The operation that returns the initial page.
-    ///   - loadEntry: An indexed entry lookup. The result must match the requested ID.
-    ///   - page: The operation that fetches the page identified by a cursor.
-    init<Paging: PaginatedRemoteKind, Cursor: Sendable>(
-        pagination: PaginationMode<Space.Snapshot, Paging>,
-        _ firstPage: @escaping @Sendable () async throws -> Page<Space.Snapshot, Cursor>,
-        loadEntry: @escaping @Sendable (Space.Input) async throws -> Space.Value,
-        page: @escaping @Sendable (Cursor) async throws -> Page<Space.Snapshot, Cursor>
-    ) where Space: IndexedKeySpace, Kind == RemoteKind.WithEntries<Paging> {
-        operation = Self.pageOperation(pagination: pagination, firstPage, page: page)
-        self.loadEntry = loadEntry
-    }
-
-    private static func pageOperation<Paging: PaginatedRemoteKind, Cursor: Sendable>(
-        pagination: PaginationMode<Space.Snapshot, Paging>,
-        _ firstPage: @escaping @Sendable () async throws -> Page<Space.Snapshot, Cursor>,
-        page: @escaping @Sendable (Cursor) async throws -> Page<Space.Snapshot, Cursor>
-    ) -> @Sendable () async throws -> RemoteSnapshot<Space> {
-        { remoteSnapshot(from: try await firstPage(), applying: pagination, load: page) }
+        operation = { remoteSnapshot(from: try await firstPage(), applying: pagination, load: page) }
     }
 }
 
 private nonisolated func remoteSnapshot<
-    Space: ContinuumKeySpace,
+    Snapshot: Sendable,
     Kind: PaginatedRemoteKind,
     Cursor: Sendable
 >(
-    from page: Page<Space.Snapshot, Cursor>,
-    applying pagination: PaginationMode<Space.Snapshot, Kind>,
-    load: @escaping @Sendable (Cursor) async throws -> Page<Space.Snapshot, Cursor>
-) -> RemoteSnapshot<Space> {
-    func link(_ cursor: Cursor?) -> RemotePageLinks<Space>.Fetch? {
+    from page: Page<Snapshot, Cursor>,
+    applying pagination: PaginationMode<Snapshot, Kind>,
+    load: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
+) -> RemoteSnapshot<Snapshot> {
+    func link(_ cursor: Cursor?) -> RemotePageLinks<Snapshot>.Fetch? {
         guard let cursor else { return nil }
         return {
             let page = try await load(cursor)

@@ -40,7 +40,7 @@ nonisolated public struct CompositionError: LocalizedError {
 @MainActor
 struct CompositionInputState<Value: Sendable> {
     let value: Availability<Value>
-    var resetRevision: UInt = 0
+    var revision = InputRevision()
     // Read operation errors separately from the transform's dependencies.
     var errors: @MainActor () -> [any Error] = { [] }
 
@@ -60,7 +60,7 @@ struct CompositionEvaluation<Output: Sendable> {
         let unavailableWithoutError: [Bool]
     }
 
-    let inputResetRevisions: [UInt]
+    let inputRevisions: [InputRevision]
     let value: Availability<Output>
     let reportErrors: @MainActor () -> ErrorReport
 }
@@ -97,7 +97,7 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     /// Whether any composition load is still waiting for its sources.
     public var isLoading: Bool { activeLoads > 0 }
 
-    private(set) var resetRevision: UInt = 0
+    private(set) var inputRevision = InputRevision()
     private var publishedValue: Availability<Output> = .unavailable
     private(set) var underlyingErrors: [any Error] = []
     private var currentError: (any Error)?
@@ -105,7 +105,7 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     @ObservationIgnored private let evaluate: @MainActor () -> CompositionEvaluation<Output>
     @ObservationIgnored private let loadSources: [any LoadableSource]
     @ObservationIgnored private var subscribers: [UUID: AsyncStream<Element>.Continuation] = [:]
-    @ObservationIgnored private var previousInputResetRevisions: [UInt] = []
+    @ObservationIgnored private var previousInputRevisions: [InputRevision] = []
     @ObservationIgnored private var previousUnavailableInputs: [Bool] = []
     @ObservationIgnored private let observation = ObservationSubscription()
     @ObservationIgnored private let errorObservation = ObservationSubscription()
@@ -156,13 +156,17 @@ public final class Composition<Output: Sendable>: AsyncSequence {
         reportErrors = state.reportErrors
         let unavailableInputs = recomputeErrors()
         publishedValue = state.value
-        let invalidated = zip(state.inputResetRevisions, previousInputResetRevisions).contains { $0 != $1 }
+        let revisions = zip(state.inputRevisions, previousInputRevisions)
+        if revisions.contains(where: { $0.refresh != $1.refresh }) {
+            inputRevision.refresh &+= 1
+        }
+        let invalidated = revisions.contains { $0.reset != $1.reset }
             || zip(unavailableInputs, previousUnavailableInputs).contains { $0 && !$1 }
-        previousInputResetRevisions = state.inputResetRevisions
+        previousInputRevisions = state.inputRevisions
         previousUnavailableInputs = unavailableInputs
         let update = latest
         if invalidated || (!wasIdle && update.isIdle) {
-            resetRevision &+= 1
+            inputRevision.reset &+= 1
         }
         if invalidated, !wasIdle, !update.isIdle {
             yieldToSubscribers(.init(value: .unavailable))
@@ -238,7 +242,7 @@ final class BucketObservationLifetime: Sendable {
 }
 
 
-extension Composition: UpdateSource, LoadableSource, CompositionResetSource {}
+extension Composition: UpdateSource, LoadableSource, CompositionRevisionSource {}
 
 public extension Composition {
     /// Creates a live, observable and asynchronously iterable snapshot composition.
@@ -271,11 +275,11 @@ public extension Composition {
         }
         self.init(loadSources: loadSources) {
             let states = (repeat (each inputs).read())
-            var inputResetRevisions: [UInt] = []
+            var inputRevisions: [InputRevision] = []
             var inputAvailability: [Bool] = []
             var reports: [@MainActor () -> [any Error]] = []
             for state in repeat each states {
-                inputResetRevisions.append(state.resetRevision)
+                inputRevisions.append(state.revision)
                 inputAvailability.append(state.value.isAvailable)
                 reports.append(state.errors)
             }
@@ -291,7 +295,7 @@ public extension Composition {
                     transformError = error
                 }
             }
-            return .init(inputResetRevisions: inputResetRevisions, value: value) {
+            return .init(inputRevisions: inputRevisions, value: value) {
                 let inputErrors = reports.map { $0() }
                 var errors = inputErrors.flatMap { $0 }
                 if let transformError { errors.append(transformError) }

@@ -23,95 +23,95 @@
 /// Reserves local reads and writes in bucket-call order. The task chain, rather
 /// than actor isolation alone, keeps suspended source operations serialized.
 @MainActor
-final class LocalPersistenceCoordinator<Space: ContinuumKeySpace> {
-    private let access: LocalSource<Space>.Access
+final class LocalPersistenceCoordinator<Snapshot: Sendable> {
+    private let readStored: @Sendable () async throws -> Availability<Snapshot>
+    private let writeStored: @Sendable (Availability<Snapshot>) async throws -> Availability<Snapshot>
     private let logIdentity: BucketLogIdentity
-    private let keySpace: Space
+    private let count: @Sendable (Snapshot) -> Int
     private var tail: Task<Void, Never>?
 
-    init(access: LocalSource<Space>.Access, keySpace: Space, logIdentity: BucketLogIdentity) {
-        self.access = access
-        self.keySpace = keySpace
+    init(
+        access: LocalSource<Snapshot>.Access,
+        normalize: @escaping @Sendable (Snapshot) -> Snapshot,
+        count: @escaping @Sendable (Snapshot) -> Int,
+        logIdentity: BucketLogIdentity
+    ) {
+        readStored = access.read
+        writeStored = { proposed in
+            let stored = try await access.write(proposed)
+            guard stored.isAvailable == proposed.isAvailable else {
+                throw ContinuumError.inconsistentStoredAvailability(namespace: logIdentity.namespace)
+            }
+            return stored.map(normalize)
+        }
+        self.count = count
         self.logIdentity = logIdentity
     }
 
+    // Reserving a write in the serial I/O queue commits the operation to
+    // finishing it. Resume superseding work on the main actor after the writer
+    // has returned to its caller for synchronous publication.
+    private var writes = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    var isCommitting: Bool { writes > 0 }
+
+    func waitForCommit() async {
+        while isCommitting {
+            await withCheckedContinuation { waiters.append($0) }
+        }
+    }
+
+    enum WritePurpose {
+        case snapshot, page, rollback
+    }
+
+    @discardableResult
     func persist(
-        _ snapshot: Availability<Space.Snapshot>,
-        restoring: Bool = false
-    ) async throws {
-        let write = access.write
+        _ snapshot: Availability<Snapshot>,
+        purpose: WritePurpose = .snapshot
+    ) async throws -> Availability<Snapshot> {
+        writes += 1
+        defer {
+            writes -= 1
+            if !isCommitting {
+                for waiter in waiters { waiter.resume() }
+                waiters.removeAll()
+            }
+        }
+        let write = writeStored
+        let read = readStored
         let logIdentity = logIdentity
-        try await enqueue(ignoringCancellation: restoring) {
+        return try await enqueue(ignoringCancellation: purpose == .rollback) {
+            let previous = purpose == .page ? try await read() : nil
+            try Task.checkCancellation()
             continuumDebug(.persistenceStarted(logIdentity, destinations: 1))
-            try await write(snapshot)
-            try Task.checkCancellation()
-            continuumDebug(.persistenceCompleted(logIdentity, destinations: 1))
-        }
-    }
-
-    // Custom storage needs to finish its write first. Memory can commit in
-    // the same main-actor turn as publication, after the caller checks ownership.
-    func persistBeforePublication(_ snapshot: Space.Snapshot) async throws {
-        if access.memory == nil {
-            try await persist(.available(snapshot))
-        }
-    }
-
-    // Keep the write, publication, and any rollback in one place in the I/O queue.
-    // An opposite page request can cancel the write while the source is suspended.
-    func persistPage(
-        _ snapshot: Space.Snapshot,
-        publish: @escaping @MainActor @Sendable () throws -> Void
-    ) async throws {
-        if access.memory != nil {
-            try publish()
-            return
-        }
-
-        let access = access
-        let logIdentity = logIdentity
-        try await enqueue {
-            let previous = try await access.read()
-            try Task.checkCancellation()
             do {
-                continuumDebug(.persistenceStarted(logIdentity, destinations: 1))
-                try await access.write(.available(snapshot))
+                let stored = try await write(snapshot)
                 try Task.checkCancellation()
                 continuumDebug(.persistenceCompleted(logIdentity, destinations: 1))
-                try await publish()
+                return stored
             } catch {
-                // The cancelled write may already have reached the store.
-                // Restore it before another queued operation reads or writes.
-                let rollback = Task { @concurrent in try await access.write(previous) }
-                if case .failure(let error) = await rollback.result {
-                    continuumDebug(.operationFailed(logIdentity, operation: "page-rollback", error: error))
+                if let previous {
+                    do { _ = try await write(previous) } catch {
+                        continuumDebug(.operationFailed(logIdentity, operation: "page-rollback", error: error))
+                    }
                 }
                 throw error
             }
         }
     }
 
-    func persistWithPublication(_ snapshot: Space.Snapshot) {
-        guard let memory = access.memory else { return }
-        continuumDebug(.persistenceStarted(logIdentity, destinations: 1))
-        memory.withLock { $0 = .available(snapshot) }
-        continuumDebug(.persistenceCompleted(logIdentity, destinations: 1))
-    }
-
-    var inMemorySnapshot: Availability<Space.Snapshot> {
-        access.memory?.withLock { $0 } ?? .unavailable
-    }
-
-    func read() async throws -> Availability<Space.Snapshot> {
+    func read() async throws -> Availability<Snapshot> {
         let logIdentity = logIdentity
-        let keySpace = keySpace
-        let read = access.read
+        let count = count
+        let read = readStored
         return try await enqueue {
             continuumDebug(.localSourceStarted(logIdentity, index: 1, total: 1))
             let snapshot = try await read()
             try Task.checkCancellation()
             if case .available(let snapshot) = snapshot {
-                continuumDebug(.localSourceHit(logIdentity, index: 1, count: keySpace.values(in: snapshot).count))
+                continuumDebug(.localSourceHit(logIdentity, index: 1, count: count(snapshot)))
             } else {
                 continuumDebug(.localSourceMissed(logIdentity, index: 1))
             }

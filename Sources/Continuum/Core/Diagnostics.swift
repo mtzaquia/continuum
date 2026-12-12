@@ -58,29 +58,25 @@ nonisolated public enum Continuum {
 
 nonisolated struct BucketLogIdentity: Equatable, Sendable {
     let namespace: String
-    let version: Int
     let instanceID: String
 
     init(
         namespace: String,
-        version: Int,
         instanceID: String = ContinuumLogContext.makeIdentifier()
     ) {
         self.namespace = namespace
-        self.version = version
         self.instanceID = instanceID
     }
 
     var rendered: String {
         """
         bucket="\(continuumEscaped(namespace))" \
-        version=\(version) instance=\(continuumShortIdentifier(instanceID))
+        instance=\(continuumShortIdentifier(instanceID))
         """
     }
 }
 
 nonisolated enum BucketMutationKind: String, Sendable {
-    case loadEntry = "load-entry"
     case mutate
     case resetLocal = "reset-local"
 }

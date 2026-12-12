@@ -4,22 +4,22 @@ The pagination mode determines how `RemoteSource` applies a page. The source's t
 
 | Mode | Snapshot behavior | Navigation |
 | --- | --- | --- |
-| `.appending` | Accumulate pages. This is the default for array pages. | `hasNextPage` and `loadNext()` |
-| `.replacing` | Show one page at a time. | `hasNextPage`, `loadNext()`, `hasPreviousPage`, and `loadPrevious()` |
+| `.appending` | Accumulate pages. This is the default for array pages. | `pagination.hasNextPage` and `loadNext()` |
+| `.replacing` | Show one page at a time. | `pagination.hasNextPage`, `loadNext()`, `pagination.hasPreviousPage`, and `loadPrevious()` |
 
 ## Start or restart navigation
 
-A successful full remote load replaces the snapshot with the first page and establishes new cursors. Use `load(using: .remote)` to force a restart. A plain `load()` can reuse cached data and keep the current cursors.
+A successful full remote load replaces the snapshot with the first page and establishes new cursors. Use `load(using: .remote)` to restart from the first page. It joins an active first-page fetch and supersedes a subsequent page fetch. A local read cannot change the collection under an active page request. A plain `load()` can reuse cached data and keep the current cursors.
 
 A local cache hit alone does not establish remote navigation. Until a remote first page succeeds, a navigation request throws `initialPageNotLoaded` directly to the caller. The current snapshot and load error remain in place.
 
 ## Append pages to a list
 
-Give the source a first-page closure and a `page:` closure. For an indexed bucket with an entry endpoint, add `loadEntry:` before `page:`. [Load an indexed entry](loading.md#load-one-indexed-entry)
+Give the source a first-page closure and a `page:` closure.
 
 ```swift
-let posts = Bucket(
-  IndexedKey<Post.ID, Post>("posts"),
+let posts = IndexedBucket(
+  id: \Post.id,
   remote: RemoteSource {
     let page = try await client.posts(after: nil)
     return Page(values: page.posts, next: page.nextCursor)
@@ -30,7 +30,7 @@ let posts = Bucket(
 )
 
 try await posts.load(using: .remote)
-if posts.hasNextPage {
+if posts.pagination.hasNextPage {
   try await posts.loadNext()
 }
 ```
@@ -42,8 +42,8 @@ Subsequent pages append entries. An appending source uses the next cursor and ig
 Use `.replacing` for a dashboard that displays one page, including any page-specific metadata. Return `next` and `previous` cursors for the available directions. The `page:` closure receives the cursor for either direction.
 
 ```swift
-let dashboard = Bucket(
-  Key<Dashboard>("dashboard"),
+let dashboard = ValueBucket(
+  Dashboard.self,
   remote: RemoteSource(pagination: .replacing) {
     let page = try await client.dashboard()
     return Page(value: page.dashboard, next: page.nextCursor, previous: page.previousCursor)
@@ -54,10 +54,10 @@ let dashboard = Bucket(
 )
 
 try await dashboard.load()
-if dashboard.hasNextPage {
+if dashboard.pagination.hasNextPage {
   try await dashboard.loadNext()
 }
-if dashboard.hasPreviousPage {
+if dashboard.pagination.hasPreviousPage {
   try await dashboard.loadPrevious()
 }
 ```
@@ -69,8 +69,8 @@ Each successful request replaces the snapshot and both links. With either pagina
 Pass a writable key path to update one field in a value-semantic snapshot. The first page establishes the entire snapshot. Subsequent requests still return `Page` values containing the parent snapshot, but the bucket takes only the selected field from those pages and keeps the current sibling values.
 
 ```swift
-let workflow = Bucket(
-  Key<Workflow>("workflow"),
+let workflow = ValueBucket(
+  Workflow.self,
   remote: RemoteSource(pagination: .appending(\.runs)) {
     let page = try await client.workflow(after: nil)
     return Page(value: page.workflow, next: page.nextCursor)
@@ -87,7 +87,7 @@ Use `.replacing(\.runs)` to show one page of runs at a time while preserving the
 
 ## Observe and retry
 
-Paginated buckets expose `pagination.isLoading` and `pagination.hasNextPage`. Replacing buckets also expose `pagination.hasPreviousPage`. Use the bucket's direction-specific loading properties when each control needs its own progress indicator.
+Use `bucket.pagination.isLoadingNextPage` for the next-page control and `bucket.pagination.hasNextPage` for cursor availability. Replacing buckets also expose `isLoadingPreviousPage` and `hasPreviousPage` under `pagination`. Combine the two directional loading flags with `||` for a shared indicator. Only full snapshot loads and refreshes set `bucket.isLoading`.
 
 A failed page fetch or write keeps the current snapshot and cursors. Read the failure through `error` and retry by requesting the same direction. [Loading state](loading.md#read-loading-state)
 

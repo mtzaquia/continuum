@@ -15,7 +15,7 @@ enum Failure: Error { case test, edit }
 struct IntegrationTests {
     @MainActor @Test func directBucketBinding() async throws {
         let remote = FirstSnapshot()
-        let bucket = Bucket(Key<Int>("ensemble.direct"), remote: RemoteSource { try await remote.load() })
+        let bucket = ValueBucket(Int.self, remote: RemoteSource { try await remote.load() })
         let model = Consumer(bucket) { _ = try? await bucket.load(using: .remote) }
         let data = model.data
         var received = model.updates.makeAsyncIterator()
@@ -82,8 +82,8 @@ struct IntegrationTests {
     }
 
     @MainActor @Test func retainedBucketInComposition() async throws {
-        let bucket = Bucket(
-            Key<Int>("ensemble.required"),
+        let bucket = ValueBucket(
+            Int.self,
             local: .inMemory(initialValue: .available(7)),
             remote: RemoteSource { throw Failure.test }
         )
@@ -117,16 +117,10 @@ struct IntegrationTests {
 
     @MainActor @Test func relationshipResetFailureAndRetry() async throws {
         let service = RelationshipService()
-        let names = Bucket(
-            IndexedKey<Int, NamedEntry>("ensemble.names"),
-            remote: RemoteSource {
-                [NamedEntry]()
-            } loadEntry: { id in NamedEntry(id: id, name: try await service.name(id)) }
-        )
-        let posts = Bucket(Key<[Int]>("ensemble.posts"), local: .inMemory(initialValue: .available([1])))
+        let posts = ValueBucket([Int].self, remote: RemoteSource { [1] })
         let child = Composition {
-            Input(posts).resolving(\.self, from: names)
-        } transform: { $0.related[1]?.name ?? "" }
+            Input(posts).resolving(\.self) { try await service.name($0) }
+        } transform: { $0.related[1] ?? "" }
         let composition = Composition { Input(child) } transform: { $0 }
         let model = Consumer(composition)
         let data = model.data
@@ -139,7 +133,7 @@ struct IntegrationTests {
         }
         if case .available("name-1") = data.latestValue {} else { Issue.record("Expected resolved name") }
 
-        try await names.reset()
+        try await posts.reset()
         while let update = await received.next() {
             if case .unavailable = update.value, update.error == nil { break }
         }
@@ -250,16 +244,13 @@ private actor RelationshipService {
     }
 }
 
-private nonisolated struct NamedEntry: Identifiable, Sendable { let id: Int; let name: String }
 
 extension IntegrationTests {
     @MainActor @Test func partitionRetryKeepsViewDataLoading() async throws {
         let remote = RetryRemote()
-        let buckets = PartitionedBucket(
-            Key<Int>("ensemble.partition.retry"),
-            partitionedBy: String.self,
-            remote: { _ in RemoteSource { try await remote.load() } }
-        )
+        let buckets = Partitioned { (_: String) in
+            ValueBucket(Int.self, remote: RemoteSource { try await remote.load() })
+        }
         let partition = buckets["selected"]
         let composition = Composition { Input(partition) } transform: { $0 }
 

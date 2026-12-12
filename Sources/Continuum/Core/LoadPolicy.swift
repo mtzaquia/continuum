@@ -20,29 +20,35 @@
 //  SOFTWARE.
 //
 
-/// Selects how a load reads a whole snapshot or one indexed entry.
-///
-/// Explicit snapshot policies require a remote source. Explicit entry
-/// policies require a remote entry loader.
+/// Selects how a bucket without a remote source loads its snapshot.
+public enum LocalLoadPolicy: Sendable {
+    /// Reuses a published snapshot. Reads storage when none is available.
+    case automatic
+
+    /// Reads the local source even when a snapshot is already available.
+    case local
+}
+
+/// Selects how a bucket with a remote source loads its snapshot.
 public enum LoadPolicy: Sendable {
-    /// Default policy. Snapshot loads read the local source and fetch remotely
-    /// on a miss or when validation is due, if a remote source exists.
-    /// Entry loads check the published snapshot, local storage, and `loadEntry:` in order.
+    /// Reuses a fresh snapshot and refreshes a stale one remotely.
+    /// Without a snapshot, reads local storage before fetching remotely on a miss
+    /// or when validation is due.
     case automatic
 
     /// Reads the local source. A published snapshot miss resets the bucket's result.
-    /// An absent entry throws `ContinuumError.missingLocalData`.
     case local
 
-    /// Loads directly from remote. Supersedes active snapshot reads or a
-    /// pending entry fetch for the same ID.
+    /// Joins a remote snapshot fetch or starts one, superseding an active page fetch.
+    /// A snapshot already committing finishes before a new fetch begins.
     case remote
 }
 
 /// Selects how a composition loads its participating inputs.
+///
+/// Relationship resolvers run independently of this policy, even for local loads.
 public enum CompositionLoadPolicy: Sendable {
-    /// Reads local data and refreshes remotely when data is missing or stale
-    /// and the input has a remote source.
+    /// Reuses fresh snapshots and lets each input load missing or stale data.
     case automatic
 
     /// Reads local data only, regardless of freshness.

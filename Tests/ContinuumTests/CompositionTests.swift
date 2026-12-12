@@ -6,7 +6,7 @@ import Testing
 struct CompositionTests {
     @Test("Composition load publishes changed input before returning and leaves a cache hit alone")
     func loadObservesOnlyChangedInputs() async {
-        let bucket = Bucket(Key<Int>("composition.cached-transform"), local: .inMemory(initialValue: .available(2)))
+        let bucket = ValueBucket(Int.self, local: .inMemory(initialValue: .available(2)))
         var transforms = 0
         let composition = Composition { Input(bucket) } transform: { value in
             transforms += 1
@@ -24,16 +24,17 @@ struct CompositionTests {
 
     @Test("Concrete bucket values, partitions and observable values reach the transform")
     func concreteInputs() async throws {
-        let user = Bucket(Key<String>("composition.user"), local: LocalSource.testStore { "Sam" })
-        let favorites = Bucket(
-            IndexedKey<Int, Favorite>("composition.favorites", indexedBy: \.id),
+        let user = ValueBucket(String.self, local: LocalSource.testStore { "Sam" })
+        let favorites = IndexedBucket(
+            id: \Favorite.id,
             local: LocalSource.testStore { [Favorite(id: 1)] }
         )
-        let partitioned = PartitionedBucket(
-            Key<Int>("composition.partition"),
-            partitionedBy: String.self,
-            local: { _ in LocalSource.testStore { 42 } }
-        )
+        let partitioned = Partitioned { (_: String) in
+            ValueBucket(
+                Int.self,
+                local: LocalSource.testStore { 42 }
+            )
+        }
         let preferences = Preferences()
         try await user.load()
         try await partitioned["selected"].load()
@@ -244,25 +245,24 @@ struct CompositionTests {
           arguments: [CompositionLoadPolicy.automatic, .local, .remoteWhenAvailable])
     func automaticBucketLoading(policy: CompositionLoadPolicy) async {
         let calls = LocalLoadCalls()
-        let bucket = Bucket(
-            Key<Int>("composition.auto"),
+        let bucket = ValueBucket(
+            Int.self,
             local: LocalSource.testStore {
                 await calls.record("bucket")
                 return 1
             },
             remote: RemoteSource { 2 }
         )
-        let partitioned = PartitionedBucket(
-            Key<String>("composition.auto.partition"),
-            partitionedBy: String.self,
-            local: { key in
-                LocalSource.testStore {
+        let partitioned = Partitioned { (key: String) in
+            ValueBucket(
+                String.self,
+                local: LocalSource.testStore {
                     await calls.record(key)
                     return "local-\(key)"
-                }
-            },
-            remote: { key in RemoteSource { "remote-\(key)" } }
-        )
+                },
+                remote: RemoteSource { "remote-\(key)" }
+            )
+        }
         let composition = Composition {
             Input(bucket)
             Input(partitioned["selected"]).optional()
@@ -281,13 +281,13 @@ struct CompositionTests {
 
     @Test("Remote-when-available loads local-only inputs and leaves local misses unavailable")
     func mixedInputsLoadUsingAvailableSources() async {
-        let local = Bucket(Key<Int>("composition.mixed.local"), local: LocalSource.testStore { 1 })
-        let remote = Bucket(
-            Key<Int>("composition.mixed.remote"),
+        let local = ValueBucket(Int.self, local: LocalSource.testStore { 1 })
+        let remote = ValueBucket(
+            Int.self,
             local: .inMemory(initialValue: .available(10)),
             remote: RemoteSource { 2 }
         )
-        let missing = Bucket(Key<Int>("composition.mixed.missing"))
+        let missing = ValueBucket(Int.self)
         let composition = Composition {
             Input(local)
             Input(remote)
@@ -365,8 +365,8 @@ struct CompositionTests {
 
     @Test("Bucket loading errors recover when the bucket succeeds outside the composition")
     func bucketLoadRecovery() async throws {
-        let bucket = Bucket(
-            Key<Int>("composition.recovery"),
+        let bucket = ValueBucket(
+            Int.self,
             local: LocalSource.testStore { 5 },
             remote: RemoteSource { throw TestError.failed }
         )
@@ -389,14 +389,15 @@ struct CompositionTests {
 
     @Test("A failed partition refresh retains its value alongside an observation-only bucket")
     func retainedPartitionAfterCompositionLoad() async throws {
-        let bucket = PartitionedBucket(
-            Key<Int>("composition.partition"),
-            partitionedBy: String.self,
-            local: { _ in LocalSource.testStore { 10 } },
-            remote: { _ in RemoteSource { throw TestError.failed } }
-        )
+        let bucket = Partitioned { (_: String) in
+            ValueBucket(
+                Int.self,
+                local: LocalSource.testStore { 10 },
+                remote: RemoteSource { throw TestError.failed }
+            )
+        }
         let partition = bucket["selected"]
-        let sibling = Bucket(Key<Int>("composition.sibling"), local: LocalSource.testStore { 1 })
+        let sibling = ValueBucket(Int.self, local: LocalSource.testStore { 1 })
         try await partition.load()
         try await sibling.load()
         let composition = Composition {
@@ -523,7 +524,7 @@ struct CompositionTests {
 
     @Test("Optional-valued snapshots flatten only when the dependency is optional")
     func flattenedOptional() async throws {
-        let bucket = Bucket(Key<Int?>("composition.optional-value"), local: LocalSource.availabilityFixture { .available(nil) })
+        let bucket = ValueBucket(Int?.self, local: LocalSource.availabilityFixture { .available(nil) })
         let descriptor = Input(bucket).optional()
         // Infer the overload first, then verify its exact type without context.
         let _: Input<Int?> = descriptor
@@ -719,7 +720,7 @@ struct CompositionTests {
 
     @Test("A bucket still loads through the public source contract")
     func bucketAsUpdateSource() async {
-        let bucket = Bucket(Key<Int>("composition.erased-bucket"), remote: RemoteSource { 5 })
+        let bucket = ValueBucket(Int.self, remote: RemoteSource { 5 })
         let source: any UpdateSource<Int> = bucket
 
         await source.loadForComposition(using: .remoteWhenAvailable)
@@ -730,23 +731,22 @@ struct CompositionTests {
     func sharedBucketLoading() async {
         let bucketCalls = LocalLoadCalls()
         let partitionCalls = LocalLoadCalls()
-        let bucket = Bucket(
-            Key<Int>("composition.shared-bucket"),
+        let bucket = ValueBucket(
+            Int.self,
             remote: RemoteSource {
                 await bucketCalls.record("bucket")
                 return 3
             }
         )
-        let partitions = PartitionedBucket(
-            Key<Int>("composition.shared-partition"),
-            partitionedBy: String.self,
-            remote: { key in
-                RemoteSource {
+        let partitions = Partitioned { (key: String) in
+            ValueBucket(
+                Int.self,
+                remote: RemoteSource {
                     await partitionCalls.record(key)
                     return 4
                 }
-            }
-        )
+            )
+        }
         let selected = partitions["selected"]
         let other = partitions["other"]
         let child = Composition {
@@ -816,12 +816,13 @@ struct CompositionTests {
 
     @Test("Buckets, partitions and compositions share observable outcomes and direct iteration")
     func uniformSources() async throws {
-        let bucket = Bucket(Key<Int>("uniform.bucket"), local: LocalSource.testStore { 3 })
-        let partitions = PartitionedBucket(
-            Key<Int>("uniform.partition"),
-            partitionedBy: String.self,
-            local: { _ in LocalSource.testStore { 4 } }
-        )
+        let bucket = ValueBucket(Int.self, local: LocalSource.testStore { 3 })
+        let partitions = Partitioned { (_: String) in
+            ValueBucket(
+                Int.self,
+                local: LocalSource.testStore { 4 }
+            )
+        }
         let partition = partitions["one"]
         #expect(isReset(bucket.latest))
         #expect(isReset(partition.latest))
@@ -841,22 +842,23 @@ struct CompositionTests {
 
     @Test("Every built-in update source exposes an observable latest outcome")
     func builtInSourceObservation() async throws {
-        let bucket = Bucket(Key<Int>("uniform.observed-bucket"), local: LocalSource.testStore { 1 })
+        let bucket = ValueBucket(Int.self, local: LocalSource.testStore { 1 })
         #expect(try await observesSourceChange(bucket) {
             try await bucket.load()
         })
 
-        let partitions = PartitionedBucket(
-            Key<Int>("uniform.observed-partition"),
-            partitionedBy: String.self,
-            local: { _ in LocalSource.testStore { 2 } }
-        )
+        let partitions = Partitioned { (_: String) in
+            ValueBucket(
+                Int.self,
+                local: LocalSource.testStore { 2 }
+            )
+        }
         let partition = partitions["one"]
         #expect(try await observesSourceChange(partition) {
             try await partition.load()
         })
 
-        let root = Bucket(Key<Int>("uniform.observed-composition"), local: LocalSource.testStore { 3 })
+        let root = ValueBucket(Int.self, local: LocalSource.testStore { 3 })
         let composition = Composition { Input(root) } transform: { $0 + 1 }
         #expect(try await observesSourceChange(composition) {
             try await root.load()
@@ -865,7 +867,7 @@ struct CompositionTests {
 
     @Test("Direct bucket iteration stays silent initially, emits resets and recovers")
     func directBucketReset() async throws {
-        let bucket = Bucket(Key<Int>("uniform.reset"), local: LocalSource.testStore { 1 }, remote: RemoteSource { 2 })
+        let bucket = ValueBucket(Int.self, local: LocalSource.testStore { 1 }, remote: RemoteSource { 2 })
         let first = Task { try await firstUpdate(bucket) }
         for _ in 0..<10 { await Task.yield() }
         try await bucket.load()
@@ -881,8 +883,8 @@ struct CompositionTests {
 
     @Test("A failed refresh emits one paired update without publishing a value change")
     func directBucketFailure() async throws {
-        let bucket = Bucket(
-            Key<Int>("uniform.failure"),
+        let bucket = ValueBucket(
+            Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: RemoteSource { throw TestError.failed }
         )
@@ -919,8 +921,8 @@ struct CompositionTests {
 
     @Test("A built-in input error reaches a composition once without rerunning its transform")
     func bucketErrorAppearsOnce() async throws {
-        let bucket = Bucket(
-            Key<Int>("composition.single-error"),
+        let bucket = ValueBucket(
+            Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: RemoteSource { throw TestError.failed }
         )
@@ -943,7 +945,7 @@ struct CompositionTests {
 
     @Test("Direct bucket subscribers cancel independently")
     func directSubscribers() async throws {
-        let bucket = Bucket(Key<Int>("uniform.subscribers"), local: LocalSource.testStore { 1 })
+        let bucket = ValueBucket(Int.self, local: LocalSource.testStore { 1 })
         try await bucket.load()
         var other = bucket.makeAsyncIterator()
         #expect(success(await other.next()) == 1)
@@ -964,7 +966,7 @@ struct CompositionTests {
 
     @Test("Releasing a direct iterator releases its retained bucket")
     func directIteratorLifetime() async throws {
-        var bucket: ValueBucket<Int, RemoteKind.None>? = Bucket(Key<Int>("uniform.lifetime"), local: LocalSource.testStore { 1 })
+        var bucket: DirectValueBucket<Int, RemoteKind.None>? = ValueBucket(Int.self, local: LocalSource.testStore { 1 })
         try await bucket?.load()
         weak var weakBucket = bucket
         var iterator = bucket?.makeAsyncIterator()

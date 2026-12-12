@@ -1,12 +1,20 @@
 # Persist snapshots locally
 
-Omit `local:` for an independent in-memory store per bucket or partition. Pass a `LocalSource { … } persist: { … }` as `local:` to use your own store. Snapshot loads use that store. The bucket's published snapshot serves observation and supplies the input to local mutation edits.
+The local source determines the committed snapshot. A remote source supplies new data and, for paginated loads, the cursors. The bucket publishes the result of the local write. For example, if the store sorts a page, the next page builds on that sorted collection.
 
-`LocalSource.inMemory(initialValue: .available(value))` normalizes, stores, and publishes the seed at construction. An omitted seed leaves the bucket unavailable. Reset clears the seed along with later writes.
+Omit `local:` to use each bucket’s published snapshot as its in-memory store. Pass a `LocalSource { … } persist: { … }` as `local:` to use your own store.
+
+`LocalSource.inMemory(initialValue: .available(value))` normalizes and publishes the seed at construction. An omitted seed leaves the bucket unavailable. Reset clears the seed along with later writes.
+
+Use `load(using: .local)` after another writer changes the store. A fresh `load()` reuses the publication without invoking your read closure. [Load policies](loading.md#select-a-load-policy)
+
+## Return the stored snapshot
+
+When a store transforms its input, return the value that a subsequent read would produce. If the database supports it, write and retrieve the result in one transaction. Continuum uses this result directly without issuing a second read.
 
 ```swift
-let posts = Bucket(
-  IndexedKey<Post.ID, Post>("posts"),
+let posts = IndexedBucket(
+  id: \Post.id,
   local: LocalSource {
     if let posts = try await database.posts() {
       return .available(posts)
@@ -14,27 +22,49 @@ let posts = Bucket(
     return .unavailable
   } persist: { snapshot in
     switch snapshot {
-    case .available(let posts): try await database.replacePosts(with: posts)
-    case .unavailable: try await database.clearPosts()
+    case .available(let posts):
+      let stored = try await database.replaceAndFetchPosts(posts)
+      return .available(stored)
+    case .unavailable:
+      try await database.clearPosts()
+      return .unavailable
     }
   },
   remote: RemoteSource { try await client.posts() }
 )
 ```
 
-Use `.unavailable` for absence and `.available([])` for a stored empty collection. With an optional payload, `.available(nil)` is a stored value. The write replaces the entire normalized snapshot and clears storage on `.unavailable`. A successful write should be visible to subsequent reads.
+Every `persist:` closure returns the committed snapshot. If the store saves its input unchanged, return the input after the write succeeds.
+
+```swift
+let local = LocalSource<[Post]> {
+  try await cache.load()
+} persist: { snapshot in
+  try await cache.save(snapshot)
+  return snapshot
+}
+```
+
+Use `.unavailable` for absence and `.available([])` for a stored empty collection, including when a filter removes every item. With an optional payload, `.available(nil)` is a stored value. A replacement must return an available snapshot and a clear must return `.unavailable`. A mismatch raises `ContinuumError.inconsistentStoredAvailability`. Indexed buckets apply their usual duplicate-ID rule to the result.
 
 ## Know when writes happen
 
+In memory, publishing a snapshot completes the write. The following order applies to custom stores.
+
 | Operation | Order |
 | --- | --- |
-| Remote load or page navigation | Persist the complete normalized snapshot, then publish it. |
-| Remote entry lookup for a stored member | Replace the matching entry in storage. Update the published entry if the published snapshot also contains it. |
-| Optimistic edit | Publish and persist before calling the endpoint. A failed write throws before the endpoint starts. |
-| Mutation acknowledgment | Keep the optimistic snapshot and its existing write. |
-| Confirmed mutation edit | Publish the confirmed snapshot, then persist it. A remote-first edit reaches this step after the endpoint succeeds. If the write fails while the mutation owns the snapshot, return `.completedWithPersistenceFailure(error)`. |
+| Remote load or page navigation | Persist the complete normalized snapshot, then publish the write result. |
+| Optimistic edit | Show the edit immediately, then adopt the stored result before calling the endpoint. A failed write throws before the endpoint starts. |
+| Mutation acknowledgment | Keep the stored result of the optimistic edit. |
+| Confirmed mutation edit | Show the server confirmation while writing it, then adopt the stored result. If the write fails while the mutation owns the snapshot, return `.completedWithPersistenceFailure(error)`. |
 | `reset()` | Clear the publication and pagination, then persist `.unavailable`. |
 
 If an unconfirmed mutation or reset fails while it still owns the snapshot, Continuum restores the prior publication and attempts to restore storage. If a confirmed write fails, the confirmed state stays published, including when the confirmation cleared the snapshot. Automatic loads reuse that state unless remote validation is due. Explicit local snapshot loads still read storage while the confirmed state stays published. A successful snapshot write or reset lets local loads publish again. [Mutation results](remote-mutations.md#handle-mutation-results)
 
-Local reads and writes are serialized per bucket across suspension points. Each backing store must coordinate writes from different buckets or other callers. [Operation ordering and page rollback](operation-ordering.md#finish-persistence-in-order)
+When a mutation already displays the stored result, Continuum skips a second observation notification if the snapshots compare equal. For values without `Equatable` conformance, observers may receive the stored result as another update.
+
+## Commit ordering
+
+Suppose the bucket displays 9 and a refresh starts writing 1. A second forced refresh waits for the first write to finish and publish 1. If the second refresh fails, the bucket keeps 1 and reports the failure. Reopening the same store also gives 1.
+
+The commit starts when the bucket reserves a write in its local I/O queue. Later operations that would supersede it wait for the outcome. A forced refresh still skips local reads. The store is responsible for making its writes atomic and coordinating other buckets or external writers. [Operation ordering and page rollback](operation-ordering.md#finish-persistence-in-order)

@@ -4,153 +4,193 @@ import Testing
 
 @Suite("Relationship inputs", .timeLimit(.minutes(1)))
 struct RelationshipInputTests {
-    @Test("Remote-when-available can resolve an optional relationship from a local-only partition")
-    func resolvesFromLocalPartition() async throws {
-        let posts = Bucket(
-            Key<[Post]>("relationship.local.posts"),
-            local: LocalSource.testStore { [Post(authorID: 1)] },
+    @Test("Local policy loads only the root from storage and still waits for the resolver")
+    func localRoot() async throws {
+        let lookups = EntryLookups()
+        let posts = ValueBucket(
+            [Post].self,
+            local: LocalSource.testStore { [Post(authorID: 2), Post(authorID: 2)] },
             remote: RemoteSource { throw LookupFailure.offline }
         )
-        let authors = PartitionedBucket(
-            IndexedKey<Int, Author>("relationship.local.authors"),
-            partitionedBy: Int.self,
-            local: { _ in LocalSource.testStore { [Author(id: 1, name: "Local")] } }
-        )[0]
-        try await posts.load()
-
-        let includeAuthors = true
         let screen = Composition {
-            if includeAuthors {
-                Input(posts, loads: false).resolving(\.authorID, from: authors)
-            }
-        } transform: { (resolved: ResolvedSnapshot<Post, Int, Author>?) in
-            resolved?.related[1]?.name
-        }
+            Input(posts).resolving(\.authorID) { try await lookups.load($0) }
+        } transform: { pair in pair.related[2]?.name ?? "" }
 
-        await screen.load(using: .remoteWhenAvailable)
-        #expect(snapshot(screen.latest) == "Local")
+        let load = Task { await screen.load(using: .local) }
+        await lookups.waitForCalls(1)
+        #expect(screen.isLoading)
+        await lookups.finish(2, with: .success("Two"))
+        await load.value
+        #expect(screen.latest.value == .available("Two"))
         #expect(screen.error == nil)
-        #expect(posts.error == nil)
+        #expect(await lookups.calls == [2])
     }
 
-    @Test("A missing related entry requires an entry loader")
-    func missingEntryLoader() async throws {
-        let posts = Bucket(
-            Key<[Post]>("relationship.missing.posts"),
-            local: LocalSource.testStore { [Post(authorID: 2)] }
+    @Test("Pages and cache hits reuse IDs while full remote refreshes resolve them again")
+    func refresh() async throws {
+        let posts = ValueBucket(
+            [Int].self,
+            remote: RemoteSource { Page(values: [1], next: 1) }
+                nextPage: { (_: Int) in Page(values: [1, 2], next: nil) }
         )
-        let authors = Bucket(
-            IndexedKey<Int, Author>("relationship.missing.authors"),
-            local: LocalSource.testStore { [Author(id: 1, name: "Local")] }
-        )
-        try await authors.load()
+        var calls: [Int] = []
         let screen = Composition {
-            Input(posts).resolving(\.authorID, from: authors)
-        } transform: { $0 }
+            Input(posts).resolving(\.self) { id in
+                calls.append(id)
+                return calls.count
+            }
+        } transform: { pair in pair.root.compactMap { pair.related[$0] } }
 
         await screen.load()
-        let error = try #require(screen.error as? CompositionError)
-        guard case .missingLocalData? = error.errors.first as? ContinuumError else {
-            Issue.record("Expected a missing local entry error")
-            return
-        }
-        guard case .unavailable = screen.latest.value, screen.latest.error != nil else {
-            Issue.record("Expected the unresolved initial pair to fail")
-            return
-        }
-        #expect(authors.values.map(\.id) == [1])
+        #expect(screen.latest.value == .available([1]))
+        try await posts.loadNext()
+        await screen.load()
+        #expect(screen.latest.value == .available([1, 1, 2]))
+        #expect(calls == [1, 2])
+
+        await screen.load(using: .remoteWhenAvailable)
+        #expect(screen.latest.value == .available([3]))
+        try await posts.load(using: .remote)
+        await waitUntil { screen.latest.value == .available([4]) }
+        #expect(calls == [1, 2, 1, 1])
     }
 
-    @Test("Local composition loads resolve stored relationships without reaching remote", arguments: [false, true])
-    func resolvesRelationshipsLocally(stored: Bool) async {
-        let remoteCalls = RootLoads()
-        let posts = Bucket(
-            Key<[Post]>("relationship.local-only.posts"),
-            local: LocalSource.testStore { [Post(authorID: 2)] }
-        )
-        let authors = Bucket(
-            IndexedKey<Int, Author>("relationship.local-only.authors"),
-            local: LocalSource.testStore { stored ? [Author(id: 2, name: "Stored")] : nil },
-            remote: RemoteSource {
-                await remoteCalls.record()
-                return []
-            } loadEntry: { id in
-                await remoteCalls.record()
-                return Author(id: id, name: "Remote")
-            }
-        )
+    @Test("A failed refresh lookup retains the previous pair and an explicit retry can recover")
+    func refreshFailure() async throws {
+        let posts = ValueBucket([Int].self, remote: RemoteSource { [1] })
+        let derived = Composition { Input(posts) } transform: { $0 }
+        var attempts = 0
         let screen = Composition {
-            Input(posts).resolving(\.authorID, from: authors)
-        } transform: { (resolved: ResolvedSnapshot<Post, Int, Author>) in resolved.related[2]?.name }
+            Input(derived).resolving(\.self) { _ in
+                attempts += 1
+                if attempts == 2 { throw LookupFailure.offline }
+                return attempts
+            }
+        } transform: { $0.related[1] }
 
-        await screen.load(using: .local)
-        await Task.yield()
-
-        if stored {
-            #expect(snapshot(screen.latest) == "Stored")
-        } else if case .unavailable = screen.latest.value, screen.latest.error == nil {
-            // A missing entry leaves the required relationship unavailable.
-        } else {
-            Issue.record("Expected an unavailable relationship")
-        }
-        #expect(await remoteCalls.count == 0)
+        await screen.load()
+        #expect(screen.latest.value == .available(1))
+        await screen.load(using: .remoteWhenAvailable)
+        #expect(screen.latest.value == .available(1))
+        #expect((screen.error as? CompositionError)?.errors.first as? LookupFailure == .offline)
+        #expect(posts.error == nil)
+        await screen.load()
+        #expect(screen.latest.value == .available(3))
         #expect(screen.error == nil)
     }
 
-    @Test("A local miss after a related snapshot failure preserves resolved entries")
-    func localMissPreservesResolvedEntries() async throws {
-        let rootReads = RootLoads()
-        let entryLoads = RootLoads()
-        let posts = Bucket(
-            Key<[Post]>("relationship.retained.posts"),
-            local: LocalSource.testStore {
-                await rootReads.record()
-                let ids = await rootReads.count == 1 ? [1] : [1, 2]
-                return ids.map { Post(authorID: $0) }
-            }
-        )
-        let authors = Bucket(
-            IndexedKey<Int, Author>("relationship.retained.authors"),
-            remote: RemoteSource { throw LookupFailure.offline } loadEntry: { id in
-                await entryLoads.record()
-                return Author(id: id, name: "Author \(id)")
-            }
-        )
+    @Test("An observed root evicts removed IDs and resolves them again when reintroduced")
+    func evictsRemovedIDs() async throws {
+        let posts = ValueBucket([Int].self, local: .inMemory(initialValue: .available([1, 2])))
+        var calls: [Int] = []
         let screen = Composition {
-            Input(posts).resolving(\.authorID, from: authors)
+            Input(posts, loads: false).resolving(\.self) { id in
+                calls.append(id)
+                return id
+            }
         } transform: { $0.related.keys.sorted() }
 
         await screen.load()
-        try #require(snapshot(screen.latest) == [1])
-        await #expect(throws: LookupFailure.offline) { try await authors.load(using: .remote) }
-        #expect(!authors.isLoaded)
-
-        await screen.load(using: .local)
-        #expect(posts.value.map { $0.map(\.authorID) } == .available([1, 2]))
-        #expect(snapshot(screen.latest) == [1])
-        #expect(screen.error == nil)
-        #expect(await entryLoads.count == 1)
-
+        #expect(screen.latest.value == .available([1, 2]))
+        try await posts.mutate { try await $0.update { _ in .available([2]) } }
+        await waitUntil { screen.latest.value == .available([2]) }
+        try await posts.mutate { try await $0.update { _ in .available([1, 2]) } }
         await screen.load()
-        #expect(snapshot(screen.latest) == [1, 2])
-        #expect(await entryLoads.count == 2)
+        #expect(screen.latest.value == .available([1, 2]))
+        #expect(calls.sorted() == [1, 1, 2])
+        try await posts.reset()
+        await waitUntil { !screen.latest.value.isAvailable }
+        #expect(screen.error == nil)
+    }
+
+    @Test("Cancelling one waiter leaves shared lookups active")
+    func cancellation() async throws {
+        let posts = ValueBucket([Int].self, local: .inMemory(initialValue: .available([1])))
+        let lookups = EntryLookups()
+        let screen = Composition {
+            Input(posts).resolving(\.self) { try await lookups.load($0) }
+        } transform: { pair in pair.related[1]?.name ?? "" }
+        let first = Task { await screen.load() }
+        await lookups.waitForCalls(1)
+        await waitUntil { screen.isLoading }
+        first.cancel()
+        await first.value
+        #expect(!screen.isLoading)
+        await lookups.finish(1, with: .success("One"))
+        await screen.load()
+        #expect(screen.latest.value == .available("One"))
+        #expect(await lookups.calls == [1])
+    }
+
+    @Test("An optional relationship observes the root without loading it and retries a failed resolver")
+    func observationOnly() async throws {
+        let roots = RootLoads()
+        let posts = ValueBucket([Int].self, remote: RemoteSource {
+            await roots.record()
+            return [1]
+        })
+        var attempts = 0
+        let screen = Composition {
+            Input(posts, loads: false).resolving(\.self) { id in
+                attempts += 1
+                if attempts == 1 { throw LookupFailure.offline }
+                return id
+            }.optional()
+        } transform: { pair in pair?.related[1] ?? 0 }
+
+        await screen.load(using: .remoteWhenAvailable)
+        #expect(await roots.count == 0)
+        #expect(screen.latest.value == .available(0))
+        try await posts.load()
+        await waitUntil { screen.error != nil }
+        #expect(screen.latest.value == .available(0))
+        await screen.load(using: .remoteWhenAvailable)
+        #expect(await roots.count == 1)
+        #expect(screen.latest.value == .available(1))
+        #expect(screen.error == nil)
+    }
+
+    @Test("Releasing a relationship input cancels its pending work")
+    func releaseCancelsLookups() async {
+        let posts = ValueBucket([Int].self, local: .inMemory(initialValue: .available([1])))
+        let (started, didStart) = AsyncStream<Void>.makeStream()
+        let (cancelled, didCancel) = AsyncStream<Void>.makeStream()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        var screen: Composition<Int>? = Composition {
+            Input(posts).resolving(\.self) { id in
+                didStart.finish()
+                for await _ in gate {}
+                if Task.isCancelled { didCancel.finish() }
+                return id
+            }
+        } transform: { $0.root.count }
+        for await _ in started {}
+        #expect(screen != nil)
+        screen = nil
+        for await _ in cancelled {}
     }
 
     @Test("Remote root loads reuse local entries and fetch distinct missing IDs in parallel")
     func resolvesMissingEntries() async throws {
         let lookups = EntryLookups()
-        let authors = makeAuthors(lookups)
-        try await authors.load()
+        let authors = IndexedBucket(
+            id: \Author.id,
+            local: .inMemory(initialValue: .available([Author(id: 1, name: "Local")]))
+        )
         let roots = RootLoads()
-        let posts = Bucket(
-            Key<[Post]>("resolved.posts"),
+        let posts = ValueBucket(
+            [Post].self,
             remote: RemoteSource {
                 await roots.record()
                 return [Post(authorID: 1), Post(authorID: 2), Post(authorID: 3), Post(authorID: 2)]
             }
         )
         let child = Composition {
-            Input(posts).resolving(\.authorID, from: authors)
+            Input(posts).resolving(\.authorID) { id in
+                if let author = authors.items[id: id] { return author }
+                return try await lookups.load(id)
+            }
         } transform: { $0 }
         let screen = Composition {
             Input(child)
@@ -180,7 +220,11 @@ struct RelationshipInputTests {
         try await authors.mutate { mutation in
             try await mutation.update { _ in .available([Author(id: 1, name: "Edited")]) }
         }
-        await waitUntil { snapshot(child.latest)?.related[1]?.name == "Edited" }
+        await child.load()
+        #expect(snapshot(child.latest)?.related[1]?.name == "Local")
+        try await authors.reset()
+        await child.load()
+        #expect(snapshot(child.latest)?.related[1]?.name == "Local")
         let callsAfterEdit = await lookups.calls
         #expect(callsAfterEdit.sorted() == [2, 3])
     }
@@ -188,14 +232,16 @@ struct RelationshipInputTests {
     @Test("A complete cached relationship publishes during refresh and stays visible through final lookups")
     func publishesCachedPairDuringRefresh() async throws {
         let lookups = EntryLookups()
-        let authors = makeAuthors(lookups)
-        try await authors.load()
+        let authors = IndexedBucket(
+            id: \Author.id,
+            local: .inMemory(initialValue: .available([Author(id: 1, name: "Local")]))
+        )
         let (refreshing, didStartRefresh) = AsyncStream<Void>.makeStream()
         let (resume, allowRefreshToFinish) = AsyncStream<Void>.makeStream()
         defer { allowRefreshToFinish.finish() }
 
-        let posts = Bucket(
-            Key<[Post]>("resolved.cached-refresh"),
+        let posts = ValueBucket(
+            [Post].self,
             staleAfter: .zero,
             local: LocalSource.optionalFixture { [Post(authorID: 1)] } persist: { _ in },
             remote: RemoteSource {
@@ -205,7 +251,10 @@ struct RelationshipInputTests {
             }
         )
         let screen = Composition {
-            Input(posts).resolving(\.authorID, from: authors)
+            Input(posts).resolving(\.authorID) { id in
+                if let author = authors.items[id: id] { return author }
+                return try await lookups.load(id)
+            }
         } transform: { $0 }
 
         let loading = Task { await screen.load() }
@@ -237,10 +286,12 @@ struct RelationshipInputTests {
     func retriesCurrentPage() async throws {
         let lookups = EntryLookups()
         let pages = RootLoads()
-        let authors = makeAuthors(lookups)
-        try await authors.load()
-        let posts = Bucket(
-            Key<[Post]>("resolved.pages"),
+        let authors = IndexedBucket(
+            id: \Author.id,
+            local: .inMemory(initialValue: .available([Author(id: 1, name: "Local")]))
+        )
+        let posts = ValueBucket(
+            [Post].self,
             remote: RemoteSource {
                 Page(values: [Post(authorID: 1)], next: 1)
             } nextPage: { (_: Int) in
@@ -249,7 +300,10 @@ struct RelationshipInputTests {
             }
         )
         let screen = Composition {
-            Input(posts).resolving(\.authorID, from: authors)
+            Input(posts).resolving(\.authorID) { id in
+                if let author = authors.items[id: id] { return author }
+                return try await lookups.load(id)
+            }
         } transform: { $0.root.count }
         await screen.load()
         #expect(snapshot(screen.latest) == 1)
@@ -263,7 +317,7 @@ struct RelationshipInputTests {
         #expect(snapshot(screen.latest) == 1)
         #expect((screen.error as? CompositionError)?.errors.first as? LookupFailure == .offline)
         #expect(authors.error == nil)
-        #expect(!posts.hasNextPage)
+        #expect(!posts.pagination.hasNextPage)
 
         try await authors.mutate { mutation in
             try await mutation.update { _ in .available([Author(id: 1, name: "Edited")]) }
@@ -282,55 +336,17 @@ struct RelationshipInputTests {
         #expect(screen.error == nil)
     }
 
-    @Test("A superseded relationship lookup reports cancellation and waits for an explicit retry")
-    func supersededLookup() async throws {
-        let lookups = EntryLookups()
-        let authors = makeAuthors(lookups)
-        try await authors.load()
-        let posts = Bucket(Key<[Post]>("resolved.superseded"), local: .inMemory(initialValue: .available([Post(authorID: 2)])))
-        let screen = Composition {
-            Input(posts).resolving(\.authorID, from: authors)
-        } transform: { $0 }
-
-        let loading = Task { await screen.load() }
-        await lookups.waitForCalls(1)
-        try await authors.mutate { mutation in
-            try await mutation.update { .available($0) }
-        }
-        await lookups.finish(2, with: .success("Obsolete"))
-        await loading.value
-
-        let failure = try #require(screen.error as? CompositionError)
-        #expect(failure.errors.first is CancellationError)
-        guard case .unavailable = screen.latest.value, screen.latest.error != nil else {
-            Issue.record("Expected the unresolved pair to fail")
-            return
-        }
-        #expect(!screen.isLoading)
-        #expect(authors.error == nil)
-        #expect(await lookups.calls == [2])
-
-        let retry = Task { await screen.load() }
-        await lookups.waitForCalls(2)
-        await lookups.finish(2, with: .success("Retried"))
-        await retry.value
-
-        #expect(snapshot(screen.latest)?.related[2]?.name == "Retried")
-        #expect(screen.error == nil)
-    }
-
     @Test("A composition load waits for the current page and keeps lookups for IDs already in flight")
     func pageArrivesDuringLoad() async throws {
         let lookups = EntryLookups()
-        let posts = Bucket(
-            Key<[Post]>("resolved.overlap"),
+        let posts = ValueBucket(
+            [Post].self,
             remote: RemoteSource {
                 Page(values: [Post(authorID: 2)], next: 1)
             } nextPage: { (_: Int) in Page(values: [Post(authorID: 3)], next: nil) }
         )
-        let authors = makeAuthors(lookups)
         let screen = Composition {
-            Input(posts).resolving(\.authorID, from: authors)
+            Input(posts).resolving(\.authorID) { try await lookups.load($0) }
         } transform: { $0.root.count }
         let loading = Task { await screen.load() }
 
@@ -351,10 +367,9 @@ struct RelationshipInputTests {
     @Test("Resetting the root fences late relationship results")
     func resetDuringLookup() async throws {
         let lookups = EntryLookups()
-        let posts = Bucket(Key<[Post]>("resolved.reset"), local: LocalSource.testStore { [Post(authorID: 2)] })
-        let authors = makeAuthors(lookups)
+        let posts = ValueBucket([Post].self, local: LocalSource.testStore { [Post(authorID: 2)] })
         let screen = Composition {
-            Input(posts).resolving(\.authorID, from: authors)
+            Input(posts).resolving(\.authorID) { try await lookups.load($0) }
         } transform: { $0 }
         let loading = Task { await screen.load() }
         await lookups.waitForCalls(1)
@@ -366,52 +381,6 @@ struct RelationshipInputTests {
         #expect(!screen.isLoading)
     }
 
-    @Test("Resetting an unloaded related bucket invalidates entries fetched by ID")
-    func resetsUnloadedRelatedBucket() async throws {
-        let lookups = EntryLookups()
-        let posts = Bucket(
-            Key<[Post]>("relationship.reset.posts"),
-            local: LocalSource.testStore { [Post(authorID: 2)] }
-        )
-        let authors = makeAuthors(lookups)
-        let screen = Composition {
-            Input(posts).resolving(\.authorID, from: authors)
-        } transform: { resolved in
-            resolved.related[2]?.name ?? "Missing author"
-        }
-
-        let initialLoad = Task { await screen.load() }
-        await lookups.waitForCalls(1)
-        await lookups.finish(2, with: .success("Before reset"))
-        await initialLoad.value
-        #expect(!authors.isLoaded)
-        var updates = screen.makeAsyncIterator()
-        let initialUpdate = try #require(await updates.next())
-        #expect(snapshot(initialUpdate) == "Before reset")
-
-        try await authors.reset()
-        guard let update = await updates.next(), case .unavailable = update.value, update.error == nil else {
-            Issue.record("Expected reset after discarding the fetched entry")
-            return
-        }
-        #expect(await lookups.calls == [2])
-
-        let reload = Task { await screen.load() }
-        await lookups.waitForCalls(2)
-        await lookups.finish(2, with: .success("After reset"))
-        await reload.value
-        #expect(snapshot(screen.latest) == "After reset")
-    }
-
-    private func makeAuthors(_ lookups: EntryLookups) -> IdentifiedBucket<Author, RemoteKind.WithEntries<RemoteKind.Snapshot>> {
-        Bucket(
-            IndexedKey("resolved.authors"),
-            local: LocalSource.testStore { [Author(id: 1, name: "Local")] },
-            remote: RemoteSource {
-                [Author]()
-            } loadEntry: { try await lookups.load($0) }
-        )
-    }
 }
 
 private nonisolated struct Post: Sendable { let authorID: Int }

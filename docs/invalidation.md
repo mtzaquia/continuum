@@ -1,6 +1,6 @@
 # Invalidate a snapshot
 
-Use `try await bucket.reset()` to discard the snapshot. Reset publishes `.unavailable` with no error, clears freshness and the cursor, and supersedes older work before it clears storage. Custom storage receives `.unavailable` through `persist:`. A failed reset throws, restores the prior publication and load error, and attempts to restore storage while it owns the snapshot. [Operation ordering](operation-ordering.md)
+Use `try await bucket.reset()` to discard the snapshot. Reset waits for any local commit, then publishes `.unavailable` with no error, clears freshness and the cursor, and supersedes older fetches before it clears storage. Custom storage receives and returns `.unavailable` through `persist:`. A failed reset throws, restores the prior committed publication and load error, and attempts to restore storage while it owns the snapshot. [Operation ordering](operation-ordering.md)
 
 ## Observe application events
 
@@ -10,8 +10,8 @@ Pass a sendable event-sequence factory to `LocalSource.inMemory(invalidationSign
 import Continuum
 import Foundation
 
-let posts = Bucket(
-  IndexedKey<Post.ID, Post>("posts"),
+let posts = IndexedBucket(
+  id: \Post.id,
   local: .inMemory(invalidationSignal: {
     NotificationCenter.default.notifications(named: Notification.Name("accountDidChange"))
   }),
@@ -23,7 +23,7 @@ Each created bucket subscribes for its lifetime. A reset failure is logged and l
 
 For a session change that reuses a bucket, stop submitting old-session work and await `reset()` before exposing the next session. Event delivery is asynchronous.
 
-For a custom source, call `reset()` explicitly to clear storage. To read updated local data, use `load()` on a local-only bucket or `load(using: .local)` on a bucket with a remote source.
+For a custom source, call `reset()` explicitly to clear storage. Use `load(using: .local)` to read updated local data on any bucket. A plain `load()` reuses a fresh publication.
 
 ## Understand observable resets
 

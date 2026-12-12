@@ -20,20 +20,34 @@
 //  SOFTWARE.
 //
 
-// Shared normalization for indexed snapshots and nested page accumulation.
-nonisolated func orderedUniqueValues<Element, Index: Hashable>(
-    _ values: [Element], indexedBy index: (Element) -> Index
-) -> [Element] {
-    var positions: [Index: Int] = [:]
-    var result: [Element] = []
-    for value in values {
-        let identity = index(value)
-        if let position = positions[identity] {
-            result[position] = value
-        } else {
-            positions[identity] = result.endIndex
-            result.append(value)
-        }
+/// Creates and retains one object per key on the main actor.
+///
+/// Use a factory that creates a fresh bucket for each key. Resetting that
+/// bucket preserves its identity and leaves other partitions untouched.
+///
+/// ```swift
+/// let profiles = Partitioned { (id: Int) in
+///     ValueBucket(Profile.self, remote: RemoteSource { try await api.profile(id) })
+/// }
+/// ```
+@MainActor
+public final class Partitioned<Key: Hashable, Value: AnyObject> {
+    private let create: @MainActor (Key) -> Value
+    private var values: [Key: Value] = [:]
+
+    /// Creates an empty container.
+    ///
+    /// - Parameter create: Runs synchronously on first access to each key.
+    ///   Avoid requesting the same key recursively inside the factory.
+    public init(_ create: @escaping @MainActor (Key) -> Value) {
+        self.create = create
     }
-    return result
+
+    /// Returns the same object for equal keys, including concurrent requests.
+    public subscript(key: Key) -> Value {
+        if let value = values[key] { return value }
+        let value = create(key)
+        values[key] = value
+        return value
+    }
 }

@@ -6,19 +6,20 @@ struct FreshnessTests {
     @Test("Configured bucket initializers default to unlimited cache reuse")
     func defaultFreshness() async throws {
         let service = Service()
-        let remote = RemoteSource<Key<Int>, RemoteKind.Snapshot> { try await service.load() }
+        let remote = RemoteSource<Int, RemoteKind.Snapshot> { try await service.load() }
 
-        let bucket = Bucket(Key<Int>("freshness.original"), remote: remote)
+        let bucket = ValueBucket(Int.self, remote: remote)
         try await bucket.load()
         #expect(bucket.latest.value == .available(1))
         try await bucket.load()
         #expect(bucket.latest.value == .available(1))
 
-        let partitions = PartitionedBucket(
-            Key<Int>("freshness.original.partitions"),
-            partitionedBy: String.self,
-            remote: { _ in remote }
-        )
+        let partitions = Partitioned { (_: String) in
+            ValueBucket(
+                Int.self,
+                remote: remote
+            )
+        }
         try await partitions["first"].load()
         #expect(partitions["first"].latest.value == .available(2))
         try await partitions["first"].load()
@@ -57,7 +58,7 @@ struct FreshnessTests {
         let longer = Service()
         let short = makePartition(time: time, staleAfter: .seconds(5), remote: RemoteSource { try await shorter.load() })
         let long = makePartition(time: time, staleAfter: .seconds(10), remote: RemoteSource { try await longer.load() })
-        let local = Bucket(Key<Int>("freshness.composition.local"), local: .inMemory(initialValue: .available(7)))
+        let local = ValueBucket(Int.self, local: .inMemory(initialValue: .available(7)))
         let composition = Composition {
             Input(short)
             Input(long)
@@ -88,20 +89,20 @@ struct FreshnessTests {
     func relationshipRootFreshness() async throws {
         let time = TestTime()
         let service = Service()
-        let root: ValueBucket<[Int], RemoteKind.Snapshot> = Bucket(
-            Key<[Int]>("freshness.relationship.root"),
+        let root: DirectValueBucket<[Int], RemoteKind.Snapshot> = ValueBucket(
+            [Int].self,
             staleAfter: .seconds(10),
-            now: { time.instant },
             remote: RemoteSource { [try await service.load()] }
         )
-        let related = Bucket(
-            IndexedKey<Int, Int>("freshness.relationship.related", indexedBy: { $0 }),
+        root.now = { time.instant }
+        let related = IndexedBucket(
+            id: \Int.self,
             local: LocalSource.testStore { [1, 2] }
         )
         try await root.load()
         try await related.load()
         let composition = Composition {
-            Input(root).resolving(\.self, from: related)
+            Input(root).resolving(\.self) { id in try related[id].get() }
         } transform: { $0.root }
 
         await composition.load()
@@ -126,8 +127,8 @@ struct FreshnessTests {
         #expect(remote.latest.value == .available(1))
         #expect(service.calls == 1)
 
-        let local = Bucket(
-            Key<Int>("freshness.unlimited"),
+        let local = ValueBucket(
+            Int.self,
             local: LocalSource.testStore { 7 },
             remote: RemoteSource { try await service.load() }
         )
@@ -139,8 +140,8 @@ struct FreshnessTests {
     @Test("Zero freshness validates every cached load through the public API")
     func zeroDuration() async throws {
         let service = Service()
-        let bucket = Bucket(
-            Key<Int>("freshness.zero"),
+        let bucket = ValueBucket(
+            Int.self,
             staleAfter: .zero,
             remote: RemoteSource { try await service.load() }
         )
@@ -152,12 +153,12 @@ struct FreshnessTests {
 
     @Test("Local-only buckets retain loaded and mutated snapshots")
     func localOnly() async throws {
-        let local = Bucket(Key<Int>("freshness.local"), local: LocalSource.testStore { 7 })
+        let local = ValueBucket(Int.self, local: LocalSource.testStore { 7 })
         try await local.load()
         #expect(local.latest.value == .available(7))
         try await local.load()
         #expect(local.latest.value == .available(7))
-        let memory = Bucket(Key<Int>("freshness.memory"), local: LocalSource.testStore { 0 })
+        let memory = ValueBucket(Int.self, local: LocalSource.testStore { 0 })
         try await memory.load()
         try await memory.put(9)
         try await memory.load()
@@ -168,8 +169,8 @@ struct FreshnessTests {
     func localValidation() async throws {
         let gate = RemoteGate()
         let service = Service(snapshot: 7)
-        let bucket = Bucket(
-            Key<Int>("freshness.disk"),
+        let bucket = ValueBucket(
+            Int.self,
             staleAfter: .seconds(10),
             local: LocalSource.optionalFixture { await service.snapshot } persist: { try await service.persist($0) },
             remote: RemoteSource { try await gate.load() }
@@ -362,15 +363,16 @@ struct FreshnessTests {
         #expect(second.latest.value == .available(4))
     }
 
-    @Test("The public partition initializer forwards freshness to each selected partition")
+    @Test("Each selected bucket tracks its own freshness")
     func partitionedAPI() async throws {
         let service = Service()
-        let bucket = PartitionedBucket(
-            Key<Int>("freshness.partitions"),
-            partitionedBy: String.self,
-            staleAfter: .zero,
-            remote: { _ in RemoteSource { try await service.load() } }
-        )
+        let bucket = Partitioned { (_: String) in
+            ValueBucket(
+                Int.self,
+                staleAfter: .zero,
+                remote: RemoteSource { try await service.load() }
+            )
+        }
         try await bucket["first"].load()
         #expect(bucket["first"].latest.value == .available(1))
         try await bucket["second"].load()
@@ -381,27 +383,24 @@ struct FreshnessTests {
         #expect(bucket["first"] === bucket["first"])
     }
 
-    @Test("Mutations, entry loads, and subsequent pages do not renew collection freshness")
+    @Test("Mutations and subsequent pages do not renew collection freshness")
     func partialUpdates() async throws {
         let time = TestTime()
         let service = Service()
-        let key = IndexedKey<Int, Int>("freshness.pages", indexedBy: { $0 })
-        let bucket: IndexedBucket<Int, Int, RemoteKind.WithEntries<RemoteKind.Forward>> = Bucket(
-            key,
+        let bucket: DirectIndexedBucket<Int, Int, RemoteKind.Forward> = IndexedBucket(
+            id: \Int.self,
             staleAfter: .seconds(10),
-            now: { time.instant },
             remote: RemoteSource {
                 Page(values: [try await service.load()], next: 1)
-            } loadEntry: { (id: Int) in id } nextPage: { (_: Int) in Page(values: [2], next: Optional<Int>.none) }
+            } nextPage: { (_: Int) in Page(values: [2], next: Optional<Int>.none) }
         )
+        bucket.now = { time.instant }
         try await bucket.load()
         time.advance(by: .seconds(2))
         try await bucket.put(3)
         time.advance(by: .seconds(2))
         try await bucket.delete(3)
-        time.advance(by: .seconds(2))
-        #expect(try await bucket.load(id: 1, using: .remote) == 1)
-        time.advance(by: .seconds(2))
+        time.advance(by: .seconds(4))
         try await bucket.loadNext()
         #expect(bucket.latest.value == .available([1, 2]))
         time.advance(by: .seconds(2))
@@ -437,16 +436,17 @@ struct FreshnessTests {
     private func makePartition(
         time: TestTime,
         staleAfter: Duration? = .seconds(10),
-        local: LocalSource<Key<Int>> = .inMemory(),
-        remote: RemoteSource<Key<Int>, RemoteKind.Snapshot>
-    ) -> ValueBucket<Int, RemoteKind.Snapshot> {
-        Bucket(
-            Key<Int>("freshness.test"),
+        local: LocalSource<Int> = .inMemory(),
+        remote: RemoteSource<Int, RemoteKind.Snapshot>
+    ) -> DirectValueBucket<Int, RemoteKind.Snapshot> {
+        let bucket = ValueBucket(
+            Int.self,
             staleAfter: staleAfter,
-            now: { time.instant },
             local: local,
             remote: remote
         )
+        bucket.now = { time.instant }
+        return bucket
     }
 
     private func until(_ predicate: () -> Bool) async {

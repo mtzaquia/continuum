@@ -6,15 +6,35 @@ import Testing
 struct ObservationLifetimeTests {
     @Test("Accessed partitions live until their owning bucket is released")
     func partitionRetention() {
-        var bucket: PartitionedValueBucket<Int, Int, RemoteKind.None>? = PartitionedBucket(
-            Key<Int>("lifetime.partition"),
-            partitionedBy: Int.self
-        )
+        var bucket: Partitioned<Int, DirectValueBucket<Int, RemoteKind.None>>? = Partitioned { _ in
+            ValueBucket(Int.self)
+        }
         weak var selected = bucket?[42]
         #expect(selected != nil)
         #expect(selected === bucket?[42])
         bucket = nil
         #expect(selected == nil)
+    }
+
+    @Test("Concurrent requests create one bucket per key on first access")
+    func concurrentPartitionLookup() async {
+        var creations: [Int] = []
+        let partitions = Partitioned { (key: Int) in
+            creations.append(key)
+            return ValueBucket(Int.self)
+        }
+        #expect(creations.isEmpty)
+        await withTaskGroup(of: DirectValueBucket<Int, RemoteKind.None>.self) { group in
+            for _ in 0..<32 {
+                group.addTask { await partitions[1] }
+            }
+            for await bucket in group {
+                #expect(bucket === partitions[1])
+            }
+        }
+        #expect(creations == [1])
+        #expect(partitions[1] !== partitions[2])
+        #expect(creations == [1, 2])
     }
 
     @Test("Cancelling iteration releases the observed source")
@@ -37,7 +57,7 @@ struct ObservationLifetimeTests {
 
     @Test("A slow consumer retains each result already emitted by observation")
     func slowConsumerBuffersResults() async throws {
-        let bucket = Bucket(Key<Int>("lifetime.buffer"), local: LocalSource.testStore { 1 })
+        let bucket = ValueBucket(Int.self, local: LocalSource.testStore { 1 })
         try await bucket.load()
         let (evaluated, acknowledgement) = AsyncStream<Int>.makeStream()
         let composition = Composition { Input(bucket) } transform: { value in

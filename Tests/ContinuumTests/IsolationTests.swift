@@ -5,10 +5,10 @@ import Testing
 nonisolated struct IsolationTests {
     @Test("Value and source APIs remain usable away from the main actor")
     func nonisolatedValues() async {
-        let source = LocalSource<Key<Int>>.inMemory(initialValue: .available(42))
+        let source = LocalSource<Int>.inMemory(initialValue: .available(42))
         let (state, pagination) = await MainActor.run {
-            let bucket = Bucket(
-                Key<Int>("isolation"),
+            let bucket = ValueBucket(
+                Int.self,
                 remote: RemoteSource(pagination: .replacing) {
                     Page(value: 1, next: 2)
                 } page: { cursor in
@@ -21,7 +21,8 @@ nonisolated struct IsolationTests {
         #expect([source].count == 1)
         #expect(state.isLoading == false)
         #expect(state.isLoaded == false)
-        #expect(pagination.isLoading == false)
+        #expect(!pagination.isLoadingNextPage)
+        #expect(!pagination.isLoadingPreviousPage)
         #expect(pagination.hasNextPage == false)
         #expect(pagination.hasPreviousPage == false)
     }

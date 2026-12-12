@@ -1,62 +1,84 @@
-# Load snapshots and entries
+# Load snapshots
 
-Use `try await bucket.load()` to load a snapshot and read the result through `latest` or the bucket's value accessors. Use `try await bucket.load(id:)` to return a single indexed entry.
+Use `try await bucket.load()` to load a snapshot and read the result through `latest` or the bucket's value accessors.
+
+## Choose the snapshot
+
+```swift
+let nickname = ValueBucket(String?.self)
+let feed = ValueBucket([Post].self)
+let posts = IndexedBucket(id: \Post.id)
+```
+
+A single-value bucket stores the entire value, even when it’s an array. An indexed bucket stores an ordered array and supports lookup by ID. The first occurrence of an ID determines its position and the last occurrence supplies its value. Pass a sendable key path to a stable, hashable ID. For a derived ID, expose a computed property and pass its key path. Local and remote sources read and write ordinary arrays.
+
+Swift can infer the snapshot from a source, as in `ValueBucket(remote: RemoteSource { try await client.profile() })`. For buckets that accept mutation closures, the shorthand types are `DirectValueBucket<Profile, RemoteKind.Snapshot>` and `DirectIndexedBucket<Post.ID, Post, RemoteKind.Snapshot>`. For a [typed mutation handler](remote-mutations.md#annotate-a-typed-bucket), include the operation type before the remote kind.
+
+Use `name:` for an optional [diagnostic label](diagnostics.md). Two buckets with the same name own independent state.
 
 ## Configure sources
 
-Each bucket has one writable local source and can have one remote source. Omit `local:` to get an independent in-memory store. A `PartitionedBucket` takes source factories that receive the partition key. [Local persistence](persistence.md) · [Partitioned buckets](partitioning.md)
+Each bucket has one writable local source and can have one remote source. Omit `local:` to get an independent in-memory store. A `Partitioned` factory receives the key and returns a configured bucket. [Local persistence](persistence.md) · [Partitioned buckets](partitioning.md)
 
-Swift infers the remote kind from `remote:`. Use that kind as the final generic argument when you annotate a bucket or partitioned bucket.
+Swift infers the remote kind from `remote:`. Use that kind as the final generic argument when you annotate a bucket, including the bucket type inside `Partitioned`.
 
 | Remote configuration | Remote kind | Snapshot and page capabilities |
 | --- | --- | --- |
-| Omit `remote:` | `RemoteKind.None` | Automatic snapshot loading through `load()` |
-| Load a whole snapshot | `RemoteKind.Snapshot` | `load(using:)` and `staleAfter:` |
+| Omit `remote:` | `RemoteKind.None` | `load()` and `load(using: .local)` |
+| Load a whole snapshot | `RemoteKind.Snapshot` | Also supports `load(using: .remote)` and `staleAfter:` |
 | Append pages | `RemoteKind.Forward` | Explicit snapshot policies and freshness, plus `loadNext()` |
 | Replace pages | `RemoteKind.Bidirectional` | Explicit snapshot policies and freshness, plus `loadNext()` and `loadPrevious()` |
 
-Every bucket with an `IndexedKeySpace` key can call `load(id:)`. Adding `loadEntry:` to its remote source wraps the kind in `RemoteKind.WithEntries`, such as `RemoteKind.WithEntries<RemoteKind.Forward>`. It enables `load(id:using:)` and preserves the source's pagination capabilities. [Pagination modes](pagination.md)
+[Pagination modes](pagination.md)
 
 ## Select a load policy
 
-Snapshot and entry loads default to `.automatic`. Choose an explicit policy when the bucket exposes the corresponding overload.
+`load()` and `load(using: .automatic)` ensure the bucket has a fresh snapshot. They follow the same rules for in-memory and custom storage.
 
-| Policy | Whole snapshot | One entry |
-| --- | --- | --- |
-| `.automatic` | Read `LocalSource`. Fetch remotely on a miss or when validation is due, if a remote source exists. | Check the published snapshot, then `LocalSource`. Skip storage while a confirmed mutation is unpersisted. On a miss, use `loadEntry:` if configured. |
-| `.local` | Read `LocalSource`. Publish unavailability on a miss when the read owns publication. | Read `LocalSource`. Throw `missingLocalData` if the entry is absent. |
-| `.remote` | Fetch directly from the remote source, replacing active reads. | Replace an active fetch for that ID and fetch with `loadEntry:`. |
+| Bucket state | Automatic behavior |
+| --- | --- |
+| Snapshot load in progress | Join the load. An active explicit local read can supply the local step. |
+| Fresh snapshot | Return immediately without reading storage or publishing an update. |
+| Stale snapshot | Refresh directly from remote. Keep the published value visible until the refresh succeeds. |
+| No snapshot | Read local storage. Fetch remotely on a miss or when validation is due, if a remote source exists. |
 
-Both `.available([])` and `.available(nil)` are local hits for their respective payload types. A local read error throws. When the bucket publishes a local miss, the snapshot becomes unavailable and `error` clears. A `.local` read can finish while an active refresh owns publication.
+Use `load(using: .local)` to read changes made outside the bucket, including on local-only buckets. For example, a failed optimistic edit can restore a published value of `1` and a separately captured stored value of `2`. A fresh `load()` keeps `1`. An explicit local read publishes `2`.
 
-Continuum stores full remote results before publishing them.
+Use `load(using: .remote)` to request a remote snapshot. It joins an active snapshot fetch or starts a new one, superseding any page fetch. When passing a policy as a variable, use `LocalLoadPolicy` for local-only buckets and `LoadPolicy` for remote-backed buckets.
+
+Both `.available([])` and `.available(nil)` are local hits for their respective payload types. A local read error throws. When the bucket publishes a local miss, the snapshot becomes unavailable and `error` clears. A `.local` read can publish during a remote snapshot fetch. It never replaces a newer publication, an active page’s base or a snapshot already committing. [Overlapping operations](operation-ordering.md#read-while-a-refresh-runs)
+
+Continuum writes full remote results to custom stores and publishes the snapshot the store commits. A forced refresh can use the write result without a separate local read. In memory, publication also updates the local value.
+
+Automatic loads skip storage while a confirmed mutation remains unpersisted. Explicit local snapshot loads still read storage but leave the published state intact. A forced refresh waits for an active commit before starting its fetch. [Persistence](persistence.md#commit-ordering)
 
 ## Refresh stale snapshots
 
-Set `staleAfter` when constructing a `Bucket` or `PartitionedBucket` with a remote source to validate snapshots on automatic full loads. Each partition measures time since its last successful full remote snapshot was stored and published. Before that first success, the local data is unvalidated. Automatic refreshes can publish a local hit while the remote load runs.
+Set `staleAfter` when constructing either type of bucket with a remote source to validate snapshots on automatic full loads. Each partition measures time since its last successful full remote snapshot was stored and published. Before that first success, the local data is unvalidated. On the first load, a local hit can appear while remote validation runs. Once a snapshot is published, automatic validation skips the local read.
 
 - `nil` disables time-based validation. `.zero` requires validation on every automatic snapshot load with a remote source. Durations must be nonnegative.
 - Only a successful full remote load starts a new interval. Clearing the snapshot clears freshness. Rollback restores the prior interval.
 - Expiration takes effect on the next automatic load.
 
-## Load one indexed entry
+## Read indexed items
 
-Configure `loadEntry:` alongside the snapshot loader when the service can look up entries by ID.
+`posts.items` returns an [`IdentifiedArray`](https://github.com/pointfreeco/swift-identified-collections) for the current snapshot. Its position and ID subscripts stay distinct even when the IDs are integers.
 
 ```swift
-let authors = Bucket(
-  IndexedKey("authors"),
-  remote: RemoteSource {
-    try await client.authors()
-  } loadEntry: { id in try await client.author(id: id) }
+let numbers = IndexedBucket(
+  id: \Int.self,
+  local: .inMemory(initialValue: .available([7, 0, 7]))
 )
 
-let author = try await authors.load(id: authorID)
-let stored = try await authors.load(id: authorID, using: .local)
-let refreshed = try await authors.load(id: authorID, using: .remote)
+let first = numbers.items[0]       // 7
+let zero = numbers.items[id: 0]    // Optional(0)
+let ids = Array(numbers.items.ids) // [7, 0]
 ```
 
-A remote response must match the requested ID. If the stored snapshot contains the entry, the bucket replaces it in place. After persistence succeeds, it also replaces the matching published entry if present. For an ID absent from storage, the lookup only returns the value. Entry lookup errors throw to the caller and preserve `error`. [Resolve related entries](composition.md#resolve-related-entries)
+The first access builds the index. Reads reuse it until the bucket publishes a new snapshot. The collection is empty while the snapshot is unavailable. Use `isLoaded` to distinguish that state from a loaded empty collection. Editing a local copy leaves the bucket unchanged. Use [`mutate`](remote-mutations.md) to publish edits.
+
+To fetch a missing author for a post, use a [relationship resolver](composition.md#resolve-related-entries). The resolver can check `authors.items[id: id]` before calling the service.
+
 
 ## Read loading state
 
@@ -69,7 +91,7 @@ A remote response must match the requested ID. If the stored snapshot contains t
 | `error` | Observe snapshot and page load failures, including persistence during a load. |
 | `pagination` | Track continuation progress and availability on a paginated bucket. |
 
-Indexed buckets expose `keys`, `values`, `elements`, `count`, and `isEmpty`. A `Key<Value>` bucket exposes an `Availability<Value>` through `value`, even when `Value` is a collection. Use `if case .available(let items) = bucket.value` to inspect a singleton collection. The subscript and `value(for:)` use the same cases for individual entries. Custom collection key spaces can expose the collection accessors by conforming to `IndexedKeySpace`.
+A single-value bucket exposes its snapshot through `value`, including when the payload is a collection. Indexed buckets expose `items`, `keys`, `values`, `elements`, `count`, and `isEmpty`. The bucket subscript and `value(for:)` return `Availability` for individual entries, while `items[id:]` returns an optional.
 
 Use `try bucket[id].get()` when the caller requires an available entry. `get()` returns the payload as-is, so `.available(nil)` returns `nil` and `.unavailable` throws `AvailabilityError.unavailable`. Read `latest.error` for the bucket's load failure.
 

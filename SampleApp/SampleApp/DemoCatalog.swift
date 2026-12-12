@@ -9,11 +9,6 @@ nonisolated struct Product: Identifiable, Hashable, Sendable {
     let price: Int
 }
 
-nonisolated enum CatalogData {
-    static let products = IndexedKey<Int, Product>("sample.products")
-    static let recommendations = IndexedKey<Int, Product>("sample.recommendations")
-}
-
 nonisolated enum CatalogMutation: Sendable {
     case store(Product)
     case remove(Int)
@@ -46,8 +41,8 @@ nonisolated struct DemoActivity: Identifiable, Sendable {
 
 @Observable
 final class DemoCatalog {
-    let products: MutableIndexedBucket<Int, Product, CatalogMutation, RemoteKind.Forward>
-    let recommendations: PartitionedIndexedBucket<Shelf, Int, Product, RemoteKind.Snapshot>
+    let products: IndexedBucket<Int, Product, CatalogMutation, RemoteKind.Forward>
+    let recommendations: Partitioned<Shelf, IdentifiedBucket<Product, RemoteKind.Snapshot>>
 
     private(set) var activity = [
         DemoActivity(
@@ -68,13 +63,15 @@ final class DemoCatalog {
         let remote = DemoRemote()
         self.remote = remote
 
-        products = Bucket(
-            CatalogData.products,
+        products = IndexedBucket(
+            id: \Product.id,
+            name: "sample.products",
             staleAfter: .zero,
             local: LocalSource {
                 await cache.load()
             } persist: { snapshot in
                 await cache.persist(snapshot)
+                return snapshot
             },
             remote: RemoteSource {
                 let page = try await remote.products(after: nil)
@@ -86,15 +83,19 @@ final class DemoCatalog {
             mutate: Mutate { (operation: CatalogMutation) in
                 switch operation {
                 case .store(let product):
-                    return .update { snapshot in
-                        .available(CatalogData.products.storing(product, in: .available(snapshot)))
+                    return .update { items in
+                        var items = items
+                        items.updateOrAppend(product)
+                        return .available(items)
                     } remote: {
                         _ = try await remote.store(product)
                         return .acknowledged
                     }
                 case .remove(let id):
-                    return .update { snapshot in
-                        CatalogData.products.removing(id, from: .available(snapshot))
+                    return .update { items in
+                        var items = items
+                        items.remove(id: id)
+                        return .available(items)
                     } remote: {
                         try await remote.remove(id: id)
                         return .acknowledged
@@ -103,15 +104,13 @@ final class DemoCatalog {
             }
         )
 
-        recommendations = PartitionedBucket(
-            CatalogData.recommendations,
-            partitionedBy: Shelf.self,
-            remote: { shelf in
-                RemoteSource {
-                    try await remote.recommendations(for: shelf)
-                }
-            }
-        )
+        recommendations = Partitioned { shelf in
+            IndexedBucket(
+                id: \Product.id,
+                name: "sample.recommendations",
+                remote: RemoteSource { try await remote.recommendations(for: shelf) }
+            )
+        }
     }
 
     func loadCatalog() async {

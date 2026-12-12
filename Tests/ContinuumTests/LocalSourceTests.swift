@@ -3,9 +3,146 @@ import Testing
 
 @Suite("Local source", .timeLimit(.minutes(1)))
 struct LocalSourceTests {
+    @Test("A forced load publishes the store result without a separate read")
+    func committedRemoteSnapshot() async throws {
+        let local = LocalSource<Int?> {
+            Issue.record("A forced load should use the write result")
+            return .unavailable
+        } persist: { snapshot in
+            #expect(snapshot == .available(42))
+            return .available(nil)
+        }
+        let bucket = ValueBucket(Int?.self, local: local, remote: RemoteSource { 42 })
+        try await bucket.load(using: .remote)
+        #expect(bucket.value == .available(nil))
+        #expect(bucket.isLoaded)
+    }
+
+    @Test("Pages build on the stored snapshot and retain the remote cursor")
+    func committedPages() async throws {
+        let store = Store<[Int]>(nil)
+        let bucket = IndexedBucket(
+            id: \Int.self,
+            local: LocalSource {
+                await Availability(fixture: store.value)
+            } persist: { proposed in
+                let stored = proposed.map { $0.filter { $0 > 0 }.sorted() }
+                await store.write(try stored.get())
+                return stored
+            },
+            remote: RemoteSource {
+                Page(values: [3, -1, 1], next: 7)
+            } nextPage: { cursor in
+                #expect(cursor == 7)
+                return Page(values: [2, -2], next: Optional<Int>.none)
+            }
+        )
+        try await bucket.load()
+        #expect(bucket.values == [1, 3])
+        #expect(bucket.pagination.hasNextPage)
+        try await bucket.loadNext()
+        #expect(bucket.values == [1, 2, 3])
+        #expect(!bucket.pagination.hasNextPage)
+        #expect(await store.value == bucket.values)
+    }
+
+    @Test("Optimistic, acknowledged and confirmed edits use the stored value")
+    func committedMutation() async throws {
+        let store = Store(1)
+        let bucket = ValueBucket(
+            Int.self,
+            local: LocalSource {
+                await Availability(fixture: store.value)
+            } persist: { proposed in
+                let stored = proposed.map { min($0, 10) }
+                await store.write(try stored.get())
+                return stored
+            }
+        )
+        try await bucket.load()
+        try await bucket.mutate { mutation in
+            try await mutation.update { _ in .available(12) } remote: {
+                #expect(mutation.snapshot == .available(10))
+                return .acknowledged
+            }
+            #expect(mutation.snapshot == .available(10))
+            try await mutation.update { .available($0 - 1) } remote: {
+                #expect(mutation.snapshot == .available(9))
+                return .updated(.available(15))
+            }
+            #expect(mutation.snapshot == .available(10))
+        }
+        #expect(bucket.value == .available(10))
+        #expect(await store.value == 10)
+    }
+
+    @Test("An equal write result still supplies the stored instance")
+    func committedInstance() async throws {
+        nonisolated final class Record: Sendable, Equatable {
+            let id: Int
+            init(_ id: Int) { self.id = id }
+            static func == (lhs: Record, rhs: Record) -> Bool { lhs.id == rhs.id }
+        }
+
+        let stored = Record(2)
+        let bucket = ValueBucket(Record.self, local: LocalSource {
+            .available(Record(1))
+        } persist: { _ in .available(stored) })
+        try await bucket.load()
+        try await bucket.mutate { mutation in
+            try await mutation.update { _ in .available(Record(2)) }
+        }
+        #expect(try bucket.value.get() === stored)
+    }
+
+    @Test("An indexed confirmation applies to the committed optimistic collection")
+    func committedIndexedEdit() async throws {
+        let store = Store([Entry(id: 1, name: "original"), Entry(id: 2, name: "other")])
+        let bucket = IndexedBucket(
+            id: \Entry.id,
+            local: LocalSource {
+                await Availability(fixture: store.value)
+            } persist: { proposed in
+                let entries = try proposed.get()
+                let result = entries.first?.name == "pending" ? Array(entries.prefix(1)) : entries
+                await store.write(result)
+                return .available(result)
+            }
+        )
+        try await bucket.load()
+        try await bucket.mutate { mutation in
+            try await mutation.update(id: 1) { _ in
+                Entry(id: 1, name: "pending")
+            } remote: {
+                #expect(bucket.keys == [1])
+                return .updated(Entry(id: 1, name: "confirmed"))
+            }
+        }
+        #expect(bucket.values.map(\.name) == ["confirmed"])
+        #expect(await store.value?.map(\.name) == ["confirmed"])
+    }
+
+    @Test("An inconsistent write result fails the load or reset and keeps the previous snapshot",
+          arguments: [false, true])
+    func inconsistentWrite(clear: Bool) async throws {
+        let bucket = ValueBucket(
+            Int.self,
+            local: LocalSource { .available(1) } persist: { proposed in
+                if proposed == .unavailable { return .available(1) }
+                return proposed == .available(2) ? .unavailable : proposed
+            },
+            remote: RemoteSource { 2 }
+        )
+        try await bucket.load()
+        await #expect(throws: ContinuumError.self) {
+            if clear { try await bucket.reset() } else { try await bucket.load(using: .remote) }
+        }
+        #expect(bucket.value == .available(1))
+    }
+
     @Test("An omitted local source stores writes and clears on reset")
     func defaultInMemory() async throws {
-        let bucket = Bucket(Key<Int>("local.default"), remote: RemoteSource { 3 })
+        let bucket = ValueBucket(Int.self, remote: RemoteSource { 3 })
         try await bucket.load(using: .local)
         #expect(bucket.latest.value == .unavailable)
         #expect(bucket.error == nil)
@@ -22,26 +159,35 @@ struct LocalSourceTests {
         #expect(bucket.latest.value == .available(3))
     }
 
-    @Test("An in-memory load candidate reaches storage only at publication")
-    func inMemoryPublicationWrite() async throws {
-        let key = Key<Int>("local.commit")
-        let binding = LocalSource<Key<Int>>.inMemory(initialValue: .available(1)).bind(key)
-        let persistence = LocalPersistenceCoordinator(
-            access: binding.access,
-            keySpace: key,
-            logIdentity: BucketLogIdentity(namespace: key.namespace, version: key.version)
+    @Test("In-memory local reads see the published snapshot during and after refresh")
+    func inMemoryPublication() async throws {
+        let (started, request) = AsyncStream<Void>.makeStream()
+        let (response, deliver) = AsyncStream<Int>.makeStream()
+        let bucket = ValueBucket(
+            Int.self,
+            local: .inMemory(initialValue: .available(1)),
+            remote: RemoteSource {
+                request.finish()
+                for await value in response { return value }
+                throw Failure.rejected
+            }
         )
+        let refresh = Task { try await bucket.load(using: .remote) }
+        for await _ in started {}
+        try await bucket.load(using: .local)
+        #expect(bucket.value == .available(1))
 
-        try await persistence.persistBeforePublication(2)
-        #expect(try await persistence.read() == .available(1))
-        try await persistence.persistBeforePublication(3)
-        persistence.persistWithPublication(3)
-        #expect(try await persistence.read() == .available(3))
+        deliver.yield(3)
+        deliver.finish()
+        try await refresh.value
+        #expect(bucket.value == .available(3))
+        try await bucket.load(using: .local)
+        #expect(bucket.value == .available(3))
     }
 
     @Test("A load leaves a missing snapshot unavailable")
     func noSnapshot() async throws {
-        let bucket = Bucket(Key<Int>("local.no-snapshot"))
+        let bucket = ValueBucket(Int.self)
         try await bucket.load()
         #expect(bucket.latest.value == .unavailable)
         #expect(!bucket.isLoaded)
@@ -51,7 +197,7 @@ struct LocalSourceTests {
 
     @Test("An optional nil value is a present snapshot")
     func presentOptionalSnapshot() async throws {
-        let bucket = Bucket(Key<Int?>("local.optional-payload"), remote: RemoteSource { nil as Int? })
+        let bucket = ValueBucket(Int?.self, remote: RemoteSource { nil as Int? })
         try await bucket.load()
         guard case .available(nil) = bucket.latest.value else {
             Issue.record("Expected an available nil payload")
@@ -68,8 +214,8 @@ struct LocalSourceTests {
 
     @Test("A custom source persists available nil and reset clears it")
     func storedOptionalSnapshot() async throws {
-        let bucket = Bucket(
-            Key<Int?>("local.optional-edit"),
+        let bucket = ValueBucket(
+            Int?.self,
             local: LocalSource.availabilityFixture { .available(1) }
         )
         try await bucket.load()
@@ -100,17 +246,16 @@ struct LocalSourceTests {
 
     @Test("Indexed reads distinguish a nil payload from a missing index")
     func optionalIndexedValue() async throws {
-        let key = IndexedKey<Int, Int?>("local.optional-entry", indexedBy: { $0 ?? -1 })
-        let bucket = Bucket(key, local: .inMemory(initialValue: .available([nil, 2])))
+        let bucket = IndexedBucket(id: \Int?.fixtureID, local: .inMemory(initialValue: .available([nil, 2])))
         #expect(bucket[-1] == .available(nil))
         #expect(bucket.value(for: 3) == .unavailable)
-        #expect(try await bucket.load(id: -1) == nil)
+        #expect(try bucket[-1].get() == nil)
     }
 
     @Test("A normalized in-memory seed is published immediately and discarded on reset")
     func inMemorySeed() async throws {
-        let bucket = Bucket(
-            IndexedKey<Int, Int>("local.seed", indexedBy: { $0 }),
+        let bucket = IndexedBucket(
+            id: \Int.self,
             local: .inMemory(initialValue: .available([1, 2, 1]))
         )
 
@@ -126,12 +271,13 @@ struct LocalSourceTests {
 
     @Test("Reusing an in-memory definition gives each partition its own store")
     func partitionStorage() async throws {
-        let source = LocalSource<Key<Int>>.inMemory(initialValue: .available(1))
-        let buckets = PartitionedBucket(
-            Key<Int>("local.partitions"),
-            partitionedBy: String.self,
-            local: { _ in source }
-        )
+        let source = LocalSource<Int>.inMemory(initialValue: .available(1))
+        let buckets = Partitioned { (_: String) in
+            ValueBucket(
+                Int.self,
+                local: source
+            )
+        }
         #expect(buckets["first"].value == .available(1))
         try await buckets["first"].put(9)
         try await buckets["first"].load()
@@ -144,8 +290,8 @@ struct LocalSourceTests {
         let (events, signal) = AsyncStream<Void>.makeStream()
         let (started, request) = AsyncStream<Void>.makeStream()
         let (response, deliver) = AsyncStream<Int>.makeStream()
-        let bucket = Bucket(
-            Key<Int>("local.invalidation"),
+        let bucket = ValueBucket(
+            Int.self,
             local: .inMemory(initialValue: .available(1), invalidationSignal: { events }),
             remote: RemoteSource {
                 request.yield(())
@@ -176,8 +322,8 @@ struct LocalSourceTests {
     func typedUpdateRequiresLoadedSnapshot() async throws {
         let store = Store(7)
         var edits = 0
-        let bucket = Bucket(
-            Key<Int>("local.typed-update"),
+        let bucket = ValueBucket(
+            Int.self,
             local: LocalSource.optionalFixture { await store.value } persist: { await store.write($0) },
             mutate: Mutate { (delta: Int) in
                 .update { current in
@@ -206,20 +352,74 @@ struct LocalSourceTests {
         #expect(await store.value == nil)
     }
 
-    @Test("Local-only buckets use their configured store for snapshot loads", arguments: [false, true])
+    @Test("A fresh publication skips the getter and leaves the composition unchanged")
+    func freshPublicationSkipsStorage() async throws {
+        let store = Store<[Int]>([])
+        let bucket = IndexedBucket(
+            id: \Int.self,
+            local: LocalSource.optionalFixture {
+                await store.recordRead()
+                return await store.value
+            } persist: { await store.write($0) },
+            remote: RemoteSource { [9] }
+        )
+        var transforms = 0
+        let composition = Composition { Input(bucket) } transform: { values in
+            transforms += 1
+            return values
+        }
+
+        await composition.load()
+        await store.write([2])
+        try await bucket.load()
+        await composition.load()
+        #expect(composition.latest.value == .available([]))
+        #expect(await store.reads == 1)
+        #expect(transforms == 1)
+
+        await composition.load(using: .local)
+        #expect(composition.latest.value == .available([2]))
+        #expect(await store.reads == 2)
+        #expect(transforms == 2)
+    }
+
+    @Test("A failed explicit read leaves fresh data and its error intact until another read succeeds")
+    func explicitReadRecovery() async throws {
+        let store = Store(1)
+        let bucket = ValueBucket(Int.self, local: LocalSource.testStore {
+            guard let value = await store.value else { throw Failure.rejected }
+            return value
+        })
+        try await bucket.load()
+        await store.write(nil)
+        await #expect(throws: Failure.rejected) { try await bucket.load(using: .local) }
+        await store.write(2)
+        try await bucket.load()
+        #expect(bucket.value == .available(1))
+        #expect(bucket.error as? Failure == .rejected)
+        try await bucket.load(using: .local)
+        #expect(bucket.value == .available(2))
+        #expect(bucket.error == nil)
+    }
+
+    @Test("Local-only buckets reuse fresh snapshots until an explicit local read", arguments: [false, true])
     func localOnlyLoad(inMemory: Bool) async throws {
         let store = Store(1)
-        let local: LocalSource<Key<Int>> = if inMemory {
+        let local: LocalSource<Int> = if inMemory {
             .inMemory(initialValue: .available(1))
         } else {
             LocalSource.optionalFixture { await store.value } persist: { await store.write($0) }
         }
-        let bucket = Bucket(Key<Int>("local.load"), local: local)
+        let bucket = ValueBucket(Int.self, local: local)
 
         try await bucket.load()
         #expect(bucket.latest.value == .available(1))
         await store.write(2)
         try await bucket.load()
+        #expect(bucket.latest.value == .available(1))
+        try await bucket.load(using: .automatic)
+        #expect(bucket.latest.value == .available(1))
+        try await bucket.load(using: .local)
         #expect(bucket.latest.value == .available((inMemory ? 1 : 2)))
         #expect(bucket.value == .available((inMemory ? 1 : 2)))
         #expect(bucket.error == nil)
@@ -230,8 +430,8 @@ struct LocalSourceTests {
     func localHitPreservesRemoteError(policy: LoadPolicy, alreadyLoaded: Bool) async throws {
         let local = Store(1)
         let remote = Store<Int>(nil)
-        let bucket = Bucket(
-            Key<Int>("local.preserves-remote-error"),
+        let bucket = ValueBucket(
+            Int.self,
             local: LocalSource.optionalFixture { await local.value } persist: { await local.write($0) },
             remote: RemoteSource {
                 guard let value = await remote.value else { throw Failure.rejected }
@@ -243,8 +443,9 @@ struct LocalSourceTests {
         await #expect(throws: Failure.rejected) { try await bucket.load(using: .remote) }
         await local.write(2)
         try await bucket.load(using: policy)
-        #expect(bucket.latest.value == .available(2))
-        #expect(bucket.value == .available(2))
+        let expected = alreadyLoaded && policy == .automatic ? 1 : 2
+        #expect(bucket.latest.value == .available(expected))
+        #expect(bucket.value == .available(expected))
         #expect(bucket.error as? Failure == .rejected)
 
         await remote.write(3)
@@ -257,8 +458,8 @@ struct LocalSourceTests {
           arguments: [LoadPolicy.automatic, .local], [LoadPolicy.automatic, .local])
     func localReadClearsLocalError(failedPolicy: LoadPolicy, recoveryPolicy: LoadPolicy) async throws {
         let store = Store(1)
-        let bucket = Bucket(
-            Key<Int>("local.clears-local-error"),
+        let bucket = ValueBucket(
+            Int.self,
             local: LocalSource.optionalFixture {
                 guard let value = await store.value else { throw Failure.rejected }
                 return value
@@ -269,10 +470,9 @@ struct LocalSourceTests {
             }
         )
 
-        try await bucket.load()
         await store.write(nil)
         await #expect(throws: Failure.rejected) { try await bucket.load(using: failedPolicy) }
-        #expect(bucket.value == .available(1))
+        #expect(bucket.value == .unavailable)
         #expect(bucket.error as? Failure == .rejected)
 
         await store.write(2)
@@ -285,8 +485,8 @@ struct LocalSourceTests {
     @Test("Local loading reads custom storage and skips remote validation")
     func readsCustomSource() async throws {
         let store = Store(1)
-        let bucket = Bucket(
-            Key<Int>("local.custom"),
+        let bucket = ValueBucket(
+            Int.self,
             staleAfter: .zero,
             local: LocalSource.optionalFixture { await store.value } persist: { await store.write($0) },
             remote: RemoteSource { 9 }
@@ -307,172 +507,91 @@ struct LocalSourceTests {
         #expect(await store.value == 9)
     }
 
-    @Test("Local entry loads expose stored values without adding collection members")
-    func readsStoredEntry() async throws {
-        let store = Store([Entry(id: 1, name: "Published")])
-        let bucket = Bucket(
-            IndexedKey<Int, Entry>("local.entry"),
-            local: LocalSource.optionalFixture { await store.value } persist: { await store.write($0) },
-            remote: RemoteSource { throw Failure.rejected } loadEntry: { _ in throw Failure.rejected }
-        )
-
-        try await bucket.load()
-        let stored = [Entry(id: 1, name: "Stored"), Entry(id: 2, name: "Separate")]
-        await store.write(stored)
-        #expect(try await bucket.load(id: 1, using: .local).name == "Stored")
-        #expect(try await bucket.load(id: 2, using: .local).name == "Separate")
-        #expect(try await bucket.load(id: 2).name == "Separate")
-        #expect(!bucket[2].isAvailable)
-        #expect(bucket.values.map(\.name) == ["Published"])
-        #expect(await store.value?.map(\.name) == ["Stored", "Separate"])
-        await #expect(throws: ContinuumError.self) {
-            try await bucket.load(id: 3, using: .local)
-        }
-        #expect(bucket.error == nil)
-    }
-
-    @Test("An automatic local hit leaves an active entry fetch running", arguments: [false, true])
-    func automaticHitPreservesEntryFetch(inMemory: Bool) async throws {
-        let initial = Entry(id: 1, name: "Initial")
-        let updated = Entry(id: 1, name: "Fetched")
-        let store = Store([initial])
-        let (started, request) = AsyncStream<Void>.makeStream()
-        let (response, deliver) = AsyncStream<Entry>.makeStream()
-        defer { deliver.finish() }
-        let local: LocalSource<IndexedKey<Int, Entry>> = if inMemory {
-            .inMemory(initialValue: .available([initial]))
-        } else {
-            LocalSource.optionalFixture { await store.value } persist: { await store.write($0) }
-        }
-        let bucket = Bucket(
-            IndexedKey<Int, Entry>("local.active-entry"),
-            local: local,
-            remote: RemoteSource { [initial] } loadEntry: { _ in
-                request.yield(())
-                request.finish()
-                for await entry in response { return entry }
-                throw Failure.rejected
-            }
-        )
-
-        try await bucket.load()
-        let fetch = Task { try await bucket.load(id: 1, using: .remote) }
-        for await _ in started {}
-        try await bucket.load()
-        #expect(bucket.latest.value.map { $0.first?.name } == .available("Initial"))
-        deliver.yield(updated)
-        deliver.finish()
-        #expect(try await fetch.value.name == "Fetched")
-        #expect(bucket[1].map(\.name) == .available("Fetched"))
-    }
-
-    @Test("An automatic local hit leaves an earlier explicit local read running")
-    func automaticHitPreservesLocalRead() async throws {
+    @Test("Automatic callers share an explicit local read and fetch only on a miss", arguments: [false, true])
+    func automaticJoinsLocalRead(hit: Bool) async throws {
         let (reads, didRead) = AsyncStream<Void>.makeStream()
-        let (values, provideValue) = AsyncStream<Int>.makeStream()
+        let (gate, release) = AsyncStream<Void>.makeStream()
         let (loading, didRequestLoad) = AsyncStream<Void>.makeStream()
-        defer { provideValue.finish() }
-
-        let bucket = Bucket(
-            Key<Int>("local.overlapping-reads"),
+        let store = Store<Int>(nil)
+        let bucket = ValueBucket(
+            Int.self,
             local: LocalSource.optionalFixture {
-                didRead.yield(())
-                for await value in values { return value }
-                throw Failure.rejected
-            } persist: { _ in },
-            remote: RemoteSource {
-                Issue.record("Expected the snapshot load to stay local")
-                throw Failure.rejected
-            }
+                await store.recordRead()
+                didRead.finish()
+                for await _ in gate {}
+                return hit ? 1 : nil
+            } persist: { await store.write($0) },
+            remote: RemoteSource { 2 }
         )
-        var read = reads.makeAsyncIterator()
+
         let local = Task { try await bucket.load(using: .local) }
-        _ = await read.next()
+        for await _ in reads {}
         let automatic = Task {
             didRequestLoad.finish()
-            return try await bucket.load()
+            try await bucket.load()
         }
         for await _ in loading {}
-
-        provideValue.yield(1)
-        _ = await read.next()
-        provideValue.yield(2)
+        release.finish()
         try await local.value
         try await automatic.value
-        #expect(bucket.value == .available(2))
+        #expect(await store.reads == 1)
+        #expect(bucket.value == .available(hit ? 1 : 2))
     }
 
-    @Test("Remote fallback cancels an older fetch and lets an entry waiting for the snapshot proceed")
-    func remoteFallbackPreservesWaitingEntry() async throws {
-        let initial = Entry(id: 1, name: "Initial")
-        let replacement = Entry(id: 2, name: "Replacement")
-        let store = Store([initial])
-        let (readingLocal, didStartLocal) = AsyncStream<Void>.makeStream()
-        let (localGate, releaseLocal) = AsyncStream<Void>.makeStream()
-        let (readingRemote, didStartRemote) = AsyncStream<Void>.makeStream()
-        let (remoteGate, releaseRemote) = AsyncStream<Void>.makeStream()
-        let (fetchingOld, didStartOld) = AsyncStream<Void>.makeStream()
-        let (entryGate, releaseEntry) = AsyncStream<Void>.makeStream()
-        let (waiting, didRequestEntry) = AsyncStream<Void>.makeStream()
-        defer {
-            releaseLocal.finish()
-            releaseRemote.finish()
-            releaseEntry.finish()
-        }
+    @Test("An earlier local read cannot publish once a refresh has reserved its write")
+    func lateLocalReadDuringCommit() async throws {
+        let (reading, startRead) = AsyncStream<Void>.makeStream()
+        let (releaseRead, finishRead) = AsyncStream<Void>.makeStream()
+        let (writing, startWrite) = AsyncStream<Void>.makeStream()
+        let (releaseWrite, finishWrite) = AsyncStream<Void>.makeStream()
+        defer { finishWrite.finish() }
 
-        let bucket = Bucket(
-            IndexedKey<Int, Entry>("local.entry-replacement"),
-            local: LocalSource.optionalFixture {
-                if let stored = await store.value { return stored }
-                didStartLocal.finish()
-                for await _ in localGate {}
-                return nil
-            } persist: { await store.write($0) },
-            remote: RemoteSource {
-                didStartRemote.finish()
-                for await _ in remoteGate {}
-                return [replacement]
-            } loadEntry: { id in
-                if id == initial.id {
-                    didStartOld.finish()
-                    for await _ in entryGate {}
-                    try Task.checkCancellation()
-                }
-                return Entry(id: id, name: "Fetched")
-            }
+        let local = LocalSource<Int> {
+            startRead.finish()
+            for await _ in releaseRead {}
+            return .available(1)
+        } persist: { snapshot in
+            startWrite.finish()
+            for await _ in releaseWrite {}
+            return snapshot
+        }
+        let bucket = _CoreBucket<Int, MutationAction<Int>, RemoteKind.Snapshot>(
+            editing: { $0 }, storing: { $0 },
+            normalize: { value in
+                // Normalization and reserving the write run in the same main-actor turn.
+                // Release the blocked read just as the refresh queues behind it.
+                if value == 2 { finishRead.finish() }
+                return value
+            },
+            count: { _ in 1 }, name: nil, local: local,
+            remote: RemoteSource { 2 }.operation, mutate: .direct, staleAfter: nil
         )
-        try await bucket.load()
-        let old = Task { try await bucket.load(id: 1, using: .remote) }
-        for await _ in fetchingOld {}
-        await store.write(nil)
-        let load = Task { try await bucket.load() }
-        for await _ in readingLocal {}
-        let next = Task {
-            didRequestEntry.finish()
-            return try await bucket.load(id: 2)
-        }
-        for await _ in waiting {}
+        let read = Task { try await bucket.load(using: .local) }
+        for await _ in reading {}
+        let refresh = Task { try await bucket.load(using: .remote) }
+        for await _ in writing {}
+        try await read.value
+        #expect(bucket.availability == .unavailable)
+        #expect(bucket.isLoading)
 
-        releaseLocal.finish()
-        for await _ in readingRemote {}
-        releaseEntry.finish()
-        await #expect(throws: CancellationError.self) { try await old.value }
-        releaseRemote.finish()
-        try await load.value
-        #expect(bucket.values.first?.name == "Replacement")
-        #expect(try await next.value.name == "Replacement")
-        #expect(bucket[2].map(\.name) == .available("Replacement"))
+        finishWrite.finish()
+        try await refresh.value
+        #expect(bucket.availability == .available(2))
+        #expect(!bucket.isLoading)
     }
 
-    @Test("An automatic load re-reads the custom source before refreshing when validation is due")
-    func readsBeforeRefreshing() async throws {
+    @Test("A stale publication refreshes directly and stays visible during the fetch")
+    func staleRefreshSkipsStorage() async throws {
         let store = Store(1)
         let (started, request) = AsyncStream<Void>.makeStream()
         let (response, deliver) = AsyncStream<Int>.makeStream()
-        let bucket = Bucket(
-            Key<Int>("local.refresh"),
+        let bucket = ValueBucket(
+            Int.self,
             staleAfter: .zero,
-            local: LocalSource.optionalFixture { await store.value } persist: { await store.write($0) },
+            local: LocalSource.optionalFixture {
+                await store.recordRead()
+                return await store.value
+            } persist: { await store.write($0) },
             remote: RemoteSource {
                 request.yield(())
                 request.finish()
@@ -486,8 +605,10 @@ struct LocalSourceTests {
         await store.write(3)
         let refresh = Task { try await bucket.load() }
         for await _ in started {}
-        #expect(bucket.value == .available(3))
+        #expect(await store.reads == 1)
+        #expect(bucket.value == .available(1))
         try await bucket.load(using: .local)
+        #expect(await store.reads == 2)
         #expect(bucket.latest.value == .available(3))
         deliver.yield(4)
         deliver.finish()
@@ -496,13 +617,13 @@ struct LocalSourceTests {
         #expect(await store.value == 4)
     }
 
-    @Test("A local miss that reloads remotely supersedes an older page")
-    func remoteFallbackSupersedesPage() async throws {
+    @Test("A fresh automatic hit preserves pagination when storage changes externally")
+    func freshHitPreservesPage() async throws {
         let store = Store<[Int]>(nil)
         let (started, request) = AsyncStream<Void>.makeStream()
         let (blocked, release) = AsyncStream<Void>.makeStream()
-        let bucket = Bucket(
-            IndexedKey<Int, Int>("local.page-replacement", indexedBy: { $0 }),
+        let bucket = IndexedBucket(
+            id: \Int.self,
             local: LocalSource.optionalFixture { await store.value } persist: { await store.write($0) },
             remote: RemoteSource {
                 Page(values: [1], next: 1)
@@ -522,16 +643,16 @@ struct LocalSourceTests {
         try await bucket.load()
         #expect(bucket.latest.value == .available([1]))
         release.finish()
-        await #expect(throws: CancellationError.self) { try await oldPage.value }
-        #expect(await store.value == [1])
-        #expect(bucket.values == [1])
+        try await oldPage.value
+        #expect(await store.value == [1, 2])
+        #expect(bucket.values == [1, 2])
     }
 
     @Test("Rollback restores the source value captured before an optimistic edit")
     func rollbackToStoredValue() async throws {
         let store = Store(1)
-        let bucket = Bucket(
-            Key<Int>("local.rollback"),
+        let bucket = ValueBucket(
+            Int.self,
             local: LocalSource.optionalFixture { await store.value } persist: { await store.write($0) }
         )
         try await bucket.load()
@@ -547,6 +668,8 @@ struct LocalSourceTests {
         #expect(bucket.value == .available(1))
         #expect(await store.value == 2)
         try await bucket.load()
+        #expect(bucket.latest.value == .available(1))
+        try await bucket.load(using: .local)
         #expect(bucket.latest.value == .available(2))
     }
 
@@ -559,6 +682,9 @@ struct LocalSourceTests {
 
     private actor Store<Value: Sendable> {
         private(set) var value: Value?
+        private(set) var reads = 0
+
+        func recordRead() { reads += 1 }
 
         init(_ value: Value?) { self.value = value }
 
@@ -566,4 +692,8 @@ struct LocalSourceTests {
             self.value = value
         }
     }
+}
+
+private extension Optional where Wrapped == Int {
+    nonisolated var fixtureID: Int { self ?? -1 }
 }

@@ -141,7 +141,7 @@ struct ContentView: View {
                     text: "\(catalog.products.count) values",
                     tint: .indigo
                 )
-                if catalog.products.hasNextPage {
+                if catalog.products.pagination.hasNextPage {
                     StatePill(icon: "arrow.down", text: "More", tint: .orange)
                 }
             }
@@ -154,22 +154,23 @@ struct ContentView: View {
                 .accessibilityIdentifier("catalog.error")
             }
 
-            if catalog.products.values.isEmpty {
+            let products = catalog.products.items
+            if products.isEmpty {
                 EmptySnapshotView()
             } else {
                 VStack(spacing: 0) {
-                    ForEach(Array(catalog.products.values.enumerated()), id: \.element.id) { index, product in
+                    ForEach(products) { product in
                         ProductRow(product: product) {
                             Task { await catalog.remove(product) }
                         }
-                        if index < catalog.products.values.count - 1 {
+                        if product.id != products.last?.id {
                             Divider().padding(.leading, 50)
                         }
                     }
                 }
             }
 
-            if catalog.products.isLoadingNextPage {
+            if catalog.products.pagination.isLoadingNextPage {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text("Following the next cursor…")
@@ -178,7 +179,7 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity)
                 .padding()
                 .accessibilityIdentifier("catalog.loading-next")
-            } else if catalog.products.hasNextPage {
+            } else if catalog.products.pagination.hasNextPage {
                 Button {
                     Task { await catalog.loadNextPage() }
                 } label: {
@@ -241,7 +242,7 @@ struct ContentView: View {
                 .buttonStyle(SecondaryActionButtonStyle(tint: .teal))
                 .accessibilityIdentifier("recommendations.load")
             } else {
-                ForEach(partition.values) { product in
+                ForEach(partition.items) { product in
                     ProductRow(product: product, delete: nil)
                 }
             }

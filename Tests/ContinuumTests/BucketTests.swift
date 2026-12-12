@@ -5,7 +5,7 @@ import Testing
 
 @Suite("Data buckets")
 struct BucketTests {
-    nonisolated private struct Label: Equatable, Sendable {
+    nonisolated private struct Label: Identifiable, Equatable, Sendable {
         let id: Int
         let text: String
     }
@@ -25,18 +25,9 @@ struct BucketTests {
         case sell
     }
 
-    private enum TestData {
-        static let count = Key<Int>("test.count")
-        static let labels = IndexedKey<Int, Label>(
-            "test.labels",
-            indexedBy: \.id
-        )
-        static let subscription = Key<Subscription>("test.subscription")
-    }
-
     @Test("A singleton bucket stores and removes its value")
     func singletonMemory() async throws {
-        let count = Bucket(TestData.count, local: LocalSource.testStore { 0 })
+        let count = ValueBucket(Int.self, local: LocalSource.testStore { 0 })
 
         #expect(count.value == .unavailable)
         #expect(count.isLoaded == false)
@@ -55,7 +46,7 @@ struct BucketTests {
 
     @Test("A stored value participates in observation tracking")
     func observation() async throws {
-        let count = Bucket(TestData.count, local: LocalSource.testStore { 0 })
+        let count = ValueBucket(Int.self, local: LocalSource.testStore { 0 })
         try await count.load()
 
         try await confirmation { changed in
@@ -72,7 +63,7 @@ struct BucketTests {
     @Test("Updates emit an established snapshot immediately")
     func updatesEmitEstablishedSnapshot() async throws {
         let expected = Label(id: 1, text: "one")
-        let labels = Bucket(TestData.labels, local: LocalSource.testStore { [expected] })
+        let labels = IndexedBucket(id: \Label.id, local: LocalSource.testStore { [expected] })
         try await labels.load()
         var updates = labels.makeAsyncIterator()
 
@@ -85,7 +76,7 @@ struct BucketTests {
 
     @Test("Updates emit reset while the bucket remains unavailable")
     func updatesEmitReset() async throws {
-        let labels = Bucket(TestData.labels, local: LocalSource.testStore { [Label(id: 1, text: "before")] })
+        let labels = IndexedBucket(id: \Label.id, local: LocalSource.testStore { [Label(id: 1, text: "before")] })
         try await labels.load()
         var updates = labels.makeAsyncIterator()
         _ = await updates.next()
@@ -101,7 +92,7 @@ struct BucketTests {
     @Test("An indexed subscript returns the model")
     func indexedSubscript() async throws {
         let label = Label(id: 7, text: "seven")
-        let labels = Bucket(TestData.labels, local: LocalSource.testStore { [label] })
+        let labels = IndexedBucket(id: \Label.id, local: LocalSource.testStore { [label] })
 
         try await labels.load()
 
@@ -111,7 +102,7 @@ struct BucketTests {
 
     @Test("Removing the final indexed value emits loaded empty")
     func indexedRemovalRemainsAvailable() async throws {
-        let labels = Bucket(TestData.labels, local: LocalSource.testStore { [Label(id: 1, text: "one")] })
+        let labels = IndexedBucket(id: \Label.id, local: LocalSource.testStore { [Label(id: 1, text: "one")] })
         try await labels.load()
         var updates = labels.makeAsyncIterator()
         _ = await updates.next()
@@ -127,9 +118,9 @@ struct BucketTests {
         #expect(snapshot.isEmpty)
     }
 
-    @Test("The outer key context types a singleton remote source")
+    @Test("The snapshot type provides context for the remote source")
     func singletonRemoteSourceInference() async throws {
-        let count = Bucket(TestData.count, remote: RemoteSource { 42 })
+        let count = ValueBucket(Int.self, remote: RemoteSource { 42 })
 
         try await count.load()
         let value = count.value
@@ -141,8 +132,8 @@ struct BucketTests {
 
     @Test("An indexed source loads the complete snapshot atomically")
     func indexedRemoteSourceInference() async throws {
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             remote: RemoteSource {
                 [
                     Label(id: 2, text: "two"),
@@ -163,11 +154,10 @@ struct BucketTests {
     @Test("The partition initializer establishes independent snapshots")
     func partitionedSnapshots() async throws {
         let requested = PartitionCounter<Purpose>()
-        let labels: PartitionedIndexedBucket<Purpose, Int, Label, RemoteKind.Snapshot> = PartitionedBucket(
-            TestData.labels,
-            partitionedBy: Purpose.self,
-            remote: { purpose in
-                RemoteSource {
+        let labels = Partitioned { (purpose: Purpose) in
+            IndexedBucket(
+                id: \Label.id,
+                remote: RemoteSource {
                     await requested.increment(purpose)
                     switch purpose {
                     case .buy:
@@ -176,8 +166,8 @@ struct BucketTests {
                         return [Label(id: 2, text: "sell")]
                     }
                 }
-            }
-        )
+            )
+        }
 
         let buying = labels[.buy]
         let selling = labels[.sell]
@@ -203,11 +193,12 @@ struct BucketTests {
 
     @Test("Update streams are scoped to a partition lifetime")
     func partitionedUpdates() async throws {
-        let labels = PartitionedBucket(
-            TestData.labels,
-            partitionedBy: Purpose.self,
-            local: { _ in LocalSource.testStore { [Label(id: 1, text: "buy")] } }
-        )
+        let labels = Partitioned { (_: Purpose) in
+            IndexedBucket(
+                id: \Label.id,
+                local: LocalSource.testStore { [Label(id: 1, text: "buy")] }
+            )
+        }
         let buying = labels[.buy]
         let selling = labels[.sell]
         var buyingUpdates = buying.makeAsyncIterator()
@@ -227,13 +218,14 @@ struct BucketTests {
 
     @Test("A composition combines buckets and selected partitions")
     func combinedUpdates() async throws {
-        let count = Bucket(TestData.count, local: LocalSource.testStore { 2 })
-        let labels = Bucket(TestData.labels, local: LocalSource.testStore { [Label(id: 1, text: "one")] })
-        let subscriptions = PartitionedBucket(
-            TestData.subscription,
-            partitionedBy: Purpose.self,
-            local: { _ in LocalSource.testStore { Subscription(plan: "plus", runs: []) } }
-        )
+        let count = ValueBucket(Int.self, local: LocalSource.testStore { 2 })
+        let labels = IndexedBucket(id: \Label.id, local: LocalSource.testStore { [Label(id: 1, text: "one")] })
+        let subscriptions = Partitioned { (_: Purpose) in
+            ValueBucket(
+                Subscription.self,
+                local: LocalSource.testStore { Subscription(plan: "plus", runs: []) }
+            )
+        }
         let subscription = subscriptions[.buy]
         let composition = Composition {
             Input(count)
@@ -265,8 +257,8 @@ struct BucketTests {
     @Test("A refresh does not republish the established snapshot")
     func updatesIgnoreRefreshBookkeeping() async throws {
         let gate = SnapshotGate<[Label]>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             remote: RemoteSource {
                 await gate.load()
             }
@@ -304,11 +296,12 @@ struct BucketTests {
 
     @Test("A loaded empty partition does not load another partition")
     func partitionedEmptyState() async throws {
-        let labels = PartitionedBucket(
-            TestData.labels,
-            partitionedBy: Purpose.self,
-            remote: { _ in RemoteSource { [] } }
-        )
+        let labels = Partitioned { (_: Purpose) in
+            IndexedBucket(
+                id: \Label.id,
+                remote: RemoteSource { [] }
+            )
+        }
 
         try await labels[.buy].load()
 
@@ -320,11 +313,12 @@ struct BucketTests {
 
     @Test("Partition mutations remain scoped to the selected list")
     func partitionedMutations() async throws {
-        let labels = PartitionedBucket(
-            TestData.labels,
-            partitionedBy: Purpose.self,
-            local: { _ in LocalSource.testStore { [] } }
-        )
+        let labels = Partitioned { (_: Purpose) in
+            IndexedBucket(
+                id: \Label.id,
+                local: LocalSource.testStore { [] }
+            )
+        }
 
         try await labels[.buy].load()
         try await labels[.sell].load()
@@ -344,17 +338,16 @@ struct BucketTests {
     @Test("Loads coalesce within a partition but not across partitions")
     func partitionedCoalescing() async throws {
         let counter = PartitionCounter<Purpose>()
-        let labels = PartitionedBucket(
-            TestData.labels,
-            partitionedBy: Purpose.self,
-            remote: { purpose in
-                RemoteSource {
+        let labels = Partitioned { (purpose: Purpose) in
+            IndexedBucket(
+                id: \Label.id,
+                remote: RemoteSource {
                     await counter.increment(purpose)
                     try await Task.sleep(for: .milliseconds(20))
                     return [Label(id: purpose == .buy ? 1 : 2, text: "loaded")]
                 }
-            }
-        )
+            )
+        }
 
         async let firstBuy = labels[.buy].load()
         async let secondBuy = labels[.buy].load()
@@ -367,11 +360,12 @@ struct BucketTests {
 
     @Test("A selected partition participates in observation tracking")
     func partitionObservation() async throws {
-        let labels = PartitionedBucket(
-            TestData.labels,
-            partitionedBy: Purpose.self,
-            local: { _ in LocalSource.testStore { [] } }
-        )
+        let labels = Partitioned { (_: Purpose) in
+            IndexedBucket(
+                id: \Label.id,
+                local: LocalSource.testStore { [] }
+            )
+        }
         let buying = labels[.buy]
         try await buying.load()
 
@@ -389,8 +383,8 @@ struct BucketTests {
     @Test("Mutations persist normalized atomic snapshots")
     func mutationPersistence() async throws {
         let writes = SnapshotRecorder<[Label]>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture {
                 []
             } persist: { snapshot in
@@ -421,8 +415,8 @@ struct BucketTests {
         let remoteStores = SnapshotRecorder<Label>()
         let submitted = Label(id: 1, text: "draft")
         let authoritative = Label(id: 1, text: "published")
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture {
                 []
             } persist: { snapshot in
@@ -469,8 +463,8 @@ struct BucketTests {
     func resetDuringMutation(fails: Bool) async throws {
         let remoteStore = SnapshotGate<Label>()
         let writes = SnapshotRecorder<[Label]>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture {
                 []
             } persist: { snapshot in
@@ -518,8 +512,8 @@ struct BucketTests {
     @Test("An authoritative remote identifier replaces the submitted entry")
     func authoritativeRemoteIdentifier() async throws {
         let existing = Label(id: 1, text: "existing")
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.testStore {
                 [existing]
             },
@@ -544,7 +538,7 @@ struct BucketTests {
     func voidRemoteStore() async throws {
         let stored = SnapshotRecorder<Int>()
         let removed = Counter()
-        let count = Bucket(TestData.count, local: LocalSource.testStore { 0 })
+        let count = ValueBucket(Int.self, local: LocalSource.testStore { 0 })
         try await count.load()
 
         try await count.mutate { mutation in
@@ -574,8 +568,8 @@ struct BucketTests {
         let writes = SnapshotRecorder<[Label]>()
         let remoteStore = SnapshotGate<Label>()
         let existing = Label(id: 1, text: "existing")
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture {
                 [existing]
             } persist: { snapshot in
@@ -625,8 +619,8 @@ struct BucketTests {
     @Test("A failed remote mutation while unloaded only throws to the caller")
     func unloadedMutationFailure() async {
         let writes = SnapshotRecorder<Int>()
-        let count = Bucket(
-            TestData.count,
+        let count = ValueBucket(
+            Int.self,
             local: LocalSource.optionalFixture { nil } persist: { snapshot in
                 await writes.record(snapshot)
             }
@@ -652,8 +646,8 @@ struct BucketTests {
         let writes = SnapshotRecorder<[Label]>()
         let remoteRemove = SnapshotGate<Void>()
         let existing = Label(id: 1, text: "existing")
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture {
                 [existing]
             } persist: { snapshot in
@@ -692,8 +686,8 @@ struct BucketTests {
         let remoteStores = Counter()
         let localWrites = Counter()
         let existing = Label(id: 1, text: "existing")
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture {
                 [existing]
             } persist: { _ in
@@ -724,8 +718,8 @@ struct BucketTests {
     @Test("Removing a singleton persists an absent snapshot")
     func singletonPersistenceRemoval() async throws {
         let writes = SnapshotRecorder<Int>()
-        let count = Bucket(
-            TestData.count,
+        let count = ValueBucket(
+            Int.self,
             local: LocalSource.optionalFixture {
                 0
             } persist: { snapshot in
@@ -747,8 +741,8 @@ struct BucketTests {
     @Test("Concurrent mutations derive snapshots serially")
     func concurrentMutationPersistence() async throws {
         let writes = PersistenceGate<[Label]>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture {
                 []
             } persist: { snapshot in
@@ -783,8 +777,8 @@ struct BucketTests {
     @Test("Coalesced remote loading writes through once")
     func remoteWriteThroughCoalescing() async throws {
         let writes = SnapshotRecorder<[Label]>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture {
                 nil
             } persist: { snapshot in
@@ -807,8 +801,8 @@ struct BucketTests {
     @Test("A first load failure emits unavailability with the error")
     func remotePersistenceFailure() async {
         let response = SnapshotGate<[Label]>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture {
                 nil
             } persist: { _ in
@@ -844,8 +838,8 @@ struct BucketTests {
     @Test("Initial load and retry failures each publish unavailability with their error")
     func initialLoadRetryFailure() async {
         let attempts = Counter()
-        let bucket = Bucket(
-            TestData.count,
+        let bucket = ValueBucket(
+            Int.self,
             remote: RemoteSource {
                 await attempts.increment()
                 if await attempts.value == 1 { throw TestError.failed }
@@ -864,8 +858,8 @@ struct BucketTests {
 
     @Test("A remote persistence failure retains an established empty snapshot")
     func remotePersistenceFailureWithSnapshot() async throws {
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture { [Label]() } persist: { _ in throw TestError.failed },
             remote: RemoteSource { [Label(id: 1, text: "remote")] }
         )
@@ -881,7 +875,7 @@ struct BucketTests {
 
     @Test("Indexed values preserve insertion order")
     func insertionOrder() async throws {
-        let labels = Bucket(TestData.labels, local: LocalSource.testStore { [] })
+        let labels = IndexedBucket(id: \Label.id, local: LocalSource.testStore { [] })
 
         #expect(labels.isEmpty)
         #expect(labels.isLoaded == false)
@@ -909,8 +903,8 @@ struct BucketTests {
 
     @Test("Duplicate indices retain first position and last value")
     func duplicateNormalization() async throws {
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.testStore {
                 [
                     Label(id: 1, text: "first"),
@@ -928,7 +922,7 @@ struct BucketTests {
 
     @Test("A successful empty snapshot is loaded, not untouched")
     func emptySnapshotState() async throws {
-        let labels = Bucket(TestData.labels, remote: RemoteSource { [] })
+        let labels = IndexedBucket(id: \Label.id, remote: RemoteSource { [] })
 
         #expect(labels.values.isEmpty)
         #expect(labels.isLoaded == false)
@@ -947,8 +941,8 @@ struct BucketTests {
     @Test("A cached empty snapshot resolves from memory")
     func cachedEmptySnapshot() async throws {
         let counter = Counter()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             remote: RemoteSource {
                 await counter.increment()
                 return []
@@ -963,8 +957,8 @@ struct BucketTests {
 
     @Test("An automatic load falls through a local miss to remote")
     func remoteFallback() async throws {
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: .inMemory(),
             remote: RemoteSource { [Label(id: 5, text: "remote")] }
         )
@@ -979,8 +973,8 @@ struct BucketTests {
     func remoteLoading() async throws {
         let local = Counter()
         let remote = Counter()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.testStore {
                 await local.increment()
                 return [Label(id: 3, text: "local")]
@@ -1003,8 +997,8 @@ struct BucketTests {
     @Test("Concurrent cached loads share one source flight")
     func coalescing() async throws {
         let counter = Counter()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             remote: RemoteSource {
                 await counter.increment()
                 try await Task.sleep(for: .milliseconds(20))
@@ -1020,86 +1014,250 @@ struct BucketTests {
         #expect(await counter.value == 1)
     }
 
-    @Test("A remote load supersedes cached source work")
-    func remoteSupersedesCachedLoad() async throws {
-        let local = Counter()
-        let remoteCounter = Counter()
-        let labels = Bucket(
-            TestData.labels,
-            local: LocalSource.testStore {
-                await local.increment()
-                try await Task.sleep(for: .milliseconds(20))
-                return [Label(id: 8, text: "local")]
-            },
-            remote: RemoteSource {
-                await remoteCounter.increment()
-                return [Label(id: 8, text: "remote")]
-            }
-        )
+    @Test("Concurrent forced refreshes share one fetch and its outcome", arguments: [false, true])
+    func repeatedRemoteLoads(fails: Bool) async throws {
+        let calls = Counter()
+        let (blocked, release) = AsyncStream<Void>.makeStream()
+        let (started, didStart) = AsyncStream<Void>.makeStream()
+        let bucket = ValueBucket(Int.self, remote: RemoteSource {
+            await calls.increment()
+            for await _ in blocked {}
+            if fails { throw TestError.refresh }
+            return 7
+        })
 
-        let cached = Task {
-            try await labels.load()
+        let first = Task { try await bucket.load(using: .remote) }
+        await calls.waitUntilIncremented()
+        let second = Task {
+            didStart.finish()
+            try await bucket.load(using: .remote)
         }
-        await local.waitUntilIncremented()
-
-        #expect(labels.isLoading)
-        #expect(labels.isLoaded == false)
-
-        let remoteLoad = Task {
-            try await labels.load(using: .remote)
+        for await _ in started {}
+        release.finish()
+        if fails {
+            await #expect(throws: TestError.refresh) { try await first.value }
+            await #expect(throws: TestError.refresh) { try await second.value }
+            #expect(bucket.error as? TestError == .refresh)
+            #expect(!bucket.isLoaded)
+        } else {
+            try await first.value
+            try await second.value
+            #expect(bucket.value == .available(7))
+            #expect(bucket.error == nil)
         }
-        try await cached.value
-        try await remoteLoad.value
-
-        #expect(labels.values.map(\.text) == ["remote"])
-        #expect(await local.value == 1)
-        #expect(await remoteCounter.value == 1)
-        #expect(labels.isLoading == false)
-        #expect(labels.isLoaded)
+        #expect(await calls.value == 1)
+        #expect(!bucket.isLoading)
     }
 
-    @Test("Repeated remote loads use the latest source flight")
-    func repeatedremoteLoads() async throws {
-        let remote = SnapshotGate<[Label]>()
-        let labels = Bucket(
-            TestData.labels,
-            remote: RemoteSource {
-                await remote.load()
-            }
-        )
-
-        let first = Task {
-            try await labels.load(using: .remote)
+    @Test("Superseding a shared fetch cancels every waiter even if the old endpoint fails later")
+    func sharedRefreshSuperseded() async throws {
+        let remote = SnapshotGate<Result<Int, TestError>>()
+        let bucket = ValueBucket(Int.self, remote: RemoteSource { try await remote.load().get() })
+        let first = Task { try await bucket.load(using: .remote) }
+        await remote.waitForLoads(1)
+        let (started, didStart) = AsyncStream<Void>.makeStream()
+        let second = Task {
+            didStart.finish()
+            try await bucket.load(using: .remote)
         }
+        for await _ in started {}
+        try await bucket.reset()
+        await remote.complete(load: 1, with: .failure(.refresh))
+        await #expect(throws: CancellationError.self) { try await first.value }
+        await #expect(throws: CancellationError.self) { try await second.value }
+        #expect(await remote.loadCount == 1)
+        #expect(!bucket.isLoaded)
+        #expect(bucket.error == nil)
+    }
+
+    @Test("A local read can publish while a remote fetch is pending", arguments: [false, true])
+    func localDuringRefresh(fails: Bool) async throws {
+        let remote = SnapshotGate<Result<Int, TestError>>()
+        let bucket = ValueBucket(
+            Int.self,
+            local: LocalSource.testStore { 7 },
+            remote: RemoteSource { try await remote.load().get() }
+        )
+        let refresh = Task { try await bucket.load(using: .remote) }
+        await remote.waitForLoads(1)
+        try await bucket.load(using: .local)
+        #expect(bucket.isLoading)
+        #expect(bucket.value == .available(7))
+        await remote.complete(load: 1, with: fails ? .failure(.refresh) : .success(8))
+        if fails {
+            await #expect(throws: TestError.refresh) { try await refresh.value }
+            #expect(bucket.value == .available(7))
+            #expect(bucket.error as? TestError == .refresh)
+        } else {
+            try await refresh.value
+            #expect(bucket.value == .available(8))
+            #expect(bucket.error == nil)
+        }
+        #expect(!bucket.isLoading)
+    }
+
+    @Test("A forced refresh starts during a local read and both can publish in order")
+    func refreshDuringLocalRead() async throws {
+        let local = SnapshotGate<Int>()
+        let remote = SnapshotGate<Int>()
+        let bucket = ValueBucket(
+            Int.self, local: LocalSource.testStore { await local.load() },
+            remote: RemoteSource { await remote.load() }
+        )
+        let read = Task { try await bucket.load(using: .local) }
+        await local.waitForLoads(1)
+        let refresh = Task { try await bucket.load(using: .remote) }
         await remote.waitForLoads(1)
 
-        let second = Task {
-            try await labels.load(using: .remote)
-        }
-        await remote.waitForLoads(2)
-
-        await remote.complete(
-            load: 1,
-            with: [Label(id: 1, text: "superseded")]
-        )
-        await remote.complete(
-            load: 2,
-            with: [Label(id: 2, text: "latest")]
-        )
-
-        try await first.value
-        try await second.value
-
-        #expect(labels.values.map(\.text) == ["latest"])
-        #expect(labels.keys == [2])
-        #expect(labels.isLoading == false)
+        await local.complete(load: 1, with: 3)
+        try await read.value
+        #expect(bucket.value == .available(3))
+        #expect(bucket.isLoading)
+        await remote.complete(load: 1, with: 4)
+        try await refresh.value
+        #expect(bucket.value == .available(4))
+        #expect(!bucket.isLoading)
     }
 
-    @Test("A cached load can return memory during a remote refresh")
-    func cachedMemoryDuringRefresh() async throws {
+    @Test("A late local hit preserves the failure of an overlapping refresh")
+    func localAfterRefreshFailure() async throws {
+        let local = SnapshotGate<Int>()
+        let bucket = ValueBucket(
+            Int.self, local: LocalSource.testStore { await local.load() },
+            remote: RemoteSource { throw TestError.refresh }
+        )
+        let read = Task { try await bucket.load(using: .local) }
+        await local.waitForLoads(1)
+        await #expect(throws: TestError.refresh) { try await bucket.load(using: .remote) }
+        await local.complete(load: 1, with: 3)
+        try await read.value
+        #expect(bucket.value == .available(3))
+        #expect(bucket.error as? TestError == .refresh)
+    }
+
+    @Test("Local callers share the automatic read and finish before remote validation")
+    func localJoinsAutomaticRead() async throws {
+        let calls = Counter()
+        let remote = SnapshotGate<Int>()
+        let (started, didStart) = AsyncStream<Void>.makeStream()
+        let (blocked, release) = AsyncStream<Void>.makeStream()
+        let bucket = ValueBucket(
+            Int.self,
+            staleAfter: .zero,
+            local: LocalSource.testStore {
+                await calls.increment()
+                for await _ in blocked {}
+                return 3
+            },
+            remote: RemoteSource { await remote.load() }
+        )
+        let automatic = Task { try await bucket.load() }
+        await calls.waitUntilIncremented()
+        let local = Task {
+            didStart.finish()
+            try await bucket.load(using: .local)
+        }
+        for await _ in started {}
+        release.finish()
+        try await local.value
+        await remote.waitForLoads(1)
+        #expect(await calls.value == 1)
+        #expect(bucket.value == .available(3))
+        #expect(bucket.isLoading)
+        await remote.complete(load: 1, with: 4)
+        try await automatic.value
+        #expect(bucket.value == .available(4))
+    }
+
+    @Test("An automatic miss uses the refresh that overlapped the read even if it already failed")
+    func automaticMissSharesFailedRefresh() async throws {
+        let local = SnapshotGate<Int?>()
+        let calls = Counter()
+        let bucket = ValueBucket(
+            Int.self, local: LocalSource.testStore { await local.load() },
+            remote: RemoteSource {
+                await calls.increment()
+                throw TestError.refresh
+            }
+        )
+        let automatic = Task { try await bucket.load() }
+        await local.waitForLoads(1)
+        await #expect(throws: TestError.refresh) { try await bucket.load(using: .remote) }
+        await local.complete(load: 1, with: nil)
+        await #expect(throws: TestError.refresh) { try await automatic.value }
+        #expect(await calls.value == 1)
+        #expect(bucket.error as? TestError == .refresh)
+        #expect(!bucket.isLoaded)
+    }
+
+    @Test("Reset cancels both an active local read and a remote fetch")
+    func resetBothLoads() async throws {
+        let reads = Counter()
+        let (blocked, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let remote = SnapshotGate<Int>()
+        let bucket = ValueBucket(
+            Int.self,
+            local: LocalSource.testStore {
+                await reads.increment()
+                if await reads.value == 1 {
+                    for await _ in blocked {}
+                }
+                return 3
+            },
+            remote: RemoteSource { await remote.load() }
+        )
+        let read = Task { try await bucket.load(using: .local) }
+        await reads.waitUntilIncremented()
+        let refresh = Task { try await bucket.load(using: .remote) }
+        await remote.waitForLoads(1)
+        try await bucket.reset()
+        await remote.complete(load: 1, with: 7)
+        await #expect(throws: CancellationError.self) { try await read.value }
+        await #expect(throws: CancellationError.self) { try await refresh.value }
+        #expect(!bucket.isLoaded)
+        #expect(!bucket.isLoading)
+        #expect(bucket.error == nil)
+    }
+
+    @Test("A local read started before pagination cannot change the active page's base")
+    func pageProtectsBase() async throws {
+        let local = SnapshotGate<[Int]>()
+        let next = SnapshotGate<[Int]>()
+        let reads = Counter()
+        let bucket = IndexedBucket(
+            id: \Int.self,
+            local: LocalSource {
+                await reads.increment()
+                if await reads.value == 1 { return .available(await local.load()) }
+                return .available([1])
+            } persist: { $0 },
+            remote: RemoteSource { Page(values: [1], next: 2) } nextPage: { (_: Int) in
+                Page(values: await next.load(), next: nil)
+            }
+        )
+        try await bucket.load(using: .remote)
+        let read = Task { try await bucket.load(using: .local) }
+        await local.waitForLoads(1)
+        let page = Task { try await bucket.loadNext() }
+        await next.waitForLoads(1)
+        #expect(bucket.isLoading)
+        #expect(bucket.pagination.isLoadingNextPage)
+        await local.complete(load: 1, with: [9])
+        try await read.value
+        #expect(bucket.values == [1])
+        #expect(!bucket.isLoading)
+        #expect(bucket.pagination.isLoadingNextPage)
+        await next.complete(load: 1, with: [2])
+        try await page.value
+        #expect(bucket.values == [1, 2])
+    }
+
+    @Test("An automatic load joins an active remote refresh even with fresh memory")
+    func automaticJoinsRefresh() async throws {
         let remote = SnapshotGate<[Label]>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: .inMemory(initialValue: .available([Label(id: 1, text: "memory")])),
             remote: RemoteSource {
                 await remote.load()
@@ -1112,10 +1270,13 @@ struct BucketTests {
         }
         await remote.waitForLoads(1)
 
-        try await labels.load()
-        let cached = publishedSnapshot(of: labels.latest)
-
-        #expect(cached?.map(\.text) == ["memory"])
+        let (started, didStart) = AsyncStream<Void>.makeStream()
+        let automatic = Task {
+            didStart.finish()
+            try await labels.load()
+            return labels.keys
+        }
+        for await _ in started {}
         #expect(labels.isLoading)
         #expect(labels[1].map(\.text) == .available("memory"))
 
@@ -1123,7 +1284,8 @@ struct BucketTests {
             load: 1,
             with: [Label(id: 2, text: "remote")]
         )
-        _ = try await refresh.value
+        try await refresh.value
+        #expect(try await automatic.value == [2])
 
         #expect(labels.keys == [2])
         #expect(labels.isLoading == false)
@@ -1133,8 +1295,8 @@ struct BucketTests {
     func automaticValidation() async throws {
         let local = Counter()
         let remote = SnapshotGate<[Label]>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             staleAfter: .zero,
             local: LocalSource.testStore {
                 await local.increment()
@@ -1170,8 +1332,8 @@ struct BucketTests {
 
     @Test("A failed remote phase preserves the published cached phase")
     func automaticValidationFailure() async {
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             staleAfter: .zero,
             local: LocalSource.testStore {
                 [Label(id: 1, text: "cached")]
@@ -1193,8 +1355,8 @@ struct BucketTests {
 
     @Test("A failed refresh preserves the established snapshot")
     func failedRefresh() async throws {
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.testStore { [Label(id: 1, text: "existing")] },
             remote: RemoteSource { () async throws -> [Label] in
                 throw TestError.failed
@@ -1216,8 +1378,8 @@ struct BucketTests {
     func pagination() async throws {
         let nextPages = Counter()
         let writes = SnapshotRecorder<[Label]>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture {
                 nil
             } persist: { snapshot in
@@ -1244,14 +1406,14 @@ struct BucketTests {
             }
         )
 
-        #expect(labels.hasNextPage == false)
-        #expect(labels.isLoadingNextPage == false)
+        #expect(labels.pagination.hasNextPage == false)
+        #expect(labels.pagination.isLoadingNextPage == false)
 
         try await labels.load()
         let first = publishedSnapshot(of: labels.latest)
 
         #expect(first?.map(\.id) == [1, 2])
-        #expect(labels.hasNextPage)
+        #expect(labels.pagination.hasNextPage)
         #expect(labels.error == nil)
 
         try await labels.loadNext()
@@ -1260,8 +1422,8 @@ struct BucketTests {
         #expect(merged.map(\.id) == [1, 2, 3])
         #expect(merged.map(\.text) == ["one", "TWO", "three"])
         #expect(labels.keys == [1, 2, 3])
-        #expect(labels.hasNextPage == false)
-        #expect(labels.isLoadingNextPage == false)
+        #expect(labels.pagination.hasNextPage == false)
+        #expect(labels.pagination.isLoadingNextPage == false)
         #expect(labels.error == nil)
         let persisted = await writes.snapshots
         #expect(persisted.count == 2)
@@ -1278,8 +1440,8 @@ struct BucketTests {
     @Test("A paginated remote source can also mutate values")
     func paginatedRemoteMutations() async throws {
         let calls = StringRecorder()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             remote: RemoteSource {
                 Page(
                     values: [Label(id: 1, text: "one")],
@@ -1309,15 +1471,15 @@ struct BucketTests {
 
         #expect(labels.keys == [2])
         #expect(labels[2].map(\.text) == .available("remote"))
-        #expect(labels.hasNextPage)
+        #expect(labels.pagination.hasNextPage)
         #expect(await calls.values == ["store 2", "remove 1"])
     }
 
     @Test("Concurrent next-page loads share one cursor operation")
     func paginationCoalescing() async throws {
         let nextPage = SnapshotGate<Page<[Label], Int>>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             remote: RemoteSource {
                 Page(
                     values: [Label(id: 1, text: "one")],
@@ -1331,16 +1493,16 @@ struct BucketTests {
         try await labels.load()
 
         try await confirmation("Page loading is observable") { started in
-            #expect(!withObservationTracking { labels.pagination.isLoading } onChange: { started() })
+            #expect(!withObservationTracking { labels.pagination.isLoadingNextPage } onChange: { started() })
             let first = Task { try await labels.loadNext() }
             let second = Task { try await labels.loadNext() }
             await nextPage.waitForLoads(1)
 
-            #expect(labels.isLoadingNextPage)
+            #expect(labels.pagination.isLoadingNextPage)
             #expect(!labels.isLoading)
 
             try await confirmation("Cursor changes are observable") { exhausted in
-                #expect(withObservationTracking { labels.hasNextPage } onChange: { exhausted() })
+                #expect(withObservationTracking { labels.pagination.hasNextPage } onChange: { exhausted() })
                 await nextPage.complete(
                     load: 1,
                     with: Page(
@@ -1361,8 +1523,8 @@ struct BucketTests {
     func paginationFailure() async throws {
         let attempts = Counter()
         let refreshes = Counter()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             remote: RemoteSource {
                 await refreshes.increment()
                 if await refreshes.value == 2 { throw TestError.refresh }
@@ -1391,13 +1553,13 @@ struct BucketTests {
         }
 
         #expect(labels.keys == [1])
-        #expect(labels.hasNextPage)
-        #expect(labels.isLoadingNextPage == false)
+        #expect(labels.pagination.hasNextPage)
+        #expect(labels.pagination.isLoadingNextPage == false)
         #expect(labels.error as? TestError == .failed)
         #expect(labels.latest.error as? TestError == .failed)
 
         try await labels.load()
-        #expect(labels.hasNextPage)
+        #expect(labels.pagination.hasNextPage)
         #expect(labels.error as? TestError == .failed)
         #expect(await refreshes.value == 2)
 
@@ -1405,29 +1567,29 @@ struct BucketTests {
         let recovered = try #require(publishedSnapshot(of: labels.latest))
 
         #expect(recovered.map(\.id) == [1, 2])
-        #expect(labels.hasNextPage == false)
+        #expect(labels.pagination.hasNextPage == false)
         #expect(labels.error == nil)
         #expect(await attempts.value == 2)
 
         try await labels.load()
         #expect(labels.keys == [1, 2])
-        #expect(!labels.hasNextPage)
+        #expect(!labels.pagination.hasNextPage)
         #expect(await refreshes.value == 2)
 
         try await labels.load(using: .remote)
         #expect(labels.keys == [1])
-        #expect(labels.hasNextPage)
+        #expect(labels.pagination.hasNextPage)
         #expect(await refreshes.value == 3)
     }
 
-    @Test("A page failure leaves an overlapping snapshot read free to publish")
-    func pageFailurePreservesActiveRead() async throws {
+    @Test("A local read started during pagination cannot replace its snapshot after a page failure")
+    func pageOwnsPublicationDuringRead() async throws {
         let local = SnapshotGate<[Label]>()
         let next = SnapshotGate<Result<Page<[Label], Int>, TestError>>()
         let first = Label(id: 1, text: "remote")
         let cached = Label(id: 1, text: "local")
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture { await local.load() } persist: { _ in },
             remote: RemoteSource { Page(values: [first], next: 2) } nextPage: { _ in
                 try await next.load().get()
@@ -1437,7 +1599,7 @@ struct BucketTests {
 
         let page = Task { try await labels.loadNext() }
         await next.waitForLoads(1)
-        let read = Task { try await labels.load() }
+        let read = Task { try await labels.load(using: .local) }
         await local.waitForLoads(1)
 
         await next.complete(load: 1, with: .failure(.failed))
@@ -1448,7 +1610,7 @@ struct BucketTests {
 
         await local.complete(load: 1, with: [cached])
         try await read.value
-        #expect(labels.values == [cached])
+        #expect(labels.values == [first])
         #expect(!labels.isLoading)
         #expect(labels.error as? TestError == .failed)
     }
@@ -1456,8 +1618,8 @@ struct BucketTests {
     @Test("Appending follows the next cursor when the source returns both cursors")
     func appendingFollowsNextCursor() async throws {
         let next = SnapshotGate<Page<[Int], Int>>()
-        let bucket = Bucket(
-            Key<[Int]>("append-pages"),
+        let bucket = ValueBucket(
+            [Int].self,
             remote: RemoteSource(pagination: .appending) {
                 Page(values: [2], next: 3, previous: 1)
             } page: { cursor in
@@ -1470,21 +1632,21 @@ struct BucketTests {
         await next.waitForLoads(1)
 
         #expect(bucket.error == nil)
-        #expect(bucket.isLoadingNextPage)
+        #expect(bucket.pagination.isLoadingNextPage)
         #expect(bucket.value == .available([2]))
 
         await next.complete(load: 1, with: Page(values: [3], next: nil, previous: 2))
         try await forward.value
         #expect(bucket.value == .available([2, 3]))
-        #expect(!bucket.hasNextPage)
+        #expect(!bucket.pagination.hasNextPage)
     }
 
     @Test("Replacing navigates by the latest committed page and restores its links on rollback")
     func replacingPages() async throws {
         let first = Subscription(plan: "First", runs: [Run(id: 1, status: "first")])
         let second = Subscription(plan: "Second", runs: [Run(id: 2, status: "second")])
-        let bucket: ValueBucket<Subscription, RemoteKind.Bidirectional> = Bucket(
-            Key<Subscription>("replace-pages"),
+        let bucket: DirectValueBucket<Subscription, RemoteKind.Bidirectional> = ValueBucket(
+            Subscription.self,
             remote: RemoteSource(pagination: .replacing) {
                 Page(value: first, next: 2)
             } page: { cursor in
@@ -1500,8 +1662,7 @@ struct BucketTests {
         #expect(bucket.value == .available(first))
         try await bucket.loadNext()
         #expect(bucket.value == .available(second))
-        #expect(!bucket.hasNextPage)
-        #expect(bucket.hasPreviousPage)
+        #expect(!bucket.pagination.hasNextPage)
         #expect(bucket.pagination.hasPreviousPage)
         try await bucket.loadNext()
         #expect(bucket.value == .available(second))
@@ -1512,26 +1673,26 @@ struct BucketTests {
             }
         }
         #expect(bucket.value == .available(second))
-        #expect(bucket.hasPreviousPage)
-        #expect(!bucket.hasNextPage)
+        #expect(bucket.pagination.hasPreviousPage)
+        #expect(!bucket.pagination.hasNextPage)
 
         try await bucket.loadPrevious()
         #expect(bucket.value == .available(first))
-        #expect(bucket.hasNextPage)
-        #expect(!bucket.hasPreviousPage)
+        #expect(bucket.pagination.hasNextPage)
+        #expect(!bucket.pagination.hasPreviousPage)
         try await bucket.loadNext()
         #expect(bucket.value == .available(second))
         try await bucket.reset()
-        #expect(!bucket.hasPreviousPage)
-        #expect(!bucket.hasNextPage)
+        #expect(!bucket.pagination.hasPreviousPage)
+        #expect(!bucket.pagination.hasNextPage)
     }
 
     @Test("A failed previous page retains its snapshot and cursor for retry", arguments: [false, true])
     func previousPageFailure(failDuringPersistence: Bool) async throws {
         let attempts = Counter()
         let writes = SnapshotRecorder<[Int]>()
-        let bucket = Bucket(
-            Key<[Int]>("previous-page-failure"),
+        let bucket = ValueBucket(
+            [Int].self,
             local: LocalSource.optionalFixture { await writes.snapshots.last ?? nil } persist: { snapshot in
                 await writes.record(snapshot)
                 if failDuringPersistence, snapshot == [1], await attempts.value == 1 {
@@ -1552,14 +1713,14 @@ struct BucketTests {
         await #expect(throws: TestError.failed) { try await bucket.loadPrevious() }
         #expect(bucket.value == .available([2]))
         #expect(await writes.snapshots.last == .some([2]))
-        #expect(bucket.hasPreviousPage)
-        #expect(bucket.hasNextPage)
+        #expect(bucket.pagination.hasPreviousPage)
+        #expect(bucket.pagination.hasNextPage)
         #expect(bucket.error as? TestError == .failed)
 
         try await bucket.loadPrevious()
         #expect(bucket.value == .available([1]))
         #expect(bucket.error == nil)
-        #expect(!bucket.hasPreviousPage)
+        #expect(!bucket.pagination.hasPreviousPage)
         #expect(await attempts.value == 2)
     }
 
@@ -1567,8 +1728,8 @@ struct BucketTests {
     func pageDirectionsShareOneFlight() async throws {
         let next = SnapshotGate<Page<[Int], Int>>()
         let previous = SnapshotGate<Page<[Int], Int>>()
-        let bucket = Bucket(
-            Key<[Int]>("opposite-page-directions"),
+        let bucket = ValueBucket(
+            [Int].self,
             remote: RemoteSource(pagination: .replacing) {
                 Page(values: [2], next: 3, previous: 1)
             } page: { cursor in
@@ -1583,9 +1744,9 @@ struct BucketTests {
         let backward = Task { try await bucket.loadPrevious() }
         let duplicate = Task { try await bucket.loadPrevious() }
         await previous.waitForLoads(1)
-        #expect(bucket.pagination.isLoading)
-        #expect(bucket.isLoadingPreviousPage)
-        #expect(!bucket.isLoadingNextPage)
+        #expect(!bucket.isLoading)
+        #expect(bucket.pagination.isLoadingPreviousPage)
+        #expect(!bucket.pagination.isLoadingNextPage)
         #expect(bucket.value == .available([2]))
 
         await previous.complete(load: 1, with: Page(values: [1], next: 2))
@@ -1595,55 +1756,53 @@ struct BucketTests {
         await #expect(throws: CancellationError.self) { try await forward.value }
         #expect(await previous.loadCount == 1)
         #expect(bucket.value == .available([1]))
-        #expect(!bucket.pagination.isLoading)
+        #expect(!bucket.pagination.isLoadingPreviousPage)
         #expect(bucket.error == nil)
     }
 
-    @Test("A superseded page restores storage before the replacement can write", arguments: [false, true])
-    func supersededPageWrite(replacementFails: Bool) async throws {
+    @Test("An opposite page waits for a commit and uses the new cursor", arguments: [false, true])
+    func oppositePageDuringCommit(replacementFails: Bool) async throws {
         let writes = SnapshotRecorder<[Int]>()
         let nextWrite = SnapshotGate<Void>()
-        let previousFetch = SnapshotGate<Void>()
-        let bucket = Bucket(
-            Key<[Int]>("superseded-page-write"),
+        let (requests, requested) = AsyncStream<Void>.makeStream()
+        let bucket = ValueBucket(
+            [Int].self,
             local: LocalSource.optionalFixture { await writes.snapshots.last ?? nil } persist: { snapshot in
                 if snapshot == [3] { await nextWrite.load() }
+                try Task.checkCancellation()
                 await writes.record(snapshot)
             },
             remote: RemoteSource(pagination: .replacing) {
                 Page(values: [2], next: 3, previous: 1)
             } page: { cursor in
-                if cursor == 1 {
-                    await previousFetch.load()
-                    if replacementFails { throw TestError.failed }
-                    return Page(values: [1], next: 2)
-                }
-                #expect(cursor == 3)
-                return Page(values: [3], next: nil, previous: 2)
+                if cursor == 3 { return Page(values: [3], next: nil, previous: 2) }
+                #expect(cursor == 2)
+                if replacementFails { throw TestError.failed }
+                return Page(values: [2], next: 3, previous: 1)
             }
         )
         try await bucket.load()
         let forward = Task { try await bucket.loadNext() }
         await nextWrite.waitForLoads(1)
-        let backward = Task { try await bucket.loadPrevious() }
-        await previousFetch.waitForLoads(1)
-        await previousFetch.complete(load: 1, with: ())
+        let backward = Task {
+            requested.finish()
+            try await bucket.loadPrevious()
+        }
+        for await _ in requests {}
+        #expect(bucket.pagination.isLoadingNextPage)
+        await nextWrite.complete(load: 1, with: ())
+        try await forward.value
         if replacementFails {
             await #expect(throws: TestError.failed) { try await backward.value }
-        }
-        await nextWrite.complete(load: 1, with: ())
-        await #expect(throws: CancellationError.self) { try await forward.value }
-
-        if replacementFails {
-            #expect(bucket.value == .available([2]))
-            #expect(await writes.snapshots == [[2], [3], [2]])
-            #expect(bucket.hasPreviousPage)
-            #expect(bucket.hasNextPage)
+            #expect(bucket.value == .available([3]))
+            #expect(await writes.snapshots == [[2], [3]])
+            #expect(bucket.pagination.hasPreviousPage)
+            #expect(!bucket.pagination.hasNextPage)
             #expect(bucket.error as? TestError == .failed)
         } else {
             try await backward.value
-            #expect(bucket.value == .available([1]))
-            #expect(await writes.snapshots == [[2], [3], [2], [1]])
+            #expect(bucket.value == .available([2]))
+            #expect(await writes.snapshots == [[2], [3], [2]])
             #expect(bucket.error == nil)
         }
     }
@@ -1651,8 +1810,8 @@ struct BucketTests {
     @Test("A mutation supersedes an active previous page and preserves its cursor for retry")
     func mutationSupersedesPreviousPage() async throws {
         let previous = SnapshotGate<Page<[Int], Int>>()
-        let bucket = Bucket(
-            Key<[Int]>("mutate-while-paging-back"),
+        let bucket = ValueBucket(
+            [Int].self,
             remote: RemoteSource(pagination: .replacing) {
                 Page(values: [2], next: 3, previous: 1)
             } page: { cursor in
@@ -1666,8 +1825,8 @@ struct BucketTests {
         await previous.waitForLoads(1)
 
         try await bucket.mutate(20)
-        #expect(bucket.hasPreviousPage)
-        #expect(bucket.hasNextPage)
+        #expect(bucket.pagination.hasPreviousPage)
+        #expect(bucket.pagination.hasNextPage)
         #expect(bucket.value == .available([20]))
         await previous.complete(load: 1, with: Page(values: [1], next: 2))
         await #expect(throws: CancellationError.self) { try await pending.value }
@@ -1678,15 +1837,15 @@ struct BucketTests {
         await previous.complete(load: 2, with: Page(values: [1], next: 2))
         try await retry.value
         #expect(bucket.value == .available([1]))
-        #expect(!bucket.hasPreviousPage)
+        #expect(!bucket.pagination.hasPreviousPage)
     }
 
     @Test("A failed optimistic reset restores its pagination checkpoint")
     func resetFailureRestoresPagination() async throws {
         let existing = Label(id: 1, text: "existing")
         let writes = SnapshotRecorder<[Label]>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture {
                 await writes.snapshots.last ?? nil
             } persist: { snapshot in
@@ -1713,7 +1872,7 @@ struct BucketTests {
         #expect(snapshots[1] == nil)
         #expect(snapshots[2] == [existing])
         #expect(labels.values == [existing])
-        #expect(labels.hasNextPage)
+        #expect(labels.pagination.hasNextPage)
         #expect(labels.error == nil)
     }
 
@@ -1721,8 +1880,8 @@ struct BucketTests {
     func paginationSupersession() async throws {
         let firstPages = Counter()
         let nextPage = SnapshotGate<Page<[Label], Int>>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             remote: RemoteSource {
                 await firstPages.increment()
                 if await firstPages.value == 1 {
@@ -1762,18 +1921,17 @@ struct BucketTests {
 
         #expect(refreshed?.map(\.id) == [9])
         #expect(labels.keys == [9])
-        #expect(labels.hasNextPage == false)
-        #expect(labels.isLoadingNextPage == false)
+        #expect(labels.pagination.hasNextPage == false)
+        #expect(labels.pagination.isLoadingNextPage == false)
     }
 
     @Test("Pagination remains independent for each selected partition")
     func partitionPagination() async throws {
         let pages = PartitionCounter<Purpose>()
-        let labels = PartitionedBucket(
-            TestData.labels,
-            partitionedBy: Purpose.self,
-            remote: { purpose in
-                RemoteSource {
+        let labels = Partitioned { (purpose: Purpose) in
+            IndexedBucket(
+                id: \Label.id,
+                remote: RemoteSource {
                     Page(
                         values: [
                             Label(
@@ -1795,19 +1953,19 @@ struct BucketTests {
                         next: Optional<Int>.none
                     )
                 }
-            }
-        )
+            )
+        }
 
-        let buying: IndexedBucket<Int, Label, RemoteKind.Forward> = labels[.buy]
+        let buying: DirectIndexedBucket<Int, Label, RemoteKind.Forward> = labels[.buy]
         let selling = labels[.sell]
         try await buying.load()
         try await selling.load()
         try await buying.loadNext()
 
         #expect(buying.keys == [1, 2])
-        #expect(buying.hasNextPage == false)
+        #expect(buying.pagination.hasNextPage == false)
         #expect(selling.keys == [10])
-        #expect(selling.hasNextPage)
+        #expect(selling.pagination.hasNextPage)
         #expect(await pages.value(for: .buy) == 1)
         #expect(await pages.value(for: .sell) == 0)
     }
@@ -1816,8 +1974,8 @@ struct BucketTests {
           arguments: [false, true], [false, true])
     func paginationPreconditions(hasLocalSnapshot: Bool, hasLoadError: Bool) async throws {
         let local: Availability<[Label]> = hasLocalSnapshot ? .available([Label(id: 1, text: "local")]) : .unavailable
-        let paginated = Bucket(
-            TestData.labels,
+        let paginated = IndexedBucket(
+            id: \Label.id,
             local: .inMemory(initialValue: local),
             remote: RemoteSource {
                 if hasLoadError { throw TestError.failed }
@@ -1874,18 +2032,18 @@ struct BucketTests {
                 next: nil
             )
         }
-        let remote: RemoteSource<Key<Subscription>, RemoteKind.Forward> = switch mode {
+        let remote: RemoteSource<Subscription, RemoteKind.Forward> = switch mode {
         case .identifiable:
             RemoteSource(pagination: .appending(\.runs), firstPage, page: page)
         case .indexed:
             RemoteSource(pagination: .appending(\.runs, indexedBy: \.id), firstPage, page: page)
         }
-        let subscription = Bucket(TestData.subscription, remote: remote)
+        let subscription = ValueBucket(Subscription.self, remote: remote)
 
         try await subscription.load()
         #expect(subscription.value.map(\.plan) == .available("starter"))
         #expect(subscription.value.map { $0.runs.map(\.id) } == .available([1, 2]))
-        #expect(subscription.hasNextPage)
+        #expect(subscription.pagination.hasNextPage)
 
         try await subscription.loadNext()
         guard case .available(let merged) = subscription.value else {
@@ -1900,7 +2058,7 @@ struct BucketTests {
                 == ["finished", "finished", "running"]
         )
         #expect(subscription.value == .available(merged))
-        #expect(subscription.hasNextPage == false)
+        #expect(subscription.pagination.hasNextPage == false)
     }
 
     @Test("Nested replacement updates only the selected field in either direction")
@@ -1908,8 +2066,8 @@ struct BucketTests {
         let first = Subscription(plan: "starter", runs: [Run(id: 1, status: "finished")])
         let second = Subscription(plan: "pro", runs: [Run(id: 2, status: "running")])
         let snapshots = SnapshotRecorder<Subscription>()
-        let subscription = Bucket(
-            TestData.subscription,
+        let subscription = ValueBucket(
+            Subscription.self,
             local: LocalSource.optionalFixture { nil } persist: { await snapshots.record($0) },
             remote: RemoteSource(pagination: .replacing(\.runs)) {
                 Page(value: first, next: 2)
@@ -1928,18 +2086,18 @@ struct BucketTests {
         let updatedSecond = Subscription(plan: "local", runs: second.runs)
         try await subscription.loadNext()
         #expect(subscription.value == .available(updatedSecond))
-        #expect(subscription.hasPreviousPage)
+        #expect(subscription.pagination.hasPreviousPage)
         try await subscription.loadPrevious()
         #expect(subscription.value == .available(updatedFirst))
-        #expect(subscription.hasNextPage)
+        #expect(subscription.pagination.hasNextPage)
         #expect(await snapshots.snapshots == [first, updatedFirst, updatedSecond, updatedFirst])
     }
 
     @Test("Reset distinguishes untouched state from loaded empty")
     func reset() async throws {
         let writes = SnapshotRecorder<[Label]>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture {
                 []
             } persist: { snapshot in
@@ -1963,8 +2121,8 @@ struct BucketTests {
     @Test("A memory reset prevents pending source work from publishing")
     func resetDuringLoad() async throws {
         let remote = SnapshotGate<[Label]>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             remote: RemoteSource {
                 await remote.load()
             }
@@ -1991,8 +2149,8 @@ struct BucketTests {
     func localInclusiveReset() async throws {
         let existing = Label(id: 1, text: "one")
         let writes = PersistenceGate<[Label]>()
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture {
                 [existing]
             } persist: { snapshot in
@@ -2021,8 +2179,8 @@ struct BucketTests {
     @Test("A failed reset restores the snapshot and its prior load error")
     func localInclusiveResetFailure() async throws {
         let existing = Label(id: 1, text: "existing")
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: LocalSource.optionalFixture {
                 [existing]
             } persist: { snapshot in
@@ -2056,7 +2214,7 @@ struct BucketTests {
     @Test("An invalidation signal resets the published snapshot and its in-memory source")
     func invalidationSignal() async throws {
         let (events, continuation) = AsyncStream<Void>.makeStream()
-        let labels = Bucket(TestData.labels, local: .inMemory(initialValue: .available([])) { events })
+        let labels = IndexedBucket(id: \Label.id, local: .inMemory(initialValue: .available([])) { events })
         try await labels.load()
         try await labels.put(Label(id: 1, text: "one"))
 
@@ -2074,8 +2232,8 @@ struct BucketTests {
     @Test("NotificationCenter can provide invalidation events")
     func notificationInvalidation() async throws {
         let name = Notification.Name("ContinuumTests.notificationInvalidation")
-        let labels = Bucket(
-            TestData.labels,
+        let labels = IndexedBucket(
+            id: \Label.id,
             local: .inMemory(initialValue: .available([Label(id: 1, text: "one")])) {
                 NotificationCenter.default.notifications(named: name)
             }
