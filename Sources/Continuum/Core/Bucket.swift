@@ -32,6 +32,7 @@ import Observation
 @Observable
 public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: RemoteSourceKind>: Sendable {
     private typealias Fetch = RemoteSnapshot<Snapshot>.Fetch
+    private typealias Mutations = MutationQueue<RollbackPoint>
 
     // A full remote commit establishes validation and, for paginated buckets,
     // a position. A missing next fetch means the last page was reached.
@@ -103,51 +104,9 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
         let task: Task<Void, any Error>
     }
 
-    // Each reset starts a new queue. Its identity determines which operations
-    // may still publish. Only the head of the queue can own a rollback point.
-    @MainActor
-    private final class MutationQueue {
-        var rollback: RollbackPoint?
-        var resetTask: Task<Void, any Error>?
-        private(set) var tail: (@Sendable () async -> Void)?
-        private var count = 0
-
-        init(rollback: RollbackPoint? = nil) {
-            self.rollback = rollback
-        }
-
-        func append<Value: Sendable>(_ task: Task<Value, any Error>) {
-            count += 1
-            tail = { _ = await task.result }
-        }
-
-        func finish() {
-            // A reset is always the first operation in its queue.
-            resetTask = nil
-            rollback = nil
-            count -= 1
-            if count == 0 { tail = nil }
-        }
-    }
-
-    private struct QueuedMutation<Value: Sendable> {
-        let kind: BucketMutationKind
-        let operationID: String
-        let task: Task<Value, any Error>
-    }
-
     // A replacement affects every observer. An edit or a load failure can
     // also change just the value or error independently.
     @ObservationIgnored private var publication: Publication
-
-    private func publish(_ next: Publication) {
-        localRead?.mayPublish = false
-        withMutation(keyPath: \.publication) { publication = next }
-    }
-
-    private func setLoadFailure(_ failure: LoadFailure?) {
-        withMutation(keyPath: \.error) { publication.loadFailure = failure }
-    }
 
     private(set) var inputRevision = InputRevision()
     @ObservationIgnored private let subscribers = UpdateSubscribers<Snapshot>()
@@ -176,12 +135,13 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
     private var remoteLoad: RemoteLoad?
 
     @ObservationIgnored
-    private var mutations = MutationQueue()
+    private var mutations = Mutations()
 
     @ObservationIgnored
     private var invalidationTask: Task<Void, Never>?
 
-    private init(
+    // The public initializers in Bucket+Construction check the source and operation types.
+    init(
         name: String?,
         storage local: LocalSource<Snapshot>,
         remote: RemoteLoader<Snapshot>? = nil,
@@ -225,9 +185,11 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
     isolated deinit {
         localRead?.task.cancel()
         remoteLoad?.task.cancel()
-        mutations.resetTask?.cancel()
+        mutations.cancelReset()
         invalidationTask?.cancel()
     }
+
+    // MARK: - Observation
 
     /// Whether a full snapshot load is active for this bucket.
     public var isLoading: Bool {
@@ -269,6 +231,8 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
         }
     }
 
+    // MARK: - Operations
+
     /// Loads the complete snapshot using automatic source selection.
     ///
     /// Joins an active snapshot load. Otherwise reuses a fresh publication
@@ -281,30 +245,6 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
     /// - Throws: A source, persistence, or cancellation error.
     public func load() async throws {
         try await loadSnapshot(using: .automatic)
-    }
-
-    private func loadSnapshot(using policy: LoadPolicy) async throws {
-        try Task.checkCancellation()
-        try await ContinuumLogContext.withOperation {
-            continuumDebug(
-                .loadRequested(
-                    logIdentity,
-                    policy: policy,
-                    established: isLoaded
-                )
-            )
-            switch policy {
-            case .automatic:
-                try await waitForMutations(waitingForCommit: remoteLoad?.request == .nextPage)
-                try await loadAutomatic()
-            case .local:
-                try await waitForMutations(waitingForCommit: true)
-                try await loadLocal(automatic: false)
-            case .remote:
-                try await waitForMutations(waitingForCommit: true)
-                try await waitForLoad(refreshSnapshot().task)
-            }
-        }
     }
 
     /// Loads the snapshot with the policy selected by a composition.
@@ -339,14 +279,13 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
     ///   or a mutation lifecycle error.
     @discardableResult
     public func mutate(_ operation: Operation) async throws -> MutationResult {
-        let queued = enqueue(kind: .mutate) { [self] queue in
+        try await runMutation(.mutate) { [self] queue in
             guard let action = plan(operation).execute else {
                 try Task.checkCancellation()
                 return MutationResult.completed
             }
             return try await performMutation(action, in: queue)
         }
-        return try await finish(queued)
     }
 
     /// Clears the snapshot, load error, freshness,
@@ -365,157 +304,23 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
     public func reset() async throws {
         await persistence?.waitForCommit()
         try Task.checkCancellation()
-        let queued = ContinuumLogContext.withOperation {
+        try await ContinuumLogContext.withOperation {
             supersedeSourceWork(replacement: BucketMutationKind.resetLocal.rawValue)
             // A second reset inherits the first reset's checkpoint until the
             // clear commits. Never capture the temporary empty publication.
             let previous = mutations.rollback ?? RollbackPoint(publication: publication)
-            mutations.resetTask?.cancel()
-            mutations = MutationQueue(rollback: previous)
+            mutations.cancelReset()
+            mutations = Mutations(rollback: previous)
             publishMutation(.unavailable)
 
-            let reset = enqueue(kind: .resetLocal) { [self] queue in
-                var checkpoint = previous
-                do {
-                    try Task.checkCancellation()
-                    // An interrupted optimistic edit may already need undoing.
-                    // Otherwise only a successful clear can need a storage rollback.
-                    let stored: Availability<Snapshot>?
-                    if let original = checkpoint.storedValue {
-                        stored = original
-                    } else {
-                        stored = try? await persistence?.read()
-                        try Task.checkCancellation()
-                    }
-                    try await persistence?.persist(.clear)
-                    checkpoint.storedValue = stored
-                    try Task.checkCancellation()
-                    publication.hasUnpersistedConfirmation = false
-                } catch {
-                    guard mutations === queue else { throw CancellationError() }
-                    let failure: any Error = Task.isCancelled ? CancellationError() : error
-                    await rollback(to: checkpoint)
-                    throw failure
-                }
+            try await runMutation(.resetLocal) { [self] queue in
+                try await clearStorage(restoring: previous, in: queue)
             }
-            mutations.resetTask = reset.task
-            return reset
         }
-        try await finish(queued)
     }
 }
 
-// MARK: - Construction
-
-// Keep the read-only overloads separate. A default closure cannot infer
-// Operation == Never while its result also depends on the snapshot type.
-public extension Bucket {
-    private static func noMutation(_ operation: Never) -> MutationPlan<Snapshot> { operation }
-
-    /// Creates a local bucket. The optional name labels errors and diagnostics.
-    convenience init(
-        _ type: Snapshot.Type = Snapshot.self,
-        name: String? = nil,
-        local: LocalSource<Snapshot> = .inMemory()
-    ) where Remote == RemoteKind.None, Operation == Never {
-        self.init(type, name: name, local: local, mutate: Self.noMutation)
-    }
-
-    /// Creates a local bucket with a typed mutation handler.
-    convenience init(
-        _ type: Snapshot.Type = Snapshot.self,
-        name: String? = nil,
-        local: LocalSource<Snapshot> = .inMemory(),
-        mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
-    ) where Remote == RemoteKind.None {
-        self.init(name: name, storage: local, mutate: mutate)
-    }
-
-    /// Creates a bucket with a whole-snapshot remote source.
-    convenience init(
-        _ type: Snapshot.Type = Snapshot.self,
-        name: String? = nil,
-        local: LocalSource<Snapshot> = .inMemory(),
-        remote: RemoteSource<Snapshot, Remote>
-    ) where Remote == RemoteKind.Snapshot, Operation == Never {
-        self.init(type, name: name, local: local, remote: remote, mutate: Self.noMutation)
-    }
-
-    /// Creates a bucket with a whole-snapshot remote and a typed mutation handler.
-    convenience init(
-        _ type: Snapshot.Type = Snapshot.self,
-        name: String? = nil,
-        local: LocalSource<Snapshot> = .inMemory(),
-        remote: RemoteSource<Snapshot, Remote>,
-        mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
-    ) where Remote == RemoteKind.Snapshot {
-        self.init(name: name, storage: local, remote: remote.loader, mutate: mutate)
-    }
-}
-
-public extension Bucket where Remote == RemoteKind.Paginated {
-    /// Creates a paginated bucket with a custom store or a nested collection.
-    convenience init(
-        _ type: Snapshot.Type = Snapshot.self,
-        name: String? = nil,
-        local: PaginatedLocalSource<Snapshot>,
-        remote: RemoteSource<Snapshot, Remote>
-    ) where Operation == Never {
-        self.init(type, name: name, local: local, remote: remote, mutate: Self.noMutation)
-    }
-
-    /// Creates a paginated bucket with a typed mutation handler.
-    ///
-    /// Use `.inMemory(appending:)` for a nested collection or `.read { … } write: { … }`
-    /// for a store that applies each page itself.
-    convenience init(
-        _ type: Snapshot.Type = Snapshot.self,
-        name: String? = nil,
-        local: PaginatedLocalSource<Snapshot>,
-        remote: RemoteSource<Snapshot, Remote>,
-        mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
-    ) {
-        self.init(name: name, storage: local.base, remote: remote.loader, mutate: mutate)
-    }
-
-    /// Creates a paginated array bucket that appends every element in memory.
-    convenience init<Element>(
-        _ type: Snapshot.Type = Snapshot.self,
-        name: String? = nil,
-        remote: RemoteSource<Snapshot, Remote>
-    ) where Snapshot == [Element], Operation == Never {
-        self.init(type, name: name, local: .inMemory(), remote: remote)
-    }
-
-    /// Creates a paginated array bucket with a typed mutation handler.
-    convenience init<Element>(
-        _ type: Snapshot.Type = Snapshot.self,
-        name: String? = nil,
-        remote: RemoteSource<Snapshot, Remote>,
-        mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
-    ) where Snapshot == [Element] {
-        self.init(type, name: name, local: .inMemory(), remote: remote, mutate: mutate)
-    }
-
-    /// Creates a paginated indexed bucket that merges pages by ID in memory.
-    convenience init<ID: SendableMetatype, Item>(
-        _ type: Snapshot.Type = Snapshot.self,
-        name: String? = nil,
-        remote: RemoteSource<Snapshot, Remote>
-    ) where Snapshot == IdentifiedArray<ID, Item>, Operation == Never {
-        self.init(type, name: name, local: .inMemory(), remote: remote)
-    }
-
-    /// Creates a paginated indexed bucket with a typed mutation handler.
-    convenience init<ID: SendableMetatype, Item>(
-        _ type: Snapshot.Type = Snapshot.self,
-        name: String? = nil,
-        remote: RemoteSource<Snapshot, Remote>,
-        mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
-    ) where Snapshot == IdentifiedArray<ID, Item> {
-        self.init(type, name: name, local: .inMemory(), remote: remote, mutate: mutate)
-    }
-}
+// MARK: - Source capabilities
 
 extension Bucket: UpdateSource, CompositionRevisionSource {}
 
@@ -579,7 +384,18 @@ public extension Bucket where Remote == RemoteKind.Paginated {
     }
 }
 
+// MARK: - Publication and ownership
+
 extension Bucket {
+    private func publish(_ next: Publication) {
+        localRead?.mayPublish = false
+        withMutation(keyPath: \.publication) { publication = next }
+    }
+
+    private func setLoadFailure(_ failure: LoadFailure?) {
+        withMutation(keyPath: \.error) { publication.loadFailure = failure }
+    }
+
     private var currentOperationID: String {
         ContinuumLogContext.operationID
             ?? ContinuumLogContext.makeIdentifier()
@@ -624,77 +440,59 @@ extension Bucket {
         }
     }
 
-    private func enqueue<Value: Sendable>(
-        kind: BucketMutationKind,
-        operation: @escaping @MainActor (MutationQueue) async throws -> Value
-    ) -> QueuedMutation<Value> {
-        ContinuumLogContext.withOperation {
+    // MARK: - Mutations and reset
+
+    private func runMutation<Value: Sendable>(
+        _ kind: BucketMutationKind,
+        operation: @escaping @MainActor (Mutations) async throws -> Value
+    ) async throws -> Value {
+        try await ContinuumLogContext.withOperation {
             let queue = mutations
-            let predecessor = queue.tail
-            continuumDebug(
-                .mutationRequested(
-                    logIdentity,
-                    kind: kind,
-                    queued: predecessor != nil
-                )
-            )
-
-            let task = Task<Value, any Error> { @MainActor in
-                defer { queue.finish() }
-                await predecessor?()
-                guard mutations === queue else { throw CancellationError() }
-                // Reset has already cleared memory and owns its cancellation rollback.
-                if kind != .resetLocal { try Task.checkCancellation() }
-                return try await operation(queue)
-            }
-            queue.append(task)
-            return QueuedMutation(kind: kind, operationID: currentOperationID, task: task)
-        }
-    }
-
-    private func finish<Value: Sendable>(_ queued: QueuedMutation<Value>) async throws -> Value {
-        try await ContinuumLogContext.withOperationID(queued.operationID) {
-            let task = queued.task
-            let kind = queued.kind
+            continuumDebug(.mutationRequested(logIdentity, kind: kind, queued: queue.tail != nil))
             do {
-                let result = try await withTaskCancellationHandler {
-                    try await task.value
-                } onCancel: {
-                    task.cancel()
+                let result = try await queue.run(kind) { [self] in
+                    guard mutations === queue else { throw CancellationError() }
+                    return try await operation(queue)
                 }
-                continuumDebug(
-                    .mutationCompleted(
-                        logIdentity,
-                        kind: kind,
-                        count: countPublishedValues,
-                        established: isLoaded
-                    )
-                )
+                continuumDebug(.mutationCompleted(
+                    logIdentity, kind: kind, count: countPublishedValues, established: isLoaded
+                ))
                 return result
-            } catch is CancellationError {
-                continuumDebug(
-                    .operationCancelled(
-                        logIdentity,
-                        operation: kind.rawValue
-                    )
-                )
-                throw CancellationError()
             } catch {
-                continuumDebug(
-                    .operationFailed(
-                        logIdentity,
-                        operation: kind.rawValue,
-                        error: error
-                    )
-                )
+                logFailure(error, operation: kind.rawValue)
                 throw error
             }
         }
     }
 
+    private func clearStorage(restoring previous: RollbackPoint, in queue: Mutations) async throws {
+        var checkpoint = previous
+        do {
+            try Task.checkCancellation()
+            // An interrupted optimistic edit may already need undoing.
+            // Otherwise only a successful clear can need a storage rollback.
+            let stored: Availability<Snapshot>?
+            if let original = checkpoint.storedValue {
+                stored = original
+            } else {
+                stored = try? await persistence?.read()
+                try Task.checkCancellation()
+            }
+            try await persistence?.persist(.clear)
+            checkpoint.storedValue = stored
+            try Task.checkCancellation()
+            publication.hasUnpersistedConfirmation = false
+        } catch {
+            guard mutations === queue else { throw CancellationError() }
+            let failure: any Error = Task.isCancelled ? CancellationError() : error
+            await rollback(to: checkpoint)
+            throw failure
+        }
+    }
+
     private func performMutation(
         _ execute: MutationPlan<Snapshot>.Action,
-        in queue: MutationQueue
+        in queue: Mutations
     ) async throws -> MutationResult {
         let execution = MutationExecution<Snapshot>(
             read: { self.value },
@@ -724,7 +522,7 @@ extension Bucket {
 
     private func apply(
         _ change: MutationExecution<Snapshot>.Publication,
-        in queue: MutationQueue
+        in queue: Mutations
     ) async throws {
         if case .optimistic = change { try Task.checkCancellation() }
         // A confirmation of an optimistic edit already owns the snapshot.
@@ -817,6 +615,32 @@ extension Bucket {
         }
     }
 
+    // MARK: - Load policy
+
+    private func loadSnapshot(using policy: LoadPolicy) async throws {
+        try Task.checkCancellation()
+        try await ContinuumLogContext.withOperation {
+            continuumDebug(
+                .loadRequested(
+                    logIdentity,
+                    policy: policy,
+                    established: isLoaded
+                )
+            )
+            switch policy {
+            case .automatic:
+                try await waitForMutations(waitingForCommit: remoteLoad?.request == .nextPage)
+                try await loadAutomatic()
+            case .local:
+                try await waitForMutations(waitingForCommit: true)
+                try await loadLocal(automatic: false)
+            case .remote:
+                try await waitForMutations(waitingForCommit: true)
+                try await waitForLoad(refreshSnapshot().task)
+            }
+        }
+    }
+
     private func loadAutomatic() async throws {
         if let current = remoteLoad, current.request == .snapshot {
             continuumDebug(.loadJoined(logIdentity, activeOperationID: current.operationID))
@@ -845,6 +669,8 @@ extension Bucket {
             publishLocalMiss()
         }
     }
+
+    // MARK: - Local reads
 
     private func loadLocal(automatic: Bool) async throws {
         guard let persistence else {
@@ -877,7 +703,7 @@ extension Bucket {
             switch result {
             case .failure(let error):
                 setLoadFailure(.local(error))
-                logLoadFailure(error, operation: "load")
+                logFailure(error, operation: "load")
                 throw error
             case .success(let local):
                 let refresh = read.automatic && hasRemoteSource
@@ -921,6 +747,8 @@ extension Bucket {
         }
     }
 
+    // MARK: - Remote snapshots and pages
+
     private var snapshotFreshness: SnapshotFreshness {
         guard let staleAfter = remoteSource?.staleAfter else { return .unlimited }
         guard let remote = publication.remote else { return .unvalidated(staleAfter: staleAfter) }
@@ -954,26 +782,7 @@ extension Bucket {
                 if request == .snapshot { continuumDebug(.remoteSourceStarted(logIdentity)) }
                 let response = try await fetch()
                 try Task.checkCancellation()
-                let snapshot: Snapshot
-                if let persistence {
-                    if let base, publication.hasUnpersistedConfirmation {
-                        // A page is applied to storage. Bring it up to date first so
-                        // merging the page cannot undo a server-confirmed edit.
-                        let committed = try await persistence.persist(.replace(base.snapshot))
-                        adoptStoredEdit(committed, proposed: .available(base.snapshot))
-                        publication.hasUnpersistedConfirmation = false
-                    }
-                    let write: LocalWrite<Snapshot> = switch request {
-                    case .nextPage: .nextPage(response.snapshot)
-                    case .snapshot where Self.isPaginated: .initialPage(response.snapshot)
-                    case .snapshot: .replace(response.snapshot)
-                    }
-                    snapshot = try await persistence.persist(write).get()
-                } else if let base, let appendPage {
-                    snapshot = appendPage(base.snapshot, response.snapshot)
-                } else {
-                    snapshot = response.snapshot
-                }
+                let snapshot = try await storeRemote(response.snapshot, appendingTo: base?.snapshot)
                 try Task.checkCancellation()
                 if request == .snapshot { inputRevision.refresh &+= 1 }
                 publish(Publication(
@@ -993,7 +802,7 @@ extension Bucket {
             } catch {
                 try Task.checkCancellation()
                 setLoadFailure(.remote(error))
-                logLoadFailure(error, operation: request.operation)
+                logFailure(error, operation: request.operation)
                 throw error
             }
         }
@@ -1002,13 +811,32 @@ extension Bucket {
         return load
     }
 
+    private func storeRemote(_ incoming: Snapshot, appendingTo base: Snapshot?) async throws -> Snapshot {
+        guard let persistence else {
+            if let base, let appendPage { return appendPage(base, incoming) }
+            return incoming
+        }
+        guard let base else {
+            let write: LocalWrite<Snapshot> = Self.isPaginated ? .initialPage(incoming) : .replace(incoming)
+            return try await persistence.persist(write).get()
+        }
+        // A page is applied to storage. Bring it up to date first so merging
+        // the page cannot undo a server-confirmed edit.
+        if publication.hasUnpersistedConfirmation {
+            let committed = try await persistence.persist(.replace(base))
+            adoptStoredEdit(committed, proposed: .available(base))
+            publication.hasUnpersistedConfirmation = false
+        }
+        return try await persistence.persist(.nextPage(incoming)).get()
+    }
+
     private func waitForLoad(_ task: Task<Void, any Error>) async throws {
         let result = await task.result
         try Task.checkCancellation()
         try result.get()
     }
 
-    private func logLoadFailure(_ error: any Error, operation: String) {
+    private func logFailure(_ error: any Error, operation: String) {
         if error is CancellationError {
             continuumDebug(.operationCancelled(logIdentity, operation: operation))
         } else {
@@ -1052,6 +880,8 @@ private extension Bucket where Remote == RemoteKind.Paginated {
         try await waitForLoad(load.task)
     }
 }
+
+// MARK: - Iteration
 
 extension Bucket: AsyncSequence {
     /// The result or reset emitted by this bucket.
