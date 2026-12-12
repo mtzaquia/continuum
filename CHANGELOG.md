@@ -1,29 +1,40 @@
 # Changelog
 
-## Unreleased
+## 3.0.0-beta.3
 
-- Configure custom storage with `local: .read { … } write: { … }`. Use `remote: .snapshot { … }` for full snapshots and `remote: .initial { … } next: { … }` for pagination. [Source configuration](docs/loading.md#configure-sources)
-- Move `staleAfter:` from `Bucket` to `RemoteSource` for snapshot and paginated loads. Buckets sharing a source keep independent freshness clocks. [Snapshot freshness](docs/loading.md#refresh-stale-snapshots)
-- Custom writes must be atomic. A thrown error must leave storage unchanged. Loading another page no longer reads storage first or issues a compensating write after failure. Continuum still rolls back successful optimistic writes when needed. [Local writes](docs/persistence.md#return-the-stored-snapshot)
-- Relationship inputs share a lookup per distinct ID. Overlapping loads no longer retry a newer attempt's failure, and completing a lookup no longer reads the root expression again. [Resolving relationships](docs/composition.md#resolve-related-entries)
-- A composition observes its declared inputs together. Changes to values or errors rerun `transform` when all required inputs are available. Move observable reads that should trigger updates from `transform` or `mapFailures` into `Input { … }`. [Composition](docs/composition.md#declare-inputs)
-- A local read can now publish during a remote snapshot fetch. Concurrent `.remote` calls share the fetch. A refresh requested during a commit waits and starts a new fetch afterward. Superseded loads throw `CancellationError` to all their callers. [Overlapping operations](docs/operation-ordering.md)
-- `load()` joins an active snapshot load, reuses a fresh publication, and refreshes a stale publication directly from remote. Unloaded buckets still read local storage first. To pick up external writes, use `load(using: .local)`, now available on local-only buckets too. This also applies when rollback restores different published and stored values. [Load policies and rollback example](docs/loading.md#select-a-load-policy)
-- Use `Bucket(Profile.self)` for a single value and `Bucket(IdentifiedArrayOf<Post>.self)` for identified posts. The key-space protocols are gone. Use `name:` for diagnostics and keep storage names and schema versions in the store. [Loading](docs/loading.md)
-- Sources, mutations, observations and compositions share one snapshot type. For indexed collections, return `IdentifiedArray` from both sources, including in `Page(value:next:)`. Move `id:` to collection construction. Use the same ID property across sources and edits. Continuum preserves the supplied index. [Indexed access](docs/loading.md#read-indexed-items)
-- Read `value` instead of `availability`. Replace `bucket.items` with `try bucket.value.get()` and `bucket.value(for: id)` with `bucket[id]`. Read `ids`, `elements`, `count` and `isEmpty` on the collection. Use `zip(items.ids, items)` for ID–item pairs.
-- `LoadState` and `bucket.state` are gone. Read `bucket.isLoading` and `bucket.isLoaded` directly.
-- Annotate local sources with the snapshot type, such as `LocalSource<IdentifiedArrayOf<Post>>`. Use `Bucket<Snapshot, Operation, Remote>` for typed operations. Omitting `mutate:` infers `Never` for `Operation`.
-- Replace `ValueBucket` with `Bucket`. For `IndexedBucket<ID, Item, Operation, Remote>` use `Bucket<IdentifiedArray<ID, Item>, Operation, Remote>`. For `IdentifiedBucket` and `MutableIdentifiedBucket` use `IdentifiedArrayOf<Item>` as the snapshot with `Never` or your operation type. [Type annotations](docs/remote-mutations.md#annotate-a-typed-bucket)
-- `LocalSource.inMemory(initialValue:invalidationSignal:)` accepts an optional event factory. Existing calls can omit either argument. If you stored a reference to `inMemory(initialValue:)`, use a closure such as `{ LocalSource<Int>.inMemory(initialValue: $0) }`.
-- Use `RemoteSource<Snapshot, Kind>` for snapshot and page loaders. Move `loadEntry:` into `Input(posts).resolving(\.authorID) { id in try await api.author(id) }`. Replace `load(id:)` and `load(id:using:)` with a published lookup or a direct service call. The resolver observes only the root and runs independently of the root's load policy. [Relationships](docs/composition.md#resolve-related-entries)
-- Pass a synchronous closure directly to `mutate:` and return one `MutationPlan` per typed operation. Replace `bucket.mutate { … }` with `bucket.mutate(operation)`. The `Mutate` wrapper, live `Mutation` handle and `MutationAction` alias are gone. Whole-collection edits use `IdentifiedArray<ID, Item>`. [Typed mutations](docs/remote-mutations.md#declare-a-typed-handler)
-- Replace `PartitionedBucket` and the partition-specific aliases with `Partitioned<Key, BucketType>`. Construct a bucket inside the factory. [Partitioning](docs/partitioning.md)
-- Pagination is forward-only. Use `RemoteKind.Paginated`, `Page(value:next:)` and `.initial { … } next: { cursor in … }`. Call `loadNext()` and observe `pagination.hasNextPage` and `pagination.isLoadingNextPage`. Full loads use `isLoading`. [Pagination](docs/pagination.md)
-- Move page handling to the local source. Arrays append in memory by default. For nested collections, use `.inMemory(appending: \.posts)`. Ordinary arrays preserve duplicates and identified arrays update overlapping IDs in place. Custom stores receive raw pages through [`PaginatedLocalSource.read`](docs/pagination.md#store-pages-yourself).
-- In-memory sources use the published snapshot directly. Custom stores still serialize reads and writes.
-- A custom `LocalSource` must return its committed snapshot from `write:`. Migrate `Void` writes by returning the input after a successful write if the store saves it unchanged. [Local writes](docs/persistence.md#return-the-stored-snapshot)
-- A fetch can still be superseded. Once a local write is reserved, competing operations wait for the commit and publication. A failed reset during an optimistic edit restores the last committed state. [Operation ordering](docs/operation-ordering.md)
+Continuum 3.0 uses one snapshot type for storage, loading, observation and edits. The remote source determines which operations a bucket offers.
+
+### Added
+
+- Read a custom store explicitly with `load(using: .local)`, including on a local-only bucket. A local hit can appear while a remote refresh is in flight. [Loading policies](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.3/docs/loading.md#select-a-load-policy)
+- Observe availability and errors together through `latest` or read `value` and `error` separately. `try bucket.value.get()` returns an available payload, including an optional `nil`, and throws `AvailabilityError.unavailable` for absence.
+- Paginate a collection inside a larger snapshot with `.inMemory(appending: \.posts)`. Later pages preserve sibling fields. [Pagination](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.3/docs/pagination.md)
+
+### Changed
+
+- Each bucket owns one writable local source. The default uses the published snapshot as its in-memory store. Custom writes must be atomic and return the committed snapshot. [Persistence](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.3/docs/persistence.md)
+- Automatic loads reuse fresh values and refresh stale ones directly from remote. An unloaded bucket reads storage first. Concurrent snapshot fetches share work. Cancelling one caller leaves the shared fetch running. [Operation ordering](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.3/docs/operation-ordering.md)
+- The first remote page establishes freshness. `loadNext()` follows the cursor even after expiry. The next stale `load()` requests page one. Custom stores receive each page and decide how to merge it.
+- A composition observes its declared inputs together. A value or error change can rerun the transform when all required inputs are available. Relationship resolvers share one lookup per distinct ID and keep the last complete result while a replacement is pending. [Composition](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.3/docs/composition.md)
+
+### Fixed
+
+- A failed refresh retains the published snapshot. A local hit preserves a remote load error. A failed page keeps its cursor for retry.
+- A failed local write after server confirmation keeps the confirmed edit visible. Paging retries that write before merging into storage. A store cancelling its own write reports `.completedWithPersistenceFailure` when the caller is still active.
+- A failed reset restores the committed snapshot, error, validation time and cursor, even when it supersedes another reset. A replacement after an optimistic clear keeps the original freshness interval.
+
+### Migration notes
+
+- Pin `3.0.0-beta.3` in Swift Package Manager. Replace key-based builders with `Bucket(Profile.self, remote: .snapshot { … })` or `Bucket(IdentifiedArrayOf<Post>.self, …)`. Continuum re-exports `IdentifiedArray` and `IdentifiedArrayOf` from Swift Identified Collections. Use `name:` for diagnostics and keep schema versions in storage. [Quick start](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.3/README.md#five-minute-start)
+- Replace `PartitionedBucket` with `Partitioned { (key: Account.ID) in … }` and construct a bucket inside the closure. For explicit types use `Bucket<Snapshot, Operation, Remote>` with `Never` for read-only access. [Partitioning](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.3/docs/partitioning.md)
+- Combine local sources into `.read { … } write: { … }`. Return `.unavailable` for a miss and `.available(snapshot)` for a hit. Return the input after a successful unchanged snapshot write. For paginated storage, handle the four `LocalWrite` cases. [Custom page storage](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.3/docs/pagination.md#store-pages-yourself)
+- Replace `.cached` with `.automatic`. For validation on every automatic load, use `staleAfter: .zero` on the remote source. Use `.remote` to skip local reads. Snapshot and page loads return `Void`. Read `value`, `error`, `isLoading` and `isLoaded` on the bucket.
+- Replace `Page(values:next:)` and `nextPage:` with `Page(value:next:)` and `.initial { … } next: { cursor in … }`. Read `pagination.hasNextPage` and `pagination.isLoadingNextPage`.
+- Use `posts[id]` for a published lookup. Move entry fetches into your service or `Input(posts).resolving(\.authorID) { id in … }`. The resolver observes the root and owns its lookup cache. [Relationships](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.3/docs/composition.md#resolve-related-entries)
+- Replace `Mutate` and direct mutation closures with a typed `mutate:` handler returning one `MutationPlan`. Submit operations with `try await bucket.mutate(operation)`. [Typed mutations](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.3/docs/remote-mutations.md)
+- Switch on `update.value` and read `update.error` for the same emission. External `UpdateSource` implementations can implement `loadForComposition(using:)`. Use `.remoteWhenAvailable` to refresh remote-backed composition inputs. [External sources](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.3/docs/composition.md#observe-an-external-source)
+
+[Full changelog](https://github.com/mtzaquia/continuum/compare/v2.1.0...v3.0.0-beta.3)
 
 ## 3.0.0-beta.2
 

@@ -16,15 +16,15 @@ Continuum requires Swift 6.3 and supports iOS 17+ and macOS 14+. Add the package
 
 In Xcode, add the same repository URL and choose **Up to Next Major Version** starting at `2.1.0`. Use the examples for your installed version. [v2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) · [GitHub releases](https://github.com/mtzaquia/continuum/releases)
 
-To install the 3.0 prerelease, pin `3.0.0-beta.2` in Swift Package Manager or select **Exact Version** in Xcode. [Beta.2 release](https://github.com/mtzaquia/continuum/releases/tag/v3.0.0-beta.2) · [Beta.2 migration notes](CHANGELOG.md#300-beta2)
+For the 3.0 prerelease, select **Exact Version** in Xcode or pin the package in your manifest. [Beta.3 release](https://github.com/mtzaquia/continuum/releases/tag/v3.0.0-beta.3) · [Changes since 2.1.0](CHANGELOG.md#300-beta3) · [Migrate from beta.2](docs/migrating-from-beta-2.md)
 
 ```swift
-.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.2")
+.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.3")
 ```
 
 ## Five-minute start
 
-This example uses the unreleased API on this branch. For the published beta, see the [beta.2 examples](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.2#five-minute-start).
+This example uses 3.0.0-beta.3. For the stable release, see the [2.1.0 examples](https://github.com/mtzaquia/continuum/tree/v2.1.0#five-minute-start).
 
 Use `Bucket(Profile.self)` for a profile and `Bucket(IdentifiedArrayOf<Post>.self)` for posts indexed by ID. In this example, a bucket loads posts and a composition turns them into titles. Replace the example `.snapshot` closure with your client call.
 
@@ -57,7 +57,7 @@ The composition loads `posts` and derives the titles from its snapshot. Retain t
 
 ## Documentation
 
-The guides describe the API at this repository revision, including [unreleased changes](CHANGELOG.md#unreleased). For a tagged release, use the guides at that tag.
+The guides describe the API at this repository revision, including the [3.0.0-beta.3 changes](CHANGELOG.md#300-beta3). For a tagged release, use the guides at that tag.
 
 - [Configure bucket sources and load data](docs/loading.md).
 - [Partition a bucket](docs/partitioning.md) by account, filter, or another identity.
