@@ -33,6 +33,13 @@ nonisolated struct RemotePagination<Snapshot: Sendable>: Sendable {
     let next: RemoteSnapshot<Snapshot>.Fetch?
 }
 
+// A bucket keeps the fetch and its freshness policy together after the
+// public initializer has checked the remote kind.
+nonisolated struct RemoteLoader<Snapshot: Sendable>: Sendable {
+    let staleAfter: Duration?
+    let fetch: RemoteSnapshot<Snapshot>.Fetch
+}
+
 /// The remote capability carried by a bucket's type.
 public protocol RemoteSourceKind: Sendable {}
 
@@ -59,13 +66,11 @@ public enum RemoteKind {
 /// The bucket writes successful results to custom storage before publication.
 /// Return the same snapshot type used by the bucket and its local source.
 nonisolated public struct RemoteSource<Snapshot: Sendable, Kind: RemoteLoadingKind>: Sendable {
-    let staleAfter: Duration?
-    let operation: RemoteSnapshot<Snapshot>.Fetch
+    let loader: RemoteLoader<Snapshot>
 
     private init(staleAfter: Duration?, operation: @escaping RemoteSnapshot<Snapshot>.Fetch) {
         precondition(staleAfter.map { $0 >= .zero } ?? true, "staleAfter must be nonnegative.")
-        self.staleAfter = staleAfter
-        self.operation = operation
+        loader = RemoteLoader(staleAfter: staleAfter, fetch: operation)
     }
 
     /// Loads a complete snapshot.

@@ -47,6 +47,29 @@ struct BucketTypeTests {
         #expect(!value.pagination.hasNextPage)
     }
 
+    @Test("Paginated buckets infer a custom index with and without a mutation handler")
+    func paginatedConstruction() async throws {
+        let source = RemoteSource.initial {
+            Page(value: IdentifiedArray(uniqueElements: [Item(code: "a")], id: \.code), next: "b")
+        } next: { cursor in
+            Page(value: IdentifiedArray(uniqueElements: [Item(code: cursor)], id: \.code), next: nil)
+        }
+        let readOnly = Bucket(remote: source)
+        let editable = Bucket(remote: source, mutate: { (code: String) in
+            .update(id: "a") { _ in Item(code: code) }
+        })
+        let _: IndexedBucket<String, Item, Never, RemoteKind.Paginated> = readOnly
+        let _: IndexedBucket<String, Item, String, RemoteKind.Paginated> = editable
+
+        try await readOnly.load()
+        try await editable.load()
+        try await editable.mutate("edited")
+        try await readOnly.loadNext()
+        try await editable.loadNext()
+        #expect(try readOnly.value.get().ids == ["a", "b"])
+        #expect(try editable.value.get().ids == ["edited", "b"])
+    }
+
     @Test("Sources choose independent indexes and support typed mutation on a custom ID")
     func sharedSource() async throws {
         let cards = [Card(id: 1, code: "a"), Card(id: 2, code: "b")]

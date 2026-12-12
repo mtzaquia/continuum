@@ -35,17 +35,26 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
     }
 
     let access: Access?
+    let appendPage: (@Sendable (Snapshot, Snapshot) -> Snapshot)?
     let initialValue: Availability<Snapshot>
     let invalidationSignal: InvalidationSignal?
 
+    fileprivate init(access: Access) {
+        self.access = access
+        initialValue = .unavailable
+        invalidationSignal = nil
+        appendPage = nil
+    }
+
     fileprivate init(
-        initialValue: Availability<Snapshot> = .unavailable,
-        invalidationSignal: InvalidationSignal? = nil,
-        access: Access? = nil
+        initialValue: Availability<Snapshot>,
+        invalidationSignal: InvalidationSignal?,
+        appendPage: (@Sendable (Snapshot, Snapshot) -> Snapshot)? = nil
     ) {
         self.initialValue = initialValue
         self.invalidationSignal = invalidationSignal
-        self.access = access
+        self.appendPage = appendPage
+        access = nil
     }
 
     /// Creates a store that returns the snapshot it committed.
@@ -121,7 +130,6 @@ nonisolated public enum LocalWrite<Snapshot: Sendable>: Sendable {
 /// page replaces the snapshot. Later pages append to the selected collection.
 public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
     let base: LocalSource<Snapshot>
-    let append: (@Sendable (Snapshot, Snapshot) -> Snapshot)?
 
     /// Creates a store that receives each remote page before publication.
     ///
@@ -135,7 +143,7 @@ public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
         write: @escaping @Sendable (LocalWrite<Snapshot>) async throws -> Availability<Snapshot>
     ) -> Self {
         let access = LocalSource<Snapshot>.Access(read: operation, write: write)
-        return Self(base: LocalSource(access: access), append: nil)
+        return Self(base: LocalSource(access: access))
     }
 
     /// Appends all elements, including duplicates.
@@ -160,11 +168,8 @@ public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
         appending collection: WritableKeyPath<Snapshot, [Element]> & Sendable,
         invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil
     ) -> Self {
-        let base = LocalSource(initialValue: initialValue, invalidationSignal: invalidationSignal.map(InvalidationSignal.init))
-        return Self(base: base) { current, page in
-            var result = current
-            result[keyPath: collection].append(contentsOf: page[keyPath: collection])
-            return result
+        inMemory(initialValue, appending: collection, invalidationSignal: invalidationSignal) { items, page in
+            items.append(contentsOf: page)
         }
     }
 
@@ -175,13 +180,23 @@ public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
         appending collection: WritableKeyPath<Snapshot, IdentifiedArray<ID, Item>> & Sendable,
         invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil
     ) -> Self {
-        let base = LocalSource(initialValue: initialValue, invalidationSignal: invalidationSignal.map(InvalidationSignal.init))
-        return Self(base: base) { current, page in
+        inMemory(initialValue, appending: collection, invalidationSignal: invalidationSignal) { items, page in
+            for item in page { items.updateOrAppend(item) }
+        }
+    }
+
+    private static func inMemory<Items>(
+        _ initialValue: Availability<Snapshot>,
+        appending collection: WritableKeyPath<Snapshot, Items> & Sendable,
+        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)?,
+        append: @escaping @Sendable (inout Items, Items) -> Void
+    ) -> Self {
+        let signal = invalidationSignal.map(InvalidationSignal.init)
+        let local = LocalSource(initialValue: initialValue, invalidationSignal: signal) { current, page in
             var result = current
-            var items = current[keyPath: collection]
-            for item in page[keyPath: collection] { items.updateOrAppend(item) }
-            result[keyPath: collection] = items
+            append(&result[keyPath: collection], page[keyPath: collection])
             return result
         }
+        return Self(base: local)
     }
 }
