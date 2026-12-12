@@ -6,7 +6,7 @@ Use `Partitioned` to create one bucket per key, such as a list of posts for each
 let postsByAccount = Partitioned { (accountID: Account.ID) in
   Bucket(
     IdentifiedArrayOf<Post>.self,
-    remote: RemoteSource { IdentifiedArrayOf(uniqueElements: try await client.posts(accountID: accountID)) }
+    remote: .snapshot { IdentifiedArrayOf(uniqueElements: try await client.posts(accountID: accountID)) }
   )
 }
 

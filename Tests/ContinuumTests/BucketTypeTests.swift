@@ -23,11 +23,11 @@ struct BucketTypeTests {
 
     @Test("Array pages append and identified pages update existing entries")
     func paginatedArrays() async throws {
-        let source = RemoteSource {
+        let source = RemoteSource.initial {
             Page(value: [2, 1], next: 3)
         } next: { Page(value: [1, $0], next: nil) }
         let value = ValueBucket(remote: source)
-        let indexed = Bucket(remote: RemoteSource {
+        let indexed = Bucket(remote: .initial {
             Page(value: indexedInts([2, 1]), next: 3)
         } next: { Page(value: indexedInts([1, $0]), next: nil) })
 
@@ -58,10 +58,10 @@ struct BucketTypeTests {
         }
         let byCode = Bucket(
             IdentifiedArray<String, Card>.self,
-            remote: RemoteSource { IdentifiedArray(uniqueElements: cards, id: \.code) },
+            remote: .snapshot { IdentifiedArray(uniqueElements: cards, id: \.code) },
             mutate: handler
         )
-        let byID = IndexedBucket(remote: RemoteSource { IdentifiedArrayOf<Card>(uniqueElements: cards) })
+        let byID = IndexedBucket(remote: .snapshot { IdentifiedArrayOf<Card>(uniqueElements: cards) })
         try await byCode.load()
         try await byID.load()
         #expect(try byCode["a"].get().id == 1)
@@ -226,28 +226,28 @@ private protocol BucketRepository {
 
 @MainActor
 private struct AliasRepository: BucketRepository {
-    let options: ValueBucket<Bool, Never, RemoteKind.Snapshot> = ValueBucket(remote: RemoteSource { true })
+    let options: ValueBucket<Bool, Never, RemoteKind.Snapshot> = ValueBucket(remote: .snapshot { true })
     let optionsByRegion: Partitioned<String, ValueBucket<[String], Never, RemoteKind.Snapshot>> = Partitioned { region in
         ValueBucket(
-            remote: RemoteSource { [region] }
+            remote: .snapshot { [region] }
         )
     }
     let cards: IdentifiedBucket<Card, RemoteKind.Snapshot> = Bucket(
         IdentifiedArrayOf<Card>.self,
-        remote: RemoteSource { [Card(id: 1, code: "standard")] }
+        remote: .snapshot { [Card(id: 1, code: "standard")] }
     )
     let cardsByRegion: Partitioned<String, IdentifiedBucket<Card, RemoteKind.Snapshot>> = Partitioned { region in
         Bucket(
             IdentifiedArrayOf<Card>.self,
-            remote: RemoteSource { [Card(id: 2, code: region)] }
+            remote: .snapshot { [Card(id: 2, code: region)] }
         )
     }
     let cardsByCode: IndexedBucket<String, Card, Never, RemoteKind.Snapshot> = IndexedBucket(
-        remote: RemoteSource { IdentifiedArray(uniqueElements: [Card(id: 1, code: "standard")], id: \.code) }
+        remote: .snapshot { IdentifiedArray(uniqueElements: [Card(id: 1, code: "standard")], id: \.code) }
     )
     let itemsByRegion: Partitioned<String, IndexedBucket<String, Item, Never, RemoteKind.Snapshot>> = Partitioned { region in
         IndexedBucket(
-            remote: RemoteSource { IdentifiedArray(uniqueElements: [Item(code: region)], id: \.code) }
+            remote: .snapshot { IdentifiedArray(uniqueElements: [Item(code: region)], id: \.code) }
         )
     }
 }
@@ -267,18 +267,18 @@ private protocol MutableBucketRepository {
 private struct MutableAliasRepository: MutableBucketRepository {
     let cards: MutableIdentifiedBucket<Card, CardOperation, RemoteKind.Snapshot> = Bucket(
         IdentifiedArrayOf<Card>.self,
-        remote: RemoteSource { [Card(id: 1, code: "standard")] },
+        remote: .snapshot { [Card(id: 1, code: "standard")] },
         mutate: { (_: CardOperation) in .update { _ in .available([]) } }
     )
     let cardsByRegion: Partitioned<String, MutableIdentifiedBucket<Card, CardOperation, RemoteKind.Snapshot>> = Partitioned { region in
         Bucket(
             IdentifiedArrayOf<Card>.self,
-            remote: RemoteSource { [Card(id: 1, code: region)] },
+            remote: .snapshot { [Card(id: 1, code: region)] },
             mutate: { (_: CardOperation) in .update { _ in .available([]) } }
         )
     }
     let option: ValueBucket<Bool, OptionOperation, RemoteKind.Snapshot> = ValueBucket(
-        remote: RemoteSource { false },
+        remote: .snapshot { false },
         mutate: { (operation: OptionOperation) in
             switch operation {
             case let .set(value): return .update { _ in .available(value) }
@@ -287,7 +287,7 @@ private struct MutableAliasRepository: MutableBucketRepository {
     )
     let optionsByRegion: Partitioned<String, ValueBucket<Bool, OptionOperation, RemoteKind.Snapshot>> = Partitioned { _ in
         ValueBucket(
-            remote: RemoteSource { false },
+            remote: .snapshot { false },
             mutate: { (operation: OptionOperation) in
                 switch operation {
                 case let .set(value): return .update { _ in .available(value) }
@@ -313,7 +313,7 @@ extension BucketTypeTests {
         let seed = Posts(uniqueElements: [post], id: \.authorID)
         let bucket = Bucket(
             local: .inMemory(initialValue: .available(seed)),
-            remote: RemoteSource { Posts(uniqueElements: [post, changed]) }
+            remote: .snapshot { Posts(uniqueElements: [post, changed]) }
         )
         #expect(bucket[11] == .available(post))
         try await bucket.load(using: .remote)
@@ -335,14 +335,14 @@ extension BucketTypeTests {
         reads.continuation.yield([changed])
         reads.continuation.finish()
         let bucket = Bucket(
-            local: LocalSource<Posts> {
+            local: .read {
                 for await posts in reads.stream { return .available(posts) }
                 return .unavailable
-            } persist: { proposed in
+            } write: { proposed in
                 #expect((try? proposed.get())?[id: 1] == post)
                 return .available(byAuthor)
             },
-            remote: RemoteSource { Posts(uniqueElements: [post]) },
+            remote: .snapshot { Posts(uniqueElements: [post]) },
             mutate: { (posts: Posts) in .update { _ in .available(posts) } }
         )
         try await bucket.load()
@@ -364,7 +364,7 @@ extension BucketTypeTests {
         let next: @Sendable (Int) -> Page<Posts, Int> = { _ in
             Page(value: [Post(id: 7, authorID: 3, title: "C"), Post(id: 2, authorID: 5, title: "D")], next: nil)
         }
-        let source = RemoteSource(first, next: next)
+        let source = RemoteSource.initial(first, next: next)
         let bucket = Bucket(remote: source)
         let rows = Composition {
             Input(bucket).resolving(\.authorID) { id in String(id) }

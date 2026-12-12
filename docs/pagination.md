@@ -4,12 +4,12 @@ A paginated remote fetches the first page and follows a next cursor. The local s
 
 ## Append pages to a list
 
-Give `RemoteSource` a first-page closure and a `next:` closure. Swift infers `RemoteKind.Paginated`, which adds `loadNext()` and `pagination` to the bucket. [Remote kinds](loading.md#configure-sources)
+Use `.initial` to fetch the first page and `next:` to fetch each subsequent page. Swift infers `RemoteKind.Paginated`, which adds `loadNext()` and `pagination` to the bucket. [Remote kinds](loading.md#configure-sources)
 
 ```swift
 let posts = Bucket(
   IdentifiedArrayOf<Post>.self,
-  remote: RemoteSource {
+  remote: .initial(staleAfter: .seconds(60)) {
     let page = try await client.posts(after: nil)
     return Page(value: IdentifiedArrayOf(uniqueElements: page.posts), next: page.nextCursor)
   } next: { cursor in
@@ -42,7 +42,7 @@ struct Feed: Sendable {
 let feed = Bucket(
   Feed.self,
   local: .inMemory(appending: \.posts),
-  remote: RemoteSource {
+  remote: .initial {
     let page = try await client.posts(after: nil)
     let value = Feed(title: "Latest", posts: .init(uniqueElements: page.posts))
     return Page(value: value, next: page.nextCursor)
@@ -56,18 +56,18 @@ try await feed.load(using: .remote)
 try await feed.loadNext()
 ```
 
-Nested arrays and identified arrays follow the same rules as top-level collections. For other storage behavior, use `LocalSource.paginated`.
+Nested arrays and identified arrays follow the same rules as top-level collections. For other storage behavior, use `.read { … } write: { … }`.
 
 ## Store pages yourself
 
 A custom store receives one `LocalWrite` at a time. Both page cases carry the raw page payload. Return the complete snapshot that a subsequent read would produce. For example, a database can upsert each new page and return the resulting rows in display order.
 
 ```swift
-let local = LocalSource<IdentifiedArrayOf<Post>>.paginated {
+let local = PaginatedLocalSource<IdentifiedArrayOf<Post>>.read {
   guard let rows = try await database.posts() else { return .unavailable }
   return .available(.init(uniqueElements: rows))
-} persist: { write in
-  switch write {
+} write: { change in
+  switch change {
   case .initialPage(let page), .replace(let page):
     let rows = try await database.replaceAndFetchPosts(page.elements)
     return .available(.init(uniqueElements: rows))

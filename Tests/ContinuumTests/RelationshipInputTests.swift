@@ -62,7 +62,7 @@ struct RelationshipInputTests {
         let (returned, didReturn) = AsyncStream<Void>.makeStream()
         var calls = 0
         let posts = ValueBucket(
-            [Int].self, local: .inMemory(initialValue: .available([1])), remote: RemoteSource { [1] }
+            [Int].self, local: .inMemory(initialValue: .available([1])), remote: .snapshot { [1] }
         )
         let rows = Composition {
             Input(posts).resolving(\.self) { _ in
@@ -124,7 +124,7 @@ struct RelationshipInputTests {
         let posts = ValueBucket(
             [Post].self,
             local: LocalSource.testStore { [Post(authorID: 2), Post(authorID: 2)] },
-            remote: RemoteSource { throw LookupFailure.offline }
+            remote: .snapshot { throw LookupFailure.offline }
         )
         let screen = Composition {
             Input(posts).resolving(\.authorID) { try await lookups.load($0) }
@@ -144,7 +144,7 @@ struct RelationshipInputTests {
     func refresh() async throws {
         let posts = ValueBucket(
             [Int].self,
-            remote: RemoteSource { Page(value: [1], next: 1) }
+            remote: .initial { Page(value: [1], next: 1) }
                 next: { (_: Int) in Page(value: [1, 2], next: nil) }
         )
         var calls: [Int] = []
@@ -171,7 +171,7 @@ struct RelationshipInputTests {
 
     @Test("A failed refresh lookup retains the previous pair and an explicit retry can recover")
     func refreshFailure() async throws {
-        let posts = ValueBucket([Int].self, remote: RemoteSource { [1] })
+        let posts = ValueBucket([Int].self, remote: .snapshot { [1] })
         let derived = Composition { Input(posts) } transform: { $0 }
         var attempts = 0
         let screen = Composition {
@@ -239,7 +239,7 @@ struct RelationshipInputTests {
     @Test("An optional relationship observes the root without loading it and retries a failed resolver")
     func observationOnly() async throws {
         let roots = RootLoads()
-        let posts = ValueBucket([Int].self, remote: RemoteSource {
+        let posts = ValueBucket([Int].self, remote: .snapshot {
             await roots.record()
             return [1]
         })
@@ -298,7 +298,7 @@ struct RelationshipInputTests {
         let roots = RootLoads()
         let posts = ValueBucket(
             [Post].self,
-            remote: RemoteSource {
+            remote: .snapshot {
                 await roots.record()
                 return [Post(authorID: 1), Post(authorID: 2), Post(authorID: 3), Post(authorID: 2)]
             }
@@ -357,9 +357,8 @@ struct RelationshipInputTests {
 
         let posts = ValueBucket(
             [Post].self,
-            staleAfter: .zero,
-            local: LocalSource.optionalFixture { [Post(authorID: 1)] } persist: { _ in },
-            remote: RemoteSource {
+            local: LocalSource.optionalFixture { [Post(authorID: 1)] } write: { _ in },
+            remote: .snapshot(staleAfter: .zero) {
                 didStartRefresh.finish()
                 for await _ in resume {}
                 return [Post(authorID: 2)]
@@ -410,7 +409,7 @@ struct RelationshipInputTests {
         )
         let posts = ValueBucket(
             [Post].self,
-            remote: RemoteSource {
+            remote: .initial {
                 Page(value: [Post(authorID: 1)], next: 1)
             } next: { (_: Int) in
                 await pages.record()
@@ -457,7 +456,7 @@ struct RelationshipInputTests {
         let lookups = EntryLookups()
         let posts = ValueBucket(
             [Post].self,
-            remote: RemoteSource {
+            remote: .initial {
                 Page(value: [Post(authorID: 2)], next: 1)
             } next: { (_: Int) in Page(value: [Post(authorID: 3)], next: nil) }
         )

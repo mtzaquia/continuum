@@ -3,10 +3,10 @@ import Testing
 
 @Suite("Snapshot freshness", .timeLimit(.minutes(1)))
 struct FreshnessTests {
-    @Test("Configured bucket initializers default to unlimited cache reuse")
+    @Test("Remote sources default to unlimited cache reuse")
     func defaultFreshness() async throws {
         let service = Service()
-        let remote = RemoteSource<Int, RemoteKind.Snapshot> { try await service.load() }
+        let remote = RemoteSource<Int, RemoteKind.Snapshot>.snapshot { try await service.load() }
 
         let bucket = ValueBucket(Int.self, remote: remote)
         try await bucket.load()
@@ -30,7 +30,7 @@ struct FreshnessTests {
     func freshnessBoundary() async throws {
         let time = TestTime()
         let service = Service()
-        let bucket = makePartition(time: time, remote: RemoteSource { try await service.load() })
+        let bucket = makePartition(time: time, remote: .snapshot(staleAfter: .seconds(10)) { try await service.load() })
 
         try await bucket.load()
         #expect(bucket.latest.value == .available(1))
@@ -56,8 +56,8 @@ struct FreshnessTests {
         let time = TestTime()
         let shorter = Service()
         let longer = Service()
-        let short = makePartition(time: time, staleAfter: .seconds(5), remote: RemoteSource { try await shorter.load() })
-        let long = makePartition(time: time, staleAfter: .seconds(10), remote: RemoteSource { try await longer.load() })
+        let short = makePartition(time: time, remote: .snapshot(staleAfter: .seconds(5)) { try await shorter.load() })
+        let long = makePartition(time: time, remote: .snapshot(staleAfter: .seconds(10)) { try await longer.load() })
         let local = ValueBucket(Int.self, local: .inMemory(initialValue: .available(7)))
         let composition = Composition {
             Input(short)
@@ -91,8 +91,7 @@ struct FreshnessTests {
         let service = Service()
         let root: ValueBucket<[Int], Never, RemoteKind.Snapshot> = ValueBucket(
             [Int].self,
-            staleAfter: .seconds(10),
-            remote: RemoteSource { [try await service.load()] }
+            remote: .snapshot(staleAfter: .seconds(10)) { [try await service.load()] }
         )
         root.now = { time.instant }
         let related = Bucket(
@@ -119,7 +118,7 @@ struct FreshnessTests {
     func unlimited() async throws {
         let time = TestTime()
         let service = Service()
-        let remote = makePartition(time: time, staleAfter: nil, remote: RemoteSource { try await service.load() })
+        let remote = makePartition(time: time, remote: .snapshot { try await service.load() })
         try await remote.load()
         #expect(remote.latest.value == .available(1))
         time.advance(by: .seconds(1_000_000))
@@ -130,7 +129,7 @@ struct FreshnessTests {
         let local = ValueBucket(
             Int.self,
             local: LocalSource.testStore { 7 },
-            remote: RemoteSource { try await service.load() }
+            remote: .snapshot { try await service.load() }
         )
         try await local.load()
         #expect(local.latest.value == .available(7))
@@ -142,8 +141,7 @@ struct FreshnessTests {
         let service = Service()
         let bucket = ValueBucket(
             Int.self,
-            staleAfter: .zero,
-            remote: RemoteSource { try await service.load() }
+            remote: .snapshot(staleAfter: .zero) { try await service.load() }
         )
         try await bucket.load()
         #expect(bucket.latest.value == .available(1))
@@ -171,9 +169,8 @@ struct FreshnessTests {
         let service = Service(snapshot: 7)
         let bucket = ValueBucket(
             Int.self,
-            staleAfter: .seconds(10),
-            local: LocalSource.optionalFixture { await service.snapshot } persist: { try await service.persist($0) },
-            remote: RemoteSource { try await gate.load() }
+            local: LocalSource.optionalFixture { await service.snapshot } write: { try await service.persist($0) },
+            remote: .snapshot(staleAfter: .seconds(10)) { try await gate.load() }
         )
         let loading = Task { try await bucket.load() }
         await until { gate.pending != nil }
@@ -193,7 +190,7 @@ struct FreshnessTests {
     func sharedRefresh() async throws {
         let time = TestTime()
         let gate = RemoteGate()
-        let bucket = makePartition(time: time, remote: RemoteSource { try await gate.load() })
+        let bucket = makePartition(time: time, remote: .snapshot(staleAfter: .seconds(10)) { try await gate.load() })
         let initial = Task { try await bucket.load() }
         await until { gate.pending != nil }
         gate.finish(with: .success(1))
@@ -217,7 +214,7 @@ struct FreshnessTests {
     func failedRefresh() async throws {
         let time = TestTime()
         let service = Service()
-        let bucket = makePartition(time: time, remote: RemoteSource { try await service.load() })
+        let bucket = makePartition(time: time, remote: .snapshot(staleAfter: .seconds(10)) { try await service.load() })
         try await bucket.load()
         time.advance(by: .seconds(10))
         service.failLoad = true
@@ -241,8 +238,8 @@ struct FreshnessTests {
         let service = Service()
         let bucket = makePartition(
             time: time,
-            local: LocalSource.optionalFixture { await service.snapshot } persist: { try await service.persist($0) },
-            remote: RemoteSource { try await service.load() }
+            local: LocalSource.optionalFixture { await service.snapshot } write: { try await service.persist($0) },
+            remote: .snapshot(staleAfter: .seconds(10)) { try await service.load() }
         )
         try await bucket.load()
         time.advance(by: .seconds(10))
@@ -262,11 +259,11 @@ struct FreshnessTests {
         let service = Service()
         let bucket = makePartition(
             time: time,
-            local: LocalSource.optionalFixture { await service.snapshot } persist: { snapshot in
+            local: LocalSource.optionalFixture { await service.snapshot } write: { snapshot in
                 _ = try await gate.load()
                 try await service.persist(snapshot)
             },
-            remote: RemoteSource { try await service.load() }
+            remote: .snapshot(staleAfter: .seconds(10)) { try await service.load() }
         )
         let initial = Task { try await bucket.load() }
         await until { gate.pending != nil }
@@ -283,7 +280,7 @@ struct FreshnessTests {
     func explicitRemoteRefresh() async throws {
         let time = TestTime()
         let service = Service()
-        let bucket = makePartition(time: time, remote: RemoteSource { try await service.load() })
+        let bucket = makePartition(time: time, remote: .snapshot(staleAfter: .seconds(10)) { try await service.load() })
         try await bucket.load()
         time.advance(by: .seconds(5))
         try await bucket.load(using: .remote)
@@ -302,7 +299,7 @@ struct FreshnessTests {
     func failedExplicitRefresh() async throws {
         let time = TestTime()
         let service = Service()
-        let bucket = makePartition(time: time, remote: RemoteSource { try await service.load() })
+        let bucket = makePartition(time: time, remote: .snapshot(staleAfter: .seconds(10)) { try await service.load() })
         try await bucket.load()
         time.advance(by: .seconds(5))
         service.failLoad = true
@@ -322,8 +319,8 @@ struct FreshnessTests {
         let service = Service(snapshot: 7)
         let bucket = makePartition(
             time: time,
-            local: LocalSource.optionalFixture { await service.snapshot } persist: { try await service.persist($0) },
-            remote: RemoteSource { try await service.load() }
+            local: LocalSource.optionalFixture { await service.snapshot } write: { try await service.persist($0) },
+            remote: .snapshot(staleAfter: .seconds(10)) { try await service.load() }
         )
         try await bucket.load()
         time.advance(by: .seconds(5))
@@ -342,12 +339,13 @@ struct FreshnessTests {
         #expect(service.writes == [1, 2, nil, 3])
     }
 
-    @Test("Each partition owns its own freshness interval")
+    @Test("Buckets sharing a remote source track freshness independently")
     func independentIntervals() async throws {
         let time = TestTime()
         let service = Service()
-        let first = makePartition(time: time, remote: RemoteSource { try await service.load() })
-        let second = makePartition(time: time, remote: RemoteSource { try await service.load() })
+        let source = RemoteSource.snapshot(staleAfter: .seconds(10)) { try await service.load() }
+        let first = makePartition(time: time, remote: source)
+        let second = makePartition(time: time, remote: source)
         try await first.load()
         time.advance(by: .seconds(5))
         try await second.load()
@@ -369,8 +367,7 @@ struct FreshnessTests {
         let bucket = Partitioned { (_: String) in
             ValueBucket(
                 Int.self,
-                staleAfter: .zero,
-                remote: RemoteSource { try await service.load() }
+                remote: .snapshot(staleAfter: .zero) { try await service.load() }
             )
         }
         try await bucket["first"].load()
@@ -389,8 +386,7 @@ struct FreshnessTests {
         let service = Service()
         let bucket: IndexedBucket<Int, Int, ItemEdit<Int, Int>, RemoteKind.Paginated> = Bucket(
             IdentifiedArray<Int, Int>.self,
-            staleAfter: .seconds(10),
-            remote: RemoteSource {
+            remote: .initial(staleAfter: .seconds(10)) {
                 Page(value: indexedInts([try await service.load()]), next: 1)
             } next: { (_: Int) in Page(value: indexedInts([2]), next: Optional<Int>.none) },
             mutate: editItems
@@ -416,7 +412,7 @@ struct FreshnessTests {
         let gate = RemoteGate()
         let service = Service()
         let bucket = ValueBucket(
-            Int.self, staleAfter: .seconds(10), remote: RemoteSource { try await service.load() },
+            Int.self, remote: .snapshot(staleAfter: .seconds(10)) { try await service.load() },
             mutate: { (value: Int) in
                 .update { _ in .available(value) } remote: {
                     .updated(.available(try await gate.load()))
@@ -440,13 +436,11 @@ struct FreshnessTests {
 
     private func makePartition(
         time: TestTime,
-        staleAfter: Duration? = .seconds(10),
         local: LocalSource<Int> = .inMemory(),
         remote: RemoteSource<Int, RemoteKind.Snapshot>
     ) -> ValueBucket<Int, Never, RemoteKind.Snapshot> {
         let bucket = ValueBucket(
             Int.self,
-            staleAfter: staleAfter,
             local: local,
             remote: remote
         )

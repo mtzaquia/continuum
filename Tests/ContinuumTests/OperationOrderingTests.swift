@@ -7,7 +7,7 @@ struct OperationOrderingTests {
           arguments: [LoadPolicy.automatic, .local, .remote])
     func cancelledSnapshotCaller(policy: LoadPolicy) async throws {
         let source = OperationGate<Int>()
-        let local = LocalSource<Int> { .available(await source.wait()) } persist: { $0 }
+        let local = LocalSource<Int>.read { .available(await source.wait()) } write: { $0 }
 
         func checkCancellation(_ bucket: ValueBucket<Int, Never, RemoteKind.Snapshot>) async {
             let caller = Task { try await bucket.load(using: policy) }
@@ -23,18 +23,18 @@ struct OperationOrderingTests {
 
         switch policy {
         case .automatic:
-            await checkCancellation(ValueBucket(Int.self, staleAfter: .zero, local: local, remote: RemoteSource { 8 }))
+            await checkCancellation(ValueBucket(Int.self, local: local, remote: .snapshot(staleAfter: .zero) { 8 }))
         case .local:
             await checkCancellation(ValueBucket(
                 Int.self,
                 local: local,
-                remote: RemoteSource {
+                remote: .snapshot {
                     Issue.record("Expected the snapshot load to stay local")
                     return 8
                 }
             ))
         case .remote:
-            await checkCancellation(ValueBucket(Int.self, remote: RemoteSource { await source.wait() }))
+            await checkCancellation(ValueBucket(Int.self, remote: .snapshot { await source.wait() }))
         }
     }
 
@@ -44,7 +44,7 @@ struct OperationOrderingTests {
         let (joining, didRequestJoin) = AsyncStream<Void>.makeStream()
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
-            remote: RemoteSource {
+            remote: .initial {
                 Page(value: indexedInts([1]), next: 2)
             } next: { _ in
                 Page(value: indexedInts(await source.wait()), next: Optional<Int>.none)
@@ -74,14 +74,14 @@ struct OperationOrderingTests {
     func refreshDuringCommit(replacementFails: Bool) async throws {
         let disk = OrderedDisk()
         let (requests, requested) = AsyncStream<Void>.makeStream()
-        let local = LocalSource<Int> {
+        let local = LocalSource<Int>.read {
             await Availability(fixture: disk.value)
-        } persist: { snapshot in
+        } write: { snapshot in
             await disk.write(try snapshot.get())
             try Task.checkCancellation()
             return snapshot
         }
-        let bucket = ValueBucket(Int.self, local: local, remote: RemoteSource {
+        let bucket = ValueBucket(Int.self, local: local, remote: .snapshot {
             if await disk.value == 9 { return 1 }
             if replacementFails { throw EditFailure.rejected }
             return 7
@@ -118,8 +118,8 @@ struct OperationOrderingTests {
         let (requests, requested) = AsyncStream<Void>.makeStream()
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
-            remote: RemoteSource { 1 },
+            local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
+            remote: .snapshot { 1 },
             mutate: { (_: Int) in
                 if remoteFirst {
                     return .remote { requested.finish() } apply: { value, _ in .update(.available(value + 1)) }
@@ -145,9 +145,9 @@ struct OperationOrderingTests {
     func resetDuringConfirmedWrite() async throws {
         let disk = OrderedDisk()
         let (requests, requested) = AsyncStream<Void>.makeStream()
-        let bucket = ValueBucket(Int.self, local: LocalSource {
+        let bucket = ValueBucket(Int.self, local: .read {
             await Availability(fixture: disk.value)
-        } persist: { snapshot in
+        } write: { snapshot in
             guard case .available(let proposed) = snapshot else { throw EditFailure.rejected }
             let stored = min(proposed, 1)
             await disk.write(stored)
@@ -179,11 +179,11 @@ struct OperationOrderingTests {
         let (requests, requested) = AsyncStream<Void>.makeStream()
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
-            local: LocalSource.paginatedFixture { await disk.value.map(indexedInts) } persist: { snapshot in
+            local: LocalSource.paginatedFixture { await disk.value.map(indexedInts) } write: { snapshot in
                 if snapshot?.elements == [1, 2] { await writing.wait() }
                 await disk.write(snapshot?.elements)
             },
-            remote: RemoteSource { Page(value: indexedInts([1]), next: 2) } next: { cursor in
+            remote: .initial { Page(value: indexedInts([1]), next: 2) } next: { cursor in
                 Page(value: indexedInts([cursor]), next: cursor + 1)
             }
         )
@@ -211,7 +211,7 @@ struct OperationOrderingTests {
             Int.self,
             local: LocalSource.optionalFixture {
                 await disk.value
-            } persist: { snapshot in
+            } write: { snapshot in
                 if snapshot == nil { throw EditFailure.rejected }
                 await disk.write(snapshot)
             },
@@ -244,8 +244,8 @@ struct OperationOrderingTests {
         let disk = OrderedDisk()
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
-            remote: RemoteSource { 1 }
+            local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
+            remote: .snapshot { 1 }
         )
         await disk.write(9)
         try await bucket.load()
@@ -272,8 +272,8 @@ struct OperationOrderingTests {
         let disk = OrderedDisk(blockReset: true)
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
-            remote: RemoteSource { 7 }
+            local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
+            remote: .snapshot { 7 }
         )
         await disk.write(9)
         try await bucket.load()
@@ -293,8 +293,8 @@ struct OperationOrderingTests {
         let (refreshRequested, requested) = AsyncStream<Void>.makeStream()
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource.optionalFixture { 0 } persist: { await disk.write($0) },
-            remote: RemoteSource { await disk.value ?? -1 },
+            local: LocalSource.optionalFixture { 0 } write: { await disk.write($0) },
+            remote: .snapshot { await disk.value ?? -1 },
             mutate: { (value: Int) in
                 .update { _ in .available(value) } remote: {
                     let response = await gate.wait()
@@ -329,7 +329,7 @@ struct OperationOrderingTests {
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
             local: .inMemory(initialValue: plan == .declinedEdit ? .available(indexedInts([1])) : .unavailable),
-            remote: RemoteSource { indexedInts(await source.wait()) },
+            remote: .snapshot { indexedInts(await source.wait()) },
             mutate: { (plan: NonEditingPlan) in
                 switch plan {
                 case .endpointOnly:
@@ -375,7 +375,7 @@ struct OperationOrderingTests {
         let bucket = ValueBucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
-            remote: RemoteSource { await source.wait() },
+            remote: .snapshot { await source.wait() },
             mutate: { (_: Int) in
                 .remote { await endpoint.wait() } apply: { snapshot, response in
                     .update(.available(snapshot + response))
@@ -413,8 +413,8 @@ struct OperationOrderingTests {
         let disk = OrderedDisk()
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
-            remote: RemoteSource { await source.wait() },
+            local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
+            remote: .snapshot { await source.wait() },
             mutate: { (edit: Edit) in
                 switch edit {
                 case .wait: .remote { await endpoint.wait() }
@@ -444,7 +444,7 @@ struct OperationOrderingTests {
         let oldSource = OperationGate<Int>()
         let source = SessionSource(old: oldSource)
         let bucket = ValueBucket(
-            Int.self, local: .inMemory(initialValue: .available(9)), remote: RemoteSource { await source.load() },
+            Int.self, local: .inMemory(initialValue: .available(9)), remote: .snapshot { await source.load() },
             mutate: { (value: Int) in
                 .update { _ in .available(value) }
             }
@@ -505,8 +505,8 @@ struct OperationOrderingTests {
         let disk = OrderedDisk()
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
-            remote: RemoteSource { 9 },
+            local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
+            remote: .snapshot { 9 },
             mutate: { (value: Int) in
                 .update { _ in .available(value) } remote: {
                     _ = await gate.wait()
@@ -534,7 +534,7 @@ struct OperationOrderingTests {
         let pageEntered = OperationGate<Void>()
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
-            remote: RemoteSource {
+            remote: .initial {
                 Page(value: indexedInts([1]), next: 1)
             } next: { (_: Int) in
                 await pageEntered.finish(())
@@ -574,8 +574,8 @@ struct OperationOrderingTests {
         var planned: [Edit] = []
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
-            remote: RemoteSource { 9 },
+            local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
+            remote: .snapshot { 9 },
             mutate: { (edit: Edit) in
                 planned.append(edit)
                 return switch edit {
@@ -617,8 +617,8 @@ struct OperationOrderingTests {
         let disk = PageDisk()
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
-            local: LocalSource.paginatedFixture { await disk.value.map(indexedInts) } persist: { await disk.write($0?.elements) },
-            remote: RemoteSource {
+            local: LocalSource.paginatedFixture { await disk.value.map(indexedInts) } write: { await disk.write($0?.elements) },
+            remote: .initial {
                 Page(value: indexedInts([1]), next: 1)
             } next: { (_: Int) in Page(value: indexedInts([2]), next: Optional<Int>.none) }
         )
@@ -642,7 +642,7 @@ struct OperationOrderingTests {
         let bucket = ValueBucket(
             Int.self,
             local: LocalSource.testStore { 0 },
-            remote: RemoteSource { 9 },
+            remote: .snapshot { 9 },
             mutate: { (value: Int) in
                 .update { _ in .available(value) } remote: {
                     .updated(.available(await gate.wait()))
@@ -669,7 +669,7 @@ struct OperationOrderingTests {
         let bucket = Partitioned { (_: String) in
             ValueBucket(
                 Int.self,
-                remote: RemoteSource { try await gate.wait().get() }
+                remote: .snapshot { try await gate.wait().get() }
             )
         }
         let partition = bucket["selected"]
@@ -733,7 +733,7 @@ struct OperationOrderingTests {
         let bucket = ValueBucket(
             Int.self,
             local: LocalSource.testStore { 1 },
-            remote: RemoteSource { try await gate.wait().get() }
+            remote: .snapshot { try await gate.wait().get() }
         )
         let query = Composition { Input(bucket) } transform: { $0 }
         await query.load()

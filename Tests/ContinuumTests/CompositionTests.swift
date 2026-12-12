@@ -324,7 +324,7 @@ struct CompositionTests {
                 await calls.record("bucket")
                 return 1
             },
-            remote: RemoteSource { 2 }
+            remote: .snapshot { 2 }
         )
         let partitioned = Partitioned { (key: String) in
             ValueBucket(
@@ -333,7 +333,7 @@ struct CompositionTests {
                     await calls.record(key)
                     return "local-\(key)"
                 },
-                remote: RemoteSource { "remote-\(key)" }
+                remote: .snapshot { "remote-\(key)" }
             )
         }
         let composition = Composition {
@@ -358,7 +358,7 @@ struct CompositionTests {
         let remote = ValueBucket(
             Int.self,
             local: .inMemory(initialValue: .available(10)),
-            remote: RemoteSource { 2 }
+            remote: .snapshot { 2 }
         )
         let missing = ValueBucket(Int.self)
         let composition = Composition {
@@ -441,7 +441,7 @@ struct CompositionTests {
         let bucket = ValueBucket(
             Int.self,
             local: LocalSource.testStore { 5 },
-            remote: RemoteSource { throw TestError.failed }
+            remote: .snapshot { throw TestError.failed }
         )
         let composition = Composition {
             Input(bucket)
@@ -466,7 +466,7 @@ struct CompositionTests {
             ValueBucket(
                 Int.self,
                 local: LocalSource.testStore { 10 },
-                remote: RemoteSource { throw TestError.failed }
+                remote: .snapshot { throw TestError.failed }
             )
         }
         let partition = bucket["selected"]
@@ -819,7 +819,7 @@ struct CompositionTests {
     func cancellationKeepsBucketFetch() async {
         let gate = OperationGate<Int>()
         let calls = LocalLoadCalls()
-        let bucket = ValueBucket(Int.self, remote: RemoteSource {
+        let bucket = ValueBucket(Int.self, remote: .snapshot {
             await calls.record("fetch")
             guard await calls.count(for: "fetch") == 1 else { return -1 }
             let value = await gate.wait()
@@ -863,7 +863,7 @@ struct CompositionTests {
 
     @Test("A bucket still loads through the public source contract")
     func bucketAsUpdateSource() async {
-        let bucket = ValueBucket(Int.self, remote: RemoteSource { 5 })
+        let bucket = ValueBucket(Int.self, remote: .snapshot { 5 })
         let source: any UpdateSource<Int> = bucket
 
         await source.loadForComposition(using: .remoteWhenAvailable)
@@ -876,7 +876,7 @@ struct CompositionTests {
         let partitionCalls = LocalLoadCalls()
         let bucket = ValueBucket(
             Int.self,
-            remote: RemoteSource {
+            remote: .snapshot {
                 await bucketCalls.record("bucket")
                 return 3
             }
@@ -884,7 +884,7 @@ struct CompositionTests {
         let partitions = Partitioned { (key: String) in
             ValueBucket(
                 Int.self,
-                remote: RemoteSource {
+                remote: .snapshot {
                     await partitionCalls.record(key)
                     return 4
                 }
@@ -1010,7 +1010,7 @@ struct CompositionTests {
 
     @Test("Direct bucket iteration stays silent initially, emits resets and recovers")
     func directBucketReset() async throws {
-        let bucket = ValueBucket(Int.self, local: LocalSource.testStore { 1 }, remote: RemoteSource { 2 })
+        let bucket = ValueBucket(Int.self, local: LocalSource.testStore { 1 }, remote: .snapshot { 2 })
         let first = Task { try await firstUpdate(bucket) }
         for _ in 0..<10 { await Task.yield() }
         try await bucket.load()
@@ -1029,7 +1029,7 @@ struct CompositionTests {
         let bucket = ValueBucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
-            remote: RemoteSource { throw TestError.failed },
+            remote: .snapshot { throw TestError.failed },
             mutate: writeValue
         )
         try await bucket.load()
@@ -1068,7 +1068,7 @@ struct CompositionTests {
         let bucket = ValueBucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
-            remote: RemoteSource { throw TestError.failed },
+            remote: .snapshot { throw TestError.failed },
             mutate: writeValue
         )
         var transforms = 0

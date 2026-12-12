@@ -27,7 +27,7 @@
 ///
 /// ```swift
 /// let profiles = Partitioned { (id: Int) in
-///     ValueBucket(Profile.self, remote: RemoteSource { try await api.profile(id) })
+///     ValueBucket(Profile.self, remote: .snapshot { try await api.profile(id) })
 /// }
 /// ```
 @MainActor

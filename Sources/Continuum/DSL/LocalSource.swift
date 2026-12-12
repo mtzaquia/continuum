@@ -26,6 +26,8 @@
 /// A custom source supplies reads and writes for the whole snapshot. The
 /// published snapshot supplies synchronous observation and local mutation input.
 /// Local operations are serialized per bucket across suspension points.
+/// Make each write atomic. If it throws, including on cancellation, the
+/// stored snapshot must be unchanged. After committing, return the result.
 public struct LocalSource<Snapshot: Sendable>: Sendable {
     struct Access: Sendable {
         let read: @Sendable () async throws -> Availability<Snapshot>
@@ -56,26 +58,13 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
     ///
     /// - Parameters:
     ///   - operation: Reads the currently stored snapshot.
-    ///   - persistence: Replaces the snapshot and returns the stored value. A clear
+    ///   - write: Replaces the snapshot and returns the stored value. A clear
     ///     must return `.unavailable`. All other writes must return `.available`.
-    public init(
+    public static func read(
         _ operation: @escaping @Sendable () async throws -> Availability<Snapshot>,
-        persist persistence: @escaping @Sendable (Availability<Snapshot>) async throws -> Availability<Snapshot>
-    ) {
-        self.init(access: Access(read: operation) { try await persistence($0.payload) })
-    }
-
-    /// Creates a store that receives each remote page before publication.
-    ///
-    /// - Parameters:
-    ///   - operation: Reads the complete stored snapshot.
-    ///   - persistence: Applies a write and returns the complete committed snapshot.
-    ///     Only `.clear` may return `.unavailable`.
-    public static func paginated(
-        _ operation: @escaping @Sendable () async throws -> Availability<Snapshot>,
-        persist persistence: @escaping @Sendable (LocalWrite<Snapshot>) async throws -> Availability<Snapshot>
-    ) -> PaginatedLocalSource<Snapshot> {
-        PaginatedLocalSource(base: Self(access: Access(read: operation, write: persistence)), append: nil)
+        write: @escaping @Sendable (Availability<Snapshot>) async throws -> Availability<Snapshot>
+    ) -> Self {
+        Self(access: Access(read: operation) { try await write($0.payload) })
     }
 
     /// Uses each bucket’s published snapshot as its local store.
@@ -128,11 +117,26 @@ nonisolated public enum LocalWrite<Snapshot: Sendable>: Sendable {
 
 /// Storage for a bucket with a paginated remote.
 ///
-/// Use `LocalSource.paginated` for custom storage. In memory, each initial page
-/// replaces the snapshot. Later pages append to the selected collection.
+/// Use `.read { … } write: { … }` for custom storage. In memory, the initial
+/// page replaces the snapshot. Later pages append to the selected collection.
 public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
     let base: LocalSource<Snapshot>
     let append: (@Sendable (Snapshot, Snapshot) -> Snapshot)?
+
+    /// Creates a store that receives each remote page before publication.
+    ///
+    /// - Parameters:
+    ///   - operation: Reads the complete stored snapshot.
+    ///   - write: Applies a write and returns the complete committed snapshot.
+    ///     A clear must return `.unavailable`. All other writes must return
+    ///     `.available`. A thrown error must leave storage unchanged.
+    public static func read(
+        _ operation: @escaping @Sendable () async throws -> Availability<Snapshot>,
+        write: @escaping @Sendable (LocalWrite<Snapshot>) async throws -> Availability<Snapshot>
+    ) -> Self {
+        let access = LocalSource<Snapshot>.Access(read: operation, write: write)
+        return Self(base: LocalSource(access: access), append: nil)
+    }
 
     /// Appends all elements, including duplicates.
     public static func inMemory<Element>(

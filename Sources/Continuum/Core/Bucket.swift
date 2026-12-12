@@ -158,10 +158,6 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
         mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>,
         staleAfter: Duration?
     ) {
-        precondition(
-            staleAfter.map { $0 >= .zero } ?? true,
-            "staleAfter must be nonnegative."
-        )
         let logIdentity = BucketLogIdentity(namespace: name ?? String(describing: Snapshot.self))
         self.staleAfter = staleAfter
         self.logIdentity = logIdentity
@@ -348,12 +344,17 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
                 var checkpoint = previous
                 do {
                     try requireReset(epoch)
-                    if checkpoint.storedValue == nil {
-                        // Clearing the source is still useful if its read fails.
-                        checkpoint.storedValue = try? await persistence?.read()
+                    // An interrupted optimistic edit may already need undoing.
+                    // Otherwise only a successful clear can need a storage rollback.
+                    let stored: Availability<Snapshot>?
+                    if let original = checkpoint.storedValue {
+                        stored = original
+                    } else {
+                        stored = try? await persistence?.read()
                         try requireReset(epoch)
                     }
                     try await persistence?.persist(.clear)
+                    checkpoint.storedValue = stored
                     try requireReset(epoch)
                     hasUnpersistedConfirmation = false
                 } catch {
@@ -397,17 +398,15 @@ public extension Bucket {
 
     /// Creates a bucket with a whole-snapshot remote source.
     ///
-    /// Set `staleAfter` to a nonnegative duration for automatic validation.
     /// Omitting `mutate:` sets the operation type to `Never`.
     convenience init(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
-        staleAfter: Duration? = nil,
         local: LocalSource<Snapshot> = .inMemory(),
         remote: RemoteSource<Snapshot, Remote>
     ) where Remote == RemoteKind.Snapshot, Operation == Never {
         self.init(
-            type, name: name, staleAfter: staleAfter, local: local, remote: remote,
+            type, name: name, local: local, remote: remote,
             mutate: { (never: Never) in never }
         )
     }
@@ -416,29 +415,27 @@ public extension Bucket {
     convenience init(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
-        staleAfter: Duration? = nil,
         local: LocalSource<Snapshot> = .inMemory(),
         remote: RemoteSource<Snapshot, Remote>,
         mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
     ) where Remote == RemoteKind.Snapshot {
-        self.init(name: name, local: local, remote: remote.operation, mutate: mutate, staleAfter: staleAfter)
+        self.init(name: name, local: local, remote: remote.operation, mutate: mutate, staleAfter: remote.staleAfter)
     }
 }
 
 public extension Bucket where Remote == RemoteKind.Paginated {
     /// Creates a paginated bucket with an explicit local store.
     ///
-    /// Use `.inMemory(appending:)` for a nested collection or `LocalSource.paginated`
+    /// Use `.inMemory(appending:)` for a nested collection or `.read { … } write: { … }`
     /// for a store that applies each page itself.
     convenience init(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
-        staleAfter: Duration? = nil,
         local: PaginatedLocalSource<Snapshot>,
         remote: RemoteSource<Snapshot, Remote>
     ) where Operation == Never {
         self.init(
-            type, name: name, staleAfter: staleAfter, local: local, remote: remote,
+            type, name: name, local: local, remote: remote,
             mutate: { (never: Never) in never }
         )
     }
@@ -447,14 +444,13 @@ public extension Bucket where Remote == RemoteKind.Paginated {
     convenience init(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
-        staleAfter: Duration? = nil,
         local: PaginatedLocalSource<Snapshot>,
         remote: RemoteSource<Snapshot, Remote>,
         mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
     ) {
         self.init(
             name: name, local: local.base, appendPage: local.append,
-            remote: remote.operation, mutate: mutate, staleAfter: staleAfter
+            remote: remote.operation, mutate: mutate, staleAfter: remote.staleAfter
         )
     }
 
@@ -462,11 +458,10 @@ public extension Bucket where Remote == RemoteKind.Paginated {
     convenience init<Element>(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
-        staleAfter: Duration? = nil,
         remote: RemoteSource<Snapshot, Remote>
     ) where Snapshot == [Element], Operation == Never {
         self.init(
-            type, name: name, staleAfter: staleAfter, remote: remote,
+            type, name: name, remote: remote,
             mutate: { (never: Never) in never }
         )
     }
@@ -475,22 +470,20 @@ public extension Bucket where Remote == RemoteKind.Paginated {
     convenience init<Element>(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
-        staleAfter: Duration? = nil,
         remote: RemoteSource<Snapshot, Remote>,
         mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
     ) where Snapshot == [Element] {
-        self.init(type, name: name, staleAfter: staleAfter, local: .inMemory(), remote: remote, mutate: mutate)
+        self.init(type, name: name, local: .inMemory(), remote: remote, mutate: mutate)
     }
 
     /// Creates a paginated indexed bucket that merges pages by ID in memory.
     convenience init<ID: SendableMetatype, Item>(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
-        staleAfter: Duration? = nil,
         remote: RemoteSource<Snapshot, Remote>
     ) where Snapshot == IdentifiedArray<ID, Item>, Operation == Never {
         self.init(
-            type, name: name, staleAfter: staleAfter, remote: remote,
+            type, name: name, remote: remote,
             mutate: { (never: Never) in never }
         )
     }
@@ -499,11 +492,10 @@ public extension Bucket where Remote == RemoteKind.Paginated {
     convenience init<ID: SendableMetatype, Item>(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
-        staleAfter: Duration? = nil,
         remote: RemoteSource<Snapshot, Remote>,
         mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
     ) where Snapshot == IdentifiedArray<ID, Item> {
-        self.init(type, name: name, staleAfter: staleAfter, local: .inMemory(), remote: remote, mutate: mutate)
+        self.init(type, name: name, local: .inMemory(), remote: remote, mutate: mutate)
     }
 }
 
@@ -771,18 +763,20 @@ extension Bucket {
         }
 
         let snapshot: Availability<Snapshot>
+        let storedBeforeEdit: Availability<Snapshot>?
         switch publication {
         case .acknowledged:
             owner.rollback = nil
             return
         case .optimistic(let edit):
-            var checkpoint = currentRollbackPoint
-            checkpoint.storedValue = try await persistence?.read()
+            let checkpoint = currentRollbackPoint
+            storedBeforeEdit = try await persistence?.read()
             try Task.checkCancellation()
             guard runningMutation === owner else { throw CancellationError() }
             owner.rollback = checkpoint
             snapshot = edit
         case .confirmed(let edit):
+            storedBeforeEdit = nil
             snapshot = edit
             if let previous = owner.rollback, snapshot.isAvailable, !value.isAvailable {
                 // A confirmed replacement restores the load state hidden by an optimistic clear.
@@ -797,6 +791,7 @@ extension Bucket {
         if let persistence {
             let committed = try await persistence.persist(LocalWrite(snapshot))
             guard runningMutation === owner else { return }
+            owner.rollback?.storedValue = storedBeforeEdit
             // Always retain the store's result, even if an equal edit is
             // already visible and needs no second observation notification.
             if (snapshot as? any Equatable)?.matches(committed) == true {

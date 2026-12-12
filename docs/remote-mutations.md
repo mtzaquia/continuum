@@ -11,7 +11,7 @@ enum PostEdit: Sendable {
 
 let posts = Bucket(
   IdentifiedArrayOf<Post>.self,
-  remote: RemoteSource { IdentifiedArrayOf(uniqueElements: try await client.posts()) },
+  remote: .snapshot { IdentifiedArrayOf(uniqueElements: try await client.posts()) },
   mutate: { (edit: PostEdit) in
     switch edit {
     case let .rename(id, title):
@@ -118,4 +118,4 @@ if case .completedWithPersistenceFailure(let error) = result {
 }
 ```
 
-Failures before confirmation throw. While the mutation owns the snapshot, Continuum rolls back unconfirmed edits and attempts to restore storage. Read mutation failures from the call result. [Loading state](loading.md#read-loading-state) · [Operation ordering](operation-ordering.md) · [Persistence](persistence.md)
+Failures before confirmation throw. While the mutation owns the snapshot, Continuum rolls back unconfirmed edits and attempts to undo any successful optimistic write. Read mutation failures from the call result. [Loading state](loading.md#read-loading-state) · [Operation ordering](operation-ordering.md) · [Persistence](persistence.md)

@@ -59,24 +59,47 @@ public enum RemoteKind {
 /// The bucket writes successful results to custom storage before publication.
 /// Return the same snapshot type used by the bucket and its local source.
 nonisolated public struct RemoteSource<Snapshot: Sendable, Kind: RemoteLoadingKind>: Sendable {
+    let staleAfter: Duration?
     let operation: RemoteSnapshot<Snapshot>.Fetch
 
+    private init(staleAfter: Duration?, operation: @escaping RemoteSnapshot<Snapshot>.Fetch) {
+        precondition(staleAfter.map { $0 >= .zero } ?? true, "staleAfter must be nonnegative.")
+        self.staleAfter = staleAfter
+        self.operation = operation
+    }
+
     /// Loads a complete snapshot.
-    /// - Parameter load: The operation that returns the full snapshot.
-    public init(_ load: @escaping @Sendable () async throws -> Snapshot) where Kind == RemoteKind.Snapshot {
-        operation = { RemoteSnapshot(snapshot: try await load(), pagination: nil) }
+    ///
+    /// - Parameters:
+    ///   - staleAfter: How long a bucket may reuse a snapshot after a successful
+    ///     remote load. Use `nil` for unlimited reuse or `.zero` to validate on
+    ///     every automatic load. The duration must be nonnegative.
+    ///   - load: The operation that returns the full snapshot.
+    public static func snapshot(
+        staleAfter: Duration? = nil,
+        _ load: @escaping @Sendable () async throws -> Snapshot
+    ) -> Self where Kind == RemoteKind.Snapshot {
+        Self(staleAfter: staleAfter) {
+            RemoteSnapshot(snapshot: try await load(), pagination: nil)
+        }
     }
 
     /// Fetches forward pages. The local source decides how to store each payload.
     ///
     /// - Parameters:
+    ///   - staleAfter: A nonnegative interval measured from the last successful
+    ///     first-page load in each bucket. Later pages do not renew it.
+    ///     Use `nil` for unlimited reuse or `.zero` to validate on every automatic load.
     ///   - firstPage: Fetches the initial page on every full remote load.
     ///   - next: Fetches a page using the last committed cursor.
-    public init<Cursor: Sendable>(
+    public static func initial<Cursor: Sendable>(
+        staleAfter: Duration? = nil,
         _ firstPage: @escaping @Sendable () async throws -> Page<Snapshot, Cursor>,
         next: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
-    ) where Kind == RemoteKind.Paginated {
-        operation = { remoteSnapshot(from: try await firstPage(), load: next) }
+    ) -> Self where Kind == RemoteKind.Paginated {
+        Self(staleAfter: staleAfter) {
+            remoteSnapshot(from: try await firstPage(), load: next)
+        }
     }
 }
 

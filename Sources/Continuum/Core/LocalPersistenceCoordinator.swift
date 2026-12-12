@@ -72,30 +72,14 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
             }
         }
         let write = writeStored
-        let read = readStored
         let logIdentity = logIdentity
         return try await enqueue(ignoringCancellation: rollback) {
-            let previous: Availability<Snapshot>?
-            if case .nextPage = proposal {
-                previous = try await read()
-            } else {
-                previous = nil
-            }
-            try Task.checkCancellation()
             continuumDebug(.persistenceStarted(logIdentity, destinations: 1))
-            do {
-                let stored = try await write(proposal)
-                try Task.checkCancellation()
-                continuumDebug(.persistenceCompleted(logIdentity, destinations: 1))
-                return stored
-            } catch {
-                if let previous {
-                    do { _ = try await write(LocalWrite(previous)) } catch {
-                        continuumDebug(.operationFailed(logIdentity, operation: "page-rollback", error: error))
-                    }
-                }
-                throw error
-            }
+            // A successful return means storage changed. Let the owner record
+            // that commit before checking cancellation and deciding on rollback.
+            let stored = try await write(proposal)
+            continuumDebug(.persistenceCompleted(logIdentity, destinations: 1))
+            return stored
         }
     }
 

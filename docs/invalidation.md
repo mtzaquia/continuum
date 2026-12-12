@@ -1,6 +1,6 @@
 # Invalidate a snapshot
 
-Use `try await bucket.reset()` to discard the snapshot. Reset waits for any local commit, then publishes `.unavailable` with no error, clears freshness and the cursor, and supersedes older fetches before it clears storage. A custom store receives `.unavailable` for a snapshot source or `.clear` for a paginated source and returns `.unavailable`. A failed reset throws, restores the prior committed publication and load error, and attempts to restore storage while it owns the snapshot. [Operation ordering](operation-ordering.md)
+Use `try await bucket.reset()` to discard the snapshot. Reset waits for any local commit, then publishes `.unavailable` with no error, clears freshness and the cursor, and supersedes older fetches before it clears storage. A custom store receives `.unavailable` for a snapshot source or `.clear` for a paginated source and returns `.unavailable`. A failed reset throws and restores the prior committed publication and load error. If it interrupted a persisted optimistic edit, Continuum also attempts to undo that edit in storage. [Operation ordering](operation-ordering.md)
 
 ## Observe application events
 
@@ -15,7 +15,7 @@ let posts = Bucket(
   local: .inMemory(invalidationSignal: {
     NotificationCenter.default.notifications(named: Notification.Name("accountDidChange"))
   }),
-  remote: RemoteSource { IdentifiedArrayOf(uniqueElements: try await client.posts()) }
+  remote: .snapshot { IdentifiedArrayOf(uniqueElements: try await client.posts()) }
 )
 ```
 

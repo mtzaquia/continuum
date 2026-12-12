@@ -5,14 +5,14 @@ import Testing
 struct LocalSourceTests {
     @Test("A forced load publishes the store result without a separate read")
     func committedRemoteSnapshot() async throws {
-        let local = LocalSource<Int?> {
+        let local = LocalSource<Int?>.read {
             Issue.record("A forced load should use the write result")
             return .unavailable
-        } persist: { snapshot in
+        } write: { snapshot in
             #expect(snapshot == .available(42))
             return .available(nil)
         }
-        let bucket = ValueBucket(Int?.self, local: local, remote: RemoteSource { 42 })
+        let bucket = ValueBucket(Int?.self, local: local, remote: .snapshot { 42 })
         try await bucket.load(using: .remote)
         #expect(bucket.value == .available(nil))
         #expect(bucket.isLoaded)
@@ -23,9 +23,9 @@ struct LocalSourceTests {
         let store = Store<[Int]>(nil)
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
-            local: LocalSource.paginated {
+            local: .read {
                 await Availability(fixture: store.value.map(indexedInts))
-            } persist: { write in
+            } write: { write in
                 let proposed: [Int]
                 switch write {
                 case .initialPage(let page):
@@ -42,7 +42,7 @@ struct LocalSourceTests {
                 await store.write(stored)
                 return .available(indexedInts(stored))
             },
-            remote: RemoteSource {
+            remote: .initial {
                 Page(value: indexedInts([3, -1, 1]), next: 7)
             } next: { cursor in
                 #expect(cursor == 7)
@@ -64,9 +64,9 @@ struct LocalSourceTests {
         let (writes, log) = AsyncStream<String>.makeStream()
         let bucket = Bucket(
             Int.self,
-            local: LocalSource.paginated {
+            local: .read {
                 Availability(fixture: await store.value)
-            } persist: { write in
+            } write: { write in
                 let stored: Int?
                 switch write {
                 case .initialPage(let value):
@@ -85,7 +85,7 @@ struct LocalSourceTests {
                 await store.write(stored)
                 return Availability(fixture: stored)
             },
-            remote: RemoteSource { Page(value: 1, next: 2) } next: { Page(value: $0, next: nil) },
+            remote: .initial { Page(value: 1, next: 2) } next: { Page(value: $0, next: nil) },
             mutate: { (value: Int) in .update { _ in .available(value) } }
         )
         try await bucket.load(using: .remote)
@@ -105,12 +105,42 @@ struct LocalSourceTests {
         #expect(received == ["initial", "next", "replace", "initial", "clear"])
     }
 
+    @Test("Nested pagination supports a seed, freshness and invalidation together")
+    func seededNestedPages() async throws {
+        nonisolated struct Feed: Equatable, Sendable {
+            var posts: [Int]
+        }
+        let (events, signal) = AsyncStream<Void>.makeStream()
+        defer { signal.finish() }
+        let seed = Feed(posts: [0])
+        let feed = Bucket(
+            Feed.self,
+            local: .inMemory(initialValue: .available(seed), appending: \.posts, invalidationSignal: { events }),
+            remote: .initial(staleAfter: .seconds(60)) {
+                Page(value: Feed(posts: [1]), next: 2)
+            } next: { cursor in
+                Page(value: Feed(posts: [cursor]), next: nil)
+            }
+        )
+        #expect(feed.value == .available(seed))
+        #expect(!feed.pagination.hasNextPage)
+        try await feed.load()
+        #expect(feed.value == .available(Feed(posts: [1])))
+        try await feed.loadNext()
+        try await feed.load()
+        var updates = feed.makeAsyncIterator()
+        #expect(await updates.next()?.value == .available(Feed(posts: [1, 2])))
+        signal.yield(())
+        #expect(await updates.next()?.value == .unavailable)
+        #expect(!feed.pagination.hasNextPage)
+    }
+
     @Test("An in-memory signal clears the paginated snapshot and its cursor")
     func invalidatePagination() async throws {
         let (events, signal) = AsyncStream<Void>.makeStream()
         let bucket = Bucket(
             local: .inMemory(invalidationSignal: { events }),
-            remote: RemoteSource { Page(value: [1], next: 2) } next: { Page(value: [$0], next: nil) }
+            remote: .initial { Page(value: [1], next: 2) } next: { Page(value: [$0], next: nil) }
         )
         try await bucket.load()
         var updates = bucket.makeAsyncIterator()
@@ -127,9 +157,9 @@ struct LocalSourceTests {
         let store = Store(1)
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource {
+            local: .read {
                 await Availability(fixture: store.value)
-            } persist: { proposed in
+            } write: { proposed in
                 let stored = proposed.map { min($0, 10) }
                 await store.write(try stored.get())
                 return stored
@@ -164,7 +194,7 @@ struct LocalSourceTests {
         let stored = Record(2)
         let bucket = ValueBucket(
             Record.self,
-            local: LocalSource { .available(Record(1)) } persist: { _ in .available(stored) },
+            local: .read { .available(Record(1)) } write: { _ in .available(stored) },
             mutate: { (value: Record) in .update { _ in .available(value) } }
         )
         try await bucket.load()
@@ -177,9 +207,9 @@ struct LocalSourceTests {
         let store = Store(IdentifiedArrayOf<Entry>(uniqueElements: [Entry(id: 1, name: "original"), Entry(id: 2, name: "other")]))
         let bucket = Bucket(
             IdentifiedArrayOf<Entry>.self,
-            local: LocalSource {
+            local: .read {
                 await Availability(fixture: store.value)
-            } persist: { proposed in
+            } write: { proposed in
                 let entries = try proposed.get()
                 let result = entries.first?.name == "pending" ? IdentifiedArrayOf<Entry>(uniqueElements: entries.prefix(1)) : entries
                 await store.write(result)
@@ -205,11 +235,11 @@ struct LocalSourceTests {
     func inconsistentWrite(clear: Bool) async throws {
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource { .available(1) } persist: { proposed in
+            local: .read { .available(1) } write: { proposed in
                 if proposed == .unavailable { return .available(1) }
                 return proposed == .available(2) ? .unavailable : proposed
             },
-            remote: RemoteSource { 2 }
+            remote: .snapshot { 2 }
         )
         try await bucket.load()
         await #expect(throws: ContinuumError.self) {
@@ -220,7 +250,7 @@ struct LocalSourceTests {
 
     @Test("An omitted local source stores writes and clears on reset")
     func defaultInMemory() async throws {
-        let bucket = ValueBucket(Int.self, remote: RemoteSource { 3 }, mutate: writeValue)
+        let bucket = ValueBucket(Int.self, remote: .snapshot { 3 }, mutate: writeValue)
         try await bucket.load(using: .local)
         #expect(bucket.latest.value == .unavailable)
         #expect(bucket.error == nil)
@@ -244,7 +274,7 @@ struct LocalSourceTests {
         let bucket = ValueBucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
-            remote: RemoteSource {
+            remote: .snapshot {
                 request.finish()
                 for await value in response { return value }
                 throw Failure.rejected
@@ -275,7 +305,7 @@ struct LocalSourceTests {
 
     @Test("An optional nil value is a present snapshot")
     func presentOptionalSnapshot() async throws {
-        let bucket = ValueBucket(Int?.self, remote: RemoteSource { nil as Int? })
+        let bucket = ValueBucket(Int?.self, remote: .snapshot { nil as Int? })
         try await bucket.load()
         guard case .available(nil) = bucket.latest.value else {
             Issue.record("Expected an available nil payload")
@@ -371,7 +401,7 @@ struct LocalSourceTests {
         let bucket = ValueBucket(
             Int.self,
             local: .inMemory(initialValue: .available(1), invalidationSignal: { events }),
-            remote: RemoteSource {
+            remote: .snapshot {
                 request.yield(())
                 request.finish()
                 for await value in response { return value }
@@ -402,7 +432,7 @@ struct LocalSourceTests {
         var edits = 0
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource.optionalFixture { await store.value } persist: { await store.write($0) },
+            local: LocalSource.optionalFixture { await store.value } write: { await store.write($0) },
             mutate: { (delta: Int) in
                 .update { current in
                     edits += 1
@@ -438,8 +468,8 @@ struct LocalSourceTests {
             local: LocalSource.optionalFixture {
                 await store.recordRead()
                 return await store.value.map(indexedInts)
-            } persist: { await store.write($0?.elements) },
-            remote: RemoteSource { indexedInts([9]) }
+            } write: { await store.write($0?.elements) },
+            remote: .snapshot { indexedInts([9]) }
         )
         var transforms = 0
         let composition = Composition { Input(bucket) } transform: { values in
@@ -486,7 +516,7 @@ struct LocalSourceTests {
         let local: LocalSource<Int> = if inMemory {
             .inMemory(initialValue: .available(1))
         } else {
-            LocalSource.optionalFixture { await store.value } persist: { await store.write($0) }
+            LocalSource.optionalFixture { await store.value } write: { await store.write($0) }
         }
         let bucket = ValueBucket(Int.self, local: local)
 
@@ -510,8 +540,8 @@ struct LocalSourceTests {
         let remote = Store<Int>(nil)
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource.optionalFixture { await local.value } persist: { await local.write($0) },
-            remote: RemoteSource {
+            local: LocalSource.optionalFixture { await local.value } write: { await local.write($0) },
+            remote: .snapshot {
                 guard let value = await remote.value else { throw Failure.rejected }
                 return value
             }
@@ -541,8 +571,8 @@ struct LocalSourceTests {
             local: LocalSource.optionalFixture {
                 guard let value = await store.value else { throw Failure.rejected }
                 return value
-            } persist: { await store.write($0) },
-            remote: RemoteSource {
+            } write: { await store.write($0) },
+            remote: .snapshot {
                 Issue.record("Expected the snapshot load to stay local")
                 throw Failure.rejected
             }
@@ -565,9 +595,8 @@ struct LocalSourceTests {
         let store = Store(1)
         let bucket = ValueBucket(
             Int.self,
-            staleAfter: .zero,
-            local: LocalSource.optionalFixture { await store.value } persist: { await store.write($0) },
-            remote: RemoteSource { 9 }
+            local: LocalSource.optionalFixture { await store.value } write: { await store.write($0) },
+            remote: .snapshot(staleAfter: .zero) { 9 }
         )
         try await bucket.load(using: .local)
         #expect(bucket.latest.value == .available(1))
@@ -598,8 +627,8 @@ struct LocalSourceTests {
                 didRead.finish()
                 for await _ in gate {}
                 return hit ? 1 : nil
-            } persist: { await store.write($0) },
-            remote: RemoteSource { 2 }
+            } write: { await store.write($0) },
+            remote: .snapshot { 2 }
         )
 
         let local = Task { try await bucket.load(using: .local) }
@@ -624,16 +653,16 @@ struct LocalSourceTests {
         let (releaseWrite, finishWrite) = AsyncStream<Void>.makeStream()
         defer { finishWrite.finish() }
 
-        let local = LocalSource<Int> {
+        let local = LocalSource<Int>.read {
             startRead.finish()
             for await _ in releaseRead {}
             return .available(1)
-        } persist: { snapshot in
+        } write: { snapshot in
             startWrite.finish()
             for await _ in releaseWrite {}
             return snapshot
         }
-        let bucket = Bucket(local: local, remote: RemoteSource { 2 })
+        let bucket = Bucket(local: local, remote: .snapshot { 2 })
         let read = Task { try await bucket.load(using: .local) }
         for await _ in reading {}
         let refresh = Task { try await bucket.load(using: .remote) }
@@ -657,12 +686,11 @@ struct LocalSourceTests {
         let (response, deliver) = AsyncStream<Int>.makeStream()
         let bucket = ValueBucket(
             Int.self,
-            staleAfter: .zero,
             local: LocalSource.optionalFixture {
                 await store.recordRead()
                 return await store.value
-            } persist: { await store.write($0) },
-            remote: RemoteSource {
+            } write: { await store.write($0) },
+            remote: .snapshot(staleAfter: .zero) {
                 request.yield(())
                 request.finish()
                 for await value in response { return value }
@@ -694,8 +722,8 @@ struct LocalSourceTests {
         let (blocked, release) = AsyncStream<Void>.makeStream()
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
-            local: LocalSource.paginatedFixture { await store.value.map(indexedInts) } persist: { await store.write($0?.elements) },
-            remote: RemoteSource {
+            local: LocalSource.paginatedFixture { await store.value.map(indexedInts) } write: { await store.write($0?.elements) },
+            remote: .initial {
                 Page(value: indexedInts([1]), next: 1)
             } next: { (_: Int) in
                 request.yield(())
@@ -723,7 +751,7 @@ struct LocalSourceTests {
         let store = Store(1)
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource.optionalFixture { await store.value } persist: { await store.write($0) },
+            local: LocalSource.optionalFixture { await store.value } write: { await store.write($0) },
             mutate: { (value: Int) in
                 .update { _ in .available(value) } remote: {
                     throw Failure.rejected

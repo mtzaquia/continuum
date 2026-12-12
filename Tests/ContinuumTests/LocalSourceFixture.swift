@@ -13,10 +13,10 @@ extension LocalSource {
         _ initial: @escaping @Sendable () async throws -> Availability<Snapshot>
     ) -> Self {
         let store = FixtureStore<Snapshot>()
-        return Self {
+        return .read {
             if let stored = await store.written { return stored }
             return try await initial()
-        } persist: { snapshot in
+        } write: { snapshot in
             await store.write(snapshot)
             return snapshot
         }
@@ -25,11 +25,11 @@ extension LocalSource {
     /// A custom store that merges incoming pages against its current contents.
     static func paginatedFixture<ID: SendableMetatype, Item>(
         _ read: @escaping @Sendable () async throws -> Snapshot?,
-        persist: @escaping @Sendable (Snapshot?) async throws -> Void
+        write: @escaping @Sendable (Snapshot?) async throws -> Void
     ) -> PaginatedLocalSource<Snapshot> where Snapshot == IdentifiedArray<ID, Item> {
-        paginated { try await Availability(fixture: read()) } persist: { write in
+        .read { try await Availability(fixture: read()) } write: { change in
             let snapshot: Snapshot?
-            switch write {
+            switch change {
             case .initialPage(let value), .replace(let value):
                 snapshot = value
             case .nextPage(let page):
@@ -39,7 +39,7 @@ extension LocalSource {
             case .clear:
                 snapshot = nil
             }
-            try await persist(snapshot)
+            try await write(snapshot)
             return Availability(fixture: snapshot)
         }
     }
@@ -47,12 +47,12 @@ extension LocalSource {
     /// Adapts optional storage used by existing nonoptional test fixtures.
     static func optionalFixture(
         _ read: @escaping @Sendable () async throws -> Snapshot?,
-        persist: @escaping @Sendable (Snapshot?) async throws -> Void
+        write: @escaping @Sendable (Snapshot?) async throws -> Void
     ) -> Self {
-        Self { try await Availability(fixture: read()) } persist: { snapshot in
+        .read { try await Availability(fixture: read()) } write: { snapshot in
             switch snapshot {
-            case .available(let value): try await persist(.some(value))
-            case .unavailable: try await persist(nil)
+            case .available(let value): try await write(.some(value))
+            case .unavailable: try await write(nil)
             }
             return snapshot
         }

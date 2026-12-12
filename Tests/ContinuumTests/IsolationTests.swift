@@ -9,7 +9,7 @@ nonisolated struct IsolationTests {
         let (isLoading, isLoaded, pagination) = await MainActor.run {
             let bucket = ValueBucket(
                 [Int].self,
-                remote: RemoteSource {
+                remote: .initial {
                     Page(value: [1], next: 2)
                 } next: { cursor in
                     Page(value: [cursor], next: nil)

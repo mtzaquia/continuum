@@ -26,7 +26,7 @@ To install the 3.0 prerelease, pin `3.0.0-beta.2` in Swift Package Manager or se
 
 This example uses the unreleased API on this branch. For the published beta, see the [beta.2 examples](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.2#five-minute-start).
 
-Use `Bucket(Profile.self)` for a profile and `Bucket(IdentifiedArrayOf<Post>.self)` for posts indexed by ID. In this example, a bucket loads posts and a composition turns them into titles. Replace the example `RemoteSource` closure with your client call.
+Use `Bucket(Profile.self)` for a profile and `Bucket(IdentifiedArrayOf<Post>.self)` for posts indexed by ID. In this example, a bucket loads posts and a composition turns them into titles. Replace the example `.snapshot` closure with your client call.
 
 ```swift
 import Continuum
@@ -40,7 +40,7 @@ nonisolated struct Post: Identifiable, Sendable {
 func showPostTitles() async {
   let posts = Bucket(
     IdentifiedArrayOf<Post>.self,
-    remote: RemoteSource { [Post(id: 1, title: "Hello, Continuum")] }
+    remote: .snapshot { [Post(id: 1, title: "Hello, Continuum")] }
   )
   let titles = Composition { Input(posts) } transform: { posts in
     posts.map(\.title)

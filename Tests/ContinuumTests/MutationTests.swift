@@ -9,10 +9,10 @@ struct MutationTests {
         let service = CardService()
         let cards = Bucket(
             IdentifiedArrayOf<Card>.self,
-            local: LocalSource.optionalFixture { [Card(id: 1, name: "Old"), Card(id: 2, name: "Other")] } persist: {
+            local: LocalSource.optionalFixture { [Card(id: 1, name: "Old"), Card(id: 2, name: "Other")] } write: {
                 await service.persist($0?.elements)
             },
-            remote: RemoteSource { IdentifiedArrayOf<Card>() },
+            remote: .snapshot { IdentifiedArrayOf<Card>() },
             mutate: { (operation: CardOperation) in
                 switch operation {
                 case let .rename(id, name):
@@ -68,7 +68,7 @@ struct MutationTests {
         let replacement = Card(id: destination, name: "Replacement")
         let cards = Bucket(
             IdentifiedArrayOf<Card>.self,
-            local: LocalSource.optionalFixture { .init(uniqueElements: initial) } persist: { await service.persist($0?.elements) },
+            local: LocalSource.optionalFixture { .init(uniqueElements: initial) } write: { await service.persist($0?.elements) },
             mutate: { (edit: IndexedEdit) in
                 switch edit {
                 case .optimistic:
@@ -121,7 +121,7 @@ struct MutationTests {
         let bucket = ValueBucket(
             Int.self,
             local: LocalSource.testStore { 1 },
-            remote: RemoteSource { throw Failure.refresh },
+            remote: .snapshot { throw Failure.refresh },
             mutate: { (value: Int) in
                 .update { _ in .available(value) } remote: {
                     if value == 2 { return .acknowledged }
@@ -155,7 +155,7 @@ struct MutationTests {
         let bucket = ValueBucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
-            remote: RemoteSource { throw Failure.refresh },
+            remote: .snapshot { throw Failure.refresh },
             mutate: { (remoteFirst: Bool) in
                 if remoteFirst {
                     return .remote {} apply: { _, _ in .update(.unavailable) }
@@ -191,7 +191,7 @@ struct MutationTests {
         let bucket = ValueBucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
-            remote: RemoteSource { throw Failure.refresh },
+            remote: .snapshot { throw Failure.refresh },
             mutate: { (reject: Bool) in
                 .update { _ in .unavailable } remote: {
                     await gate.wait()
@@ -226,14 +226,14 @@ struct MutationTests {
         let (writes, recordedWrite) = AsyncStream<Int?>.makeStream()
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource.optionalFixture { 1 } persist: { value in
+            local: LocalSource.optionalFixture { 1 } write: { value in
                 recordedWrite.yield(value)
                 guard value == 3 else { return }
                 didStartWrite.finish()
                 for await _ in resume {}
                 if fails { throw Failure.persistence }
             },
-            remote: RemoteSource { throw Failure.refresh },
+            remote: .snapshot { throw Failure.refresh },
             mutate: { (_: CardOperation) in
                 if optimistic {
                     return .update { _ in .available(2) } remote: { .updated(.available(3)) }
@@ -286,7 +286,7 @@ struct MutationTests {
         let confirmed: Availability<Int> = clear ? .unavailable : .available(2)
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource.optionalFixture { await store.value } persist: { try await store.write($0) },
+            local: LocalSource.optionalFixture { await store.value } write: { try await store.write($0) },
             mutate: { (value: Availability<Int>) in
                 .remote {
                     await store.setRejectWrites(true)
@@ -339,7 +339,7 @@ struct MutationTests {
         enum Edit: Sendable { case confirm, reject, increment }
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource.optionalFixture { await store.value } persist: { try await store.write($0) },
+            local: LocalSource.optionalFixture { await store.value } write: { try await store.write($0) },
             mutate: { (edit: Edit) in
                 switch edit {
                 case .confirm:
@@ -391,9 +391,8 @@ struct MutationTests {
 
         let bucket = ValueBucket(
             Int.self,
-            staleAfter: .zero,
-            local: LocalSource.optionalFixture { await store.value } persist: { try await store.write($0) },
-            remote: RemoteSource {
+            local: LocalSource.optionalFixture { await store.value } write: { try await store.write($0) },
+            remote: .snapshot(staleAfter: .zero) {
                 didStartLoad.finish()
                 for await _ in resume {}
                 return 3
@@ -456,8 +455,8 @@ struct MutationTests {
 
         let bucket = ValueBucket(
             Int.self,
-            local: LocalSource.optionalFixture { 1 } persist: { recordedWrite.yield($0) },
-            remote: RemoteSource {
+            local: LocalSource.optionalFixture { 1 } write: { recordedWrite.yield($0) },
+            remote: .snapshot {
                 didStartLoad.finish()
                 for await _ in resume {}
                 return 2
@@ -490,7 +489,7 @@ struct MutationTests {
         let original = Card(id: 1, name: "Original")
         let bucket = ValueBucket(
             [Card].self,
-            local: LocalSource.optionalFixture { [original] } persist: { await service.persist($0) },
+            local: LocalSource.optionalFixture { [original] } write: { await service.persist($0) },
             mutate: { (clear: Bool) in
                 .remote { await service.request() } apply: { _, _ in
                     clear ? .update(.unavailable) : .noChange
@@ -524,7 +523,7 @@ struct MutationTests {
     func clearDiscardsPagination(_ clear: SnapshotClear) async throws {
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
-            remote: RemoteSource {
+            remote: .initial {
                 Page(value: indexedInts([1]), next: 2)
             } next: { cursor in
                 Page(value: indexedInts([cursor]), next: nil)
@@ -565,7 +564,7 @@ struct MutationTests {
 
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
-            remote: RemoteSource {
+            remote: .initial {
                 Page(value: indexedInts([1]), next: 2)
             } next: { cursor in
                 Page(value: indexedInts([cursor]), next: nil)
@@ -601,7 +600,7 @@ struct MutationTests {
         let bucket = Partitioned { (partition: String) in
             ValueBucket(
                 String.self,
-                remote: RemoteSource { partition },
+                remote: .snapshot { partition },
                 mutate: { (operation: LabelOperation) in
                     switch operation {
                     case let .append(suffix):
@@ -626,7 +625,7 @@ struct MutationTests {
         let original = Card(id: 1, name: "Original")
         let bucket = Bucket(
             IdentifiedArrayOf<Card>.self,
-            local: LocalSource.optionalFixture { [original] } persist: { await service.persist($0?.elements) },
+            local: LocalSource.optionalFixture { [original] } write: { await service.persist($0?.elements) },
             mutate: { (operation: ConfirmedRename) in
                 return .remote(id: operation.id) {
                     if operation.reject { throw Failure.edit }

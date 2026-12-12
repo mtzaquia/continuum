@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Configure custom storage with `local: .read { … } write: { … }`. Use `remote: .snapshot { … }` for full snapshots and `remote: .initial { … } next: { … }` for pagination. [Source configuration](docs/loading.md#configure-sources)
+- Move `staleAfter:` from `Bucket` to `RemoteSource` for snapshot and paginated loads. Buckets sharing a source keep independent freshness clocks. [Snapshot freshness](docs/loading.md#refresh-stale-snapshots)
+- Custom writes must be atomic. A thrown error must leave storage unchanged. Loading another page no longer reads storage first or issues a compensating write after failure. Continuum still rolls back successful optimistic writes when needed. [Local writes](docs/persistence.md#return-the-stored-snapshot)
 - Relationship inputs share a lookup per distinct ID. Overlapping loads no longer retry a newer attempt's failure, and completing a lookup no longer reads the root expression again. [Resolving relationships](docs/composition.md#resolve-related-entries)
 - A composition observes its declared inputs together. Changes to values or errors rerun `transform` when all required inputs are available. Move observable reads that should trigger updates from `transform` or `mapFailures` into `Input { … }`. [Composition](docs/composition.md#declare-inputs)
 - A local read can now publish during a remote snapshot fetch. Concurrent `.remote` calls share the fetch. A refresh requested during a commit waits and starts a new fetch afterward. Superseded loads throw `CancellationError` to all their callers. [Overlapping operations](docs/operation-ordering.md)
@@ -14,10 +17,10 @@
 - Use `RemoteSource<Snapshot, Kind>` for snapshot and page loaders. Move `loadEntry:` into `Input(posts).resolving(\.authorID) { id in try await api.author(id) }`. Replace `load(id:)` and `load(id:using:)` with a published lookup or a direct service call. The resolver observes only the root and runs independently of the root's load policy. [Relationships](docs/composition.md#resolve-related-entries)
 - Pass a synchronous closure directly to `mutate:` and return one `MutationPlan` per typed operation. Replace `bucket.mutate { … }` with `bucket.mutate(operation)`. The `Mutate` wrapper, live `Mutation` handle and `MutationAction` alias are gone. Whole-collection edits use `IdentifiedArray<ID, Item>`. [Typed mutations](docs/remote-mutations.md#declare-a-typed-handler)
 - Replace `PartitionedBucket` and the partition-specific aliases with `Partitioned<Key, BucketType>`. Construct a bucket inside the factory. [Partitioning](docs/partitioning.md)
-- Pagination is forward-only. Use `RemoteKind.Paginated`, `Page(value:next:)` and `RemoteSource { … } next: { cursor in … }`. Call `loadNext()` and observe `pagination.hasNextPage` and `pagination.isLoadingNextPage`. Full loads use `isLoading`. [Pagination](docs/pagination.md)
-- Move page handling to the local source. Arrays append in memory by default. For nested collections, use `.inMemory(appending: \.posts)`. Ordinary arrays preserve duplicates and identified arrays update overlapping IDs in place. Custom stores receive raw pages through [`LocalSource.paginated`](docs/pagination.md#store-pages-yourself).
+- Pagination is forward-only. Use `RemoteKind.Paginated`, `Page(value:next:)` and `.initial { … } next: { cursor in … }`. Call `loadNext()` and observe `pagination.hasNextPage` and `pagination.isLoadingNextPage`. Full loads use `isLoading`. [Pagination](docs/pagination.md)
+- Move page handling to the local source. Arrays append in memory by default. For nested collections, use `.inMemory(appending: \.posts)`. Ordinary arrays preserve duplicates and identified arrays update overlapping IDs in place. Custom stores receive raw pages through [`PaginatedLocalSource.read`](docs/pagination.md#store-pages-yourself).
 - In-memory sources use the published snapshot directly. Custom stores still serialize reads and writes.
-- A custom `LocalSource` must return its committed snapshot from `persist:`. Migrate `Void` writes by returning the input after a successful write if the store saves it unchanged. [Local writes](docs/persistence.md#return-the-stored-snapshot)
+- A custom `LocalSource` must return its committed snapshot from `write:`. Migrate `Void` writes by returning the input after a successful write if the store saves it unchanged. [Local writes](docs/persistence.md#return-the-stored-snapshot)
 - A fetch can still be superseded. Once a local write is reserved, competing operations wait for the commit and publication. A failed reset during an optimistic edit restores the last committed state. [Operation ordering](docs/operation-ordering.md)
 
 ## 3.0.0-beta.2

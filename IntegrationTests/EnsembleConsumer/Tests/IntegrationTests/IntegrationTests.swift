@@ -17,7 +17,7 @@ struct IntegrationTests {
         let remote = FirstSnapshot()
         let (failureGate, allowFailure) = AsyncStream<Void>.makeStream()
         let bucket = ValueBucket(
-            Int.self, remote: RemoteSource { try await remote.load() },
+            Int.self, remote: .snapshot { try await remote.load() },
             mutate: { (value: Int) in
                 .update { _ in .available(value) } remote: {
                     for await _ in failureGate {}
@@ -88,7 +88,7 @@ struct IntegrationTests {
         let bucket = ValueBucket(
             Int.self,
             local: .inMemory(initialValue: .available(7)),
-            remote: RemoteSource { throw Failure.test }
+            remote: .snapshot { throw Failure.test }
         )
         try await bucket.load()
         let sibling = Source()
@@ -120,7 +120,7 @@ struct IntegrationTests {
 
     @MainActor @Test func relationshipResetFailureAndRetry() async throws {
         let service = RelationshipService()
-        let posts = ValueBucket([Int].self, remote: RemoteSource { [1] })
+        let posts = ValueBucket([Int].self, remote: .snapshot { [1] })
         let child = Composition {
             Input(posts).resolving(\.self) { try await service.name($0) }
         } transform: { $0.related[1] ?? "" }
@@ -252,7 +252,7 @@ extension IntegrationTests {
     @MainActor @Test func partitionRetryKeepsViewDataLoading() async throws {
         let remote = RetryRemote()
         let buckets = Partitioned { (_: String) in
-            ValueBucket(Int.self, remote: RemoteSource { try await remote.load() })
+            ValueBucket(Int.self, remote: .snapshot { try await remote.load() })
         }
         let partition = buckets["selected"]
         let composition = Composition { Input(partition) } transform: { $0 }

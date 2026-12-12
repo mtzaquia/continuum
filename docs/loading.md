@@ -12,7 +12,7 @@ let posts = Bucket(IdentifiedArrayOf<Post>.self)
 
 `Bucket<Snapshot, Operation, Remote>` uses one snapshot type for local storage, remote loads, edits, composition inputs and updates. Ordinary arrays preserve duplicates. Choose `IdentifiedArrayOf<Post>` for unique posts by `Post.id` or `IdentifiedArray<ID, Post>` for a custom ID. Continuum exports both types from [Swift Identified Collections](https://github.com/pointfreeco/swift-identified-collections).
 
-Swift can infer the snapshot from a source, as in `Bucket(remote: RemoteSource { try await client.profile() })`. `ValueBucket<Value, Operation, Remote>` and `IndexedBucket<ID, Item, Operation, Remote>` are type aliases for `Bucket<Value, Operation, Remote>` and `Bucket<IdentifiedArray<ID, Item>, Operation, Remote>`. Omitting `mutate:` infers `Never` for `Operation`. [Typed handlers](remote-mutations.md#annotate-a-typed-bucket)
+Swift can infer the snapshot from a source, as in `Bucket(remote: .snapshot { try await client.profile() })`. `ValueBucket<Value, Operation, Remote>` and `IndexedBucket<ID, Item, Operation, Remote>` are type aliases for `Bucket<Value, Operation, Remote>` and `Bucket<IdentifiedArray<ID, Item>, Operation, Remote>`. Omitting `mutate:` infers `Never` for `Operation`. [Typed handlers](remote-mutations.md#annotate-a-typed-bucket)
 
 Use `name:` for an optional [diagnostic label](diagnostics.md). Two buckets with the same name own independent state.
 
@@ -25,8 +25,8 @@ Swift infers the remote kind from `remote:`. Use that kind as the final generic 
 | Remote configuration | Remote kind | Snapshot and page capabilities |
 | --- | --- | --- |
 | Omit `remote:` | `RemoteKind.None` | `load()` and `load(using: .local)` |
-| Load a whole snapshot | `RemoteKind.Snapshot` | Also supports `load(using: .remote)` and `staleAfter:` |
-| Fetch pages | `RemoteKind.Paginated` | Explicit snapshot policies and freshness, plus `pagination` and `loadNext()` |
+| `.snapshot { … }` | `RemoteKind.Snapshot` | Also supports `load(using: .remote)` and time-based validation |
+| `.initial { … } next: { … }` | `RemoteKind.Paginated` | Explicit snapshot policies and freshness, plus `pagination` and `loadNext()` |
 
 [Pagination and local storage](pagination.md)
 
@@ -53,7 +53,15 @@ Automatic loads skip storage while a confirmed mutation remains unpersisted. Exp
 
 ## Refresh stale snapshots
 
-Set `staleAfter` when constructing either type of bucket with a remote source to validate snapshots on automatic full loads. Each partition measures time since its last successful full remote snapshot was stored and published. Before that first success, the local data is unvalidated. On the first load, a local hit can appear while remote validation runs. Once a snapshot is published, automatic validation skips the local read.
+Configure `staleAfter` on the remote source. Each bucket or partition tracks the time since its own last successful full remote load, even when several buckets use the same source.
+
+```swift
+let posts = Bucket(
+  remote: .snapshot(staleAfter: .seconds(60)) { try await client.posts() }
+)
+```
+
+For [paginated sources](pagination.md), only the first page starts a new interval. Fetching more pages leaves the interval unchanged. Before that first success, the local data is unvalidated. On the first load, a local hit can appear while remote validation runs. Once a snapshot is published, automatic validation skips the local read.
 
 - `nil` disables time-based validation. `.zero` requires validation on every automatic snapshot load with a remote source. Durations must be nonnegative.
 - Only a successful full remote load starts a new interval. Clearing the snapshot clears freshness. Rollback restores the prior interval.

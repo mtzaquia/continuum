@@ -67,13 +67,12 @@ final class DemoCatalog {
 
         products = Bucket(
             name: "sample.products",
-            staleAfter: .zero,
-            local: LocalSource.paginated {
+            local: .read {
                 await cache.load()
-            } persist: { write in
+            } write: { write in
                 try await cache.persist(write)
             },
-            remote: RemoteSource {
+            remote: .initial(staleAfter: .zero) {
                 let page = try await remote.products(after: nil)
                 return Page(value: Products(uniqueElements: page.values), next: page.next)
             } next: { cursor in
@@ -107,7 +106,7 @@ final class DemoCatalog {
         recommendations = Partitioned { shelf in
             Bucket(
                 name: "sample.recommendations",
-                remote: RemoteSource { try await remote.recommendations(for: shelf) }
+                remote: .snapshot { try await remote.recommendations(for: shelf) }
             )
         }
     }
