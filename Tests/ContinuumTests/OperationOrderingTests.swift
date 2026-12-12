@@ -612,6 +612,45 @@ struct OperationOrderingTests {
         #expect(await disk.writes == [9, 4, 9, 5, 5])
     }
 
+    @Test("A superseding reset inherits the last committed snapshot, error and cursor")
+    func overlappingResets() async throws {
+        let (started, reading) = AsyncStream<Void>.makeStream()
+        let (blocked, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let bucket = Bucket(
+            [Int].self,
+            local: .read {
+                reading.finish()
+                // The second reset cancels the first read before starting its own.
+                await withTaskCancellationHandler {
+                    for await _ in blocked {}
+                } onCancel: { release.finish() }
+                return .available([1])
+            } write: { change in
+                switch change {
+                case .initialPage(let page): return .available(page)
+                case .clear: throw EditFailure.rejected
+                case .nextPage, .replace:
+                    Issue.record("A rejected clear should leave storage unchanged")
+                    return .unavailable
+                }
+            },
+            remote: .initial { Page(value: [1], next: 2) } next: { _ in throw EditFailure.rejected }
+        )
+        try await bucket.load(using: .remote)
+        await #expect(throws: EditFailure.rejected) { try await bucket.loadNext() }
+
+        let first = Task { try await bucket.reset() }
+        for await _ in started {}
+        #expect(bucket.value == .unavailable)
+        await #expect(throws: EditFailure.rejected) { try await bucket.reset() }
+        await #expect(throws: CancellationError.self) { try await first.value }
+
+        #expect(bucket.value == .available([1]))
+        #expect(bucket.error as? EditFailure == .rejected)
+        #expect(bucket.pagination.hasNextPage)
+    }
+
     @Test("A cancelled reset restores persistence and the pagination checkpoint")
     func cancelledResetRestoresPagination() async throws {
         let disk = PageDisk()

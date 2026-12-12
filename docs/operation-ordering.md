@@ -31,6 +31,6 @@ Cancelling a caller leaves shared snapshot and page loads running. Once the shar
 
 Joined callers receive the same result or error. If another operation supersedes their work, every caller of the superseded operation receives `CancellationError`. A late response cannot publish a value or error. Resetting or editing the snapshot cancels both active reads.
 
-Cancelling a mutation rolls back unconfirmed edits while the mutation owns the snapshot. A failed or cancelled reset that interrupts an optimistic edit restores the last committed publication and attempts to restore its corresponding stored value. Acknowledged and confirmed edits survive that rollback. An endpoint already in progress can still produce a server side effect. Refresh explicitly if its late response might have changed server state.
+Cancelling a mutation rolls back unconfirmed edits while the mutation owns the snapshot. A failed or cancelled reset that interrupts an optimistic edit restores the last committed publication and attempts to restore its corresponding stored value. If a second reset supersedes the first before its write starts, it inherits the original rollback point. Acknowledged and confirmed edits survive that rollback. An endpoint already in progress can still produce a server side effect. Refresh explicitly if its late response might have changed server state.
 
 [Loading snapshots](loading.md) · [Remote mutations](remote-mutations.md)

@@ -890,7 +890,13 @@ struct BucketTests {
         )
         try await labels.load()
         #expect(publishedSnapshot(of: labels.latest)?.isEmpty == true)
-        await #expect(throws: TestError.self) { try await labels.load(using: .remote) }
+        await confirmation(expectedCount: 0) { valueChanged in
+            withObservationTracking { _ = labels.value } onChange: { valueChanged() }
+            await confirmation { errorChanged in
+                withObservationTracking { _ = labels.error } onChange: { errorChanged() }
+                await #expect(throws: TestError.self) { try await labels.load(using: .remote) }
+            }
+        }
         #expect(labels.isLoaded)
         #expect(labels.error is TestError)
         if case .available(let snapshot) = labels.latest.value {
