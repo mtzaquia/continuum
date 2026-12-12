@@ -218,7 +218,8 @@ struct MutationExecution<Snapshot: Sendable> {
         } catch {
             try Task.checkCancellation()
             guard ownsState() else { return .completed }
-            if error is CancellationError { throw error }
+            // A store can cancel its own write after the endpoint succeeded.
+            // Only cancellation of this task cancels the caller's operation.
             return .completedWithPersistenceFailure(error)
         }
     }

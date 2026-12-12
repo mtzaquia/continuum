@@ -758,15 +758,18 @@ extension Bucket {
             let committed = try await persistence.persist(LocalWrite(snapshot))
             guard mutations === queue else { return }
             queue.rollback?.storedValue = storedBeforeEdit
-            // Always retain the store's result, even if an equal edit is
-            // already visible and needs no second observation notification.
-            if (snapshot as? any Equatable)?.matches(committed) == true {
-                publication.value = committed
-            } else if committed.isAvailable {
-                value = committed
-            }
+            adoptStoredEdit(committed, proposed: snapshot)
         }
         publication.hasUnpersistedConfirmation = false
+    }
+
+    private func adoptStoredEdit(_ committed: Availability<Snapshot>, proposed: Availability<Snapshot>) {
+        // Keep the store's actual result without notifying observers twice for equal values.
+        if (proposed as? any Equatable)?.matches(committed) == true {
+            publication.value = committed
+        } else if committed.isAvailable {
+            value = committed
+        }
     }
 
     private func publishMutation(_ snapshot: Availability<Snapshot>, restoring previous: Publication? = nil) {
@@ -953,6 +956,13 @@ extension Bucket {
                 try Task.checkCancellation()
                 let snapshot: Snapshot
                 if let persistence {
+                    if let base, publication.hasUnpersistedConfirmation {
+                        // A page is applied to storage. Bring it up to date first so
+                        // merging the page cannot undo a server-confirmed edit.
+                        let committed = try await persistence.persist(.replace(base.snapshot))
+                        adoptStoredEdit(committed, proposed: .available(base.snapshot))
+                        publication.hasUnpersistedConfirmation = false
+                    }
                     let write: LocalWrite<Snapshot> = switch request {
                     case .nextPage: .nextPage(response.snapshot)
                     case .snapshot where Self.isPaginated: .initialPage(response.snapshot)

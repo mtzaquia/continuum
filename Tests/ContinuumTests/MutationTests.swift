@@ -333,6 +333,38 @@ struct MutationTests {
         #expect(bucket.value == .available(4))
     }
 
+    @Test("A cancelled store write after confirmation is distinct from cancelling the caller",
+          arguments: [false, true])
+    func cancelledConfirmedWrite(cancelCaller: Bool) async throws {
+        let gate = OperationGate<Void>()
+        let bucket = Bucket(
+            Int.self,
+            local: .read { .available(1) } write: { _ in
+                await gate.wait()
+                throw CancellationError()
+            },
+            mutate: { (value: Int) in
+                .remote { value } apply: { _, response in .update(.available(response)) }
+            }
+        )
+        try await bucket.load()
+        let edit = Task { try await bucket.mutate(2) }
+        await gate.started()
+        if cancelCaller { edit.cancel() }
+        await gate.finish(())
+
+        if cancelCaller {
+            await #expect(throws: CancellationError.self) { try await edit.value }
+        } else if case .completedWithPersistenceFailure(let error) = try await edit.value {
+            #expect(error is CancellationError)
+        } else {
+            Issue.record("The server succeeded but the store cancelled its write")
+        }
+        try await bucket.load(using: .local)
+        #expect(bucket.value == .available(2))
+        #expect(bucket.error == nil)
+    }
+
     @Test("Rollback preserves an unpersisted confirmation until a later write succeeds")
     func rollbackKeepsUnpersistedConfirmation() async throws {
         let store = ConfirmationStore()

@@ -21,7 +21,7 @@ The same applies when the local read starts first. Once the remote has reserved 
 
 ## Finish persistence in order
 
-Local I/O is serialized across suspension points. Forced refreshes and subsequent pages go straight to `write:` after fetching. A failed write must leave storage unchanged. Continuum keeps the current publication and cursor so the same page can be retried. If another refresh arrives during its commit, each caller receives the outcome of its own refresh. [Commit ordering](persistence.md#commit-ordering)
+Local I/O is serialized across suspension points. Forced refreshes and subsequent pages go straight to `write:` after fetching. A failed write must leave storage unchanged. A page keeps its cursor for retry, including when a [pending confirmation](persistence.md#know-when-writes-happen) must be saved first. If another refresh arrives during its commit, each caller receives the outcome of its own refresh. [Commit ordering](persistence.md#commit-ordering)
 
 Source closures and the closures in a mutation plan must finish for queued work to advance. Awaiting another queued operation on the same bucket from one of those closures can deadlock.
 

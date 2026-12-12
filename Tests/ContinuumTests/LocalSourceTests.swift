@@ -58,6 +58,63 @@ struct LocalSourceTests {
         #expect(await store.value == (try? bucket.value.get().elements))
     }
 
+    @Test("Paging repairs a failed confirmation before merging into the stored snapshot")
+    func pageAfterFailedConfirmation() async throws {
+        let store = Store<[Int]>(nil)
+        let rejectReplacement = Store(true)
+        let rejectPage = Store(false)
+        let bucket = Bucket(
+            [Int].self,
+            local: .read { await Availability(fixture: store.value) } write: { change in
+                let stored: [Int]
+                switch change {
+                case .initialPage(let page):
+                    stored = page
+                case .replace(let value):
+                    guard await rejectReplacement.value == false else { throw Failure.rejected }
+                    stored = value.sorted()
+                case .nextPage(let page):
+                    guard await rejectPage.value == false else { throw Failure.rejected }
+                    stored = (await store.value ?? []) + page
+                case .clear:
+                    await store.write(nil)
+                    return .unavailable
+                }
+                await store.write(stored)
+                return .available(stored)
+            },
+            remote: .initial { Page(value: [1], next: 3) } next: { Page(value: [$0], next: nil) },
+            mutate: { (items: [Int]) in
+                .remote { items } apply: { _, response in .update(.available(response)) }
+            }
+        )
+        try await bucket.load()
+        guard case .completedWithPersistenceFailure = try await bucket.mutate([2, 1]) else {
+            Issue.record("Expected the confirmation to remain in memory")
+            return
+        }
+
+        await #expect(throws: Failure.rejected) { try await bucket.loadNext() }
+        #expect(bucket.value == .available([2, 1]))
+        #expect(await store.value == [1])
+        #expect(bucket.pagination.hasNextPage)
+
+        await rejectReplacement.write(false)
+        await rejectPage.write(true)
+        await #expect(throws: Failure.rejected) { try await bucket.loadNext() }
+        #expect(bucket.value == .available([1, 2]))
+        #expect(await store.value == [1, 2])
+        #expect(bucket.pagination.hasNextPage)
+
+        await rejectReplacement.write(true)
+        await rejectPage.write(false)
+        try await bucket.loadNext()
+        #expect(bucket.value == .available([1, 2, 3]))
+        #expect(await store.value == [1, 2, 3])
+        #expect(!bucket.pagination.hasNextPage)
+        #expect(bucket.error == nil)
+    }
+
     @Test("Paginated storage distinguishes refreshes, pages, edits and resets")
     func paginatedWrites() async throws {
         let store = Store<Int>(nil)

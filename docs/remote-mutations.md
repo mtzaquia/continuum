@@ -124,4 +124,6 @@ if case .completedWithPersistenceFailure(let error) = result {
 }
 ```
 
+A store that cancels its own write after confirmation reports `.completedWithPersistenceFailure` too. Cancelling the calling task still throws `CancellationError`. [Continuing pagination after a failed write](persistence.md#know-when-writes-happen)
+
 Failures before confirmation throw. While the mutation owns the snapshot, Continuum rolls back unconfirmed edits and attempts to undo any successful optimistic write. Read mutation failures from the call result. [Loading state](loading.md#read-loading-state) · [Operation ordering](operation-ordering.md) · [Persistence](persistence.md)

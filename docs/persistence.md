@@ -66,6 +66,8 @@ If a confirmed write fails, the confirmed state stays published, including when 
 
 When a mutation already displays the stored result, Continuum skips a second observation notification if the snapshots compare equal. For values without `Equatable` conformance, observers may receive the stored result as another update.
 
+A page must merge into a store that includes any confirmed edit. If the confirmation is still unsaved, `loadNext()` fetches the page and retries the full `.replace` before passing the store `.nextPage`. If the replacement fails, the confirmed edit stays visible. If only the page write fails, the bucket keeps the replacement returned by the store. Both failures retain the cursor for retry.
+
 ## Commit ordering
 
 Suppose the bucket displays 9 and a refresh starts writing 1. A second forced refresh waits for the first write to finish and publish 1. If the second refresh fails, the bucket keeps 1 and reports the failure. Reopening the same store also gives 1.
