@@ -406,6 +406,98 @@ struct FreshnessTests {
         #expect(service.calls == 2)
     }
 
+    @Test("At expiry loadNext follows the cursor and load restarts from page one")
+    func expiredPagination() async throws {
+        let time = TestTime()
+        let service = Service()
+        let bucket = Bucket(
+            remote: .initial(staleAfter: .seconds(10)) {
+                Page(value: [try await service.load()], next: 7)
+            } next: { Page(value: [$0], next: nil) }
+        )
+        bucket.now = { time.instant }
+        try await bucket.load()
+        time.advance(by: .seconds(10))
+
+        try await bucket.loadNext()
+        #expect(bucket.value == .available([1, 7]))
+        #expect(!bucket.pagination.hasNextPage)
+        try await bucket.load()
+        #expect(bucket.value == .available([2]))
+        #expect(bucket.pagination.hasNextPage)
+    }
+
+    @Test("A replacement after an optimistic clear keeps the original validation time and cursor")
+    func confirmedReplacement() async throws {
+        let time = TestTime()
+        let service = Service()
+        let bucket = Bucket(
+            [Int].self,
+            remote: .initial(staleAfter: .seconds(10)) {
+                Page(value: [try await service.load()], next: 7)
+            } next: { Page(value: [$0], next: nil) },
+            mutate: { (replacement: [Int]) in
+                .update { _ in .unavailable } remote: { .updated(.available(replacement)) }
+            }
+        )
+        bucket.now = { time.instant }
+        try await bucket.load()
+        time.advance(by: .seconds(6))
+        try await bucket.mutate([42])
+
+        try await bucket.load()
+        #expect(service.calls == 1)
+        try await bucket.loadNext()
+        #expect(bucket.value == .available([42, 7]))
+
+        time.advance(by: .seconds(4))
+        try await bucket.load()
+        #expect(bucket.value == .available([2]))
+        #expect(bucket.pagination.hasNextPage)
+    }
+
+    @Test("A local hit preserves validation and navigation, while a published miss clears both")
+    func localReadBetweenPages() async throws {
+        let time = TestTime()
+        let service = Service()
+        let bucket = Bucket(
+            Int.self,
+            local: .read {
+                await Availability(fixture: service.snapshot)
+            } write: { change in
+                try await service.persist(try? change.payload.get())
+                return change.payload
+            },
+            remote: .initial(staleAfter: .seconds(10)) {
+                Page(value: try await service.load(), next: 7)
+            } next: { Page(value: $0, next: nil) }
+        )
+        bucket.now = { time.instant }
+        try await bucket.load(using: .remote)
+        time.advance(by: .seconds(6))
+        try service.persist(42)
+        try await bucket.load(using: .local)
+        try await bucket.load()
+        #expect(bucket.value == .available(42))
+        #expect(bucket.pagination.hasNextPage)
+
+        time.advance(by: .seconds(4))
+        try await bucket.load()
+        #expect(bucket.value == .available(2))
+        try service.persist(nil)
+        try await bucket.load(using: .local)
+        #expect(bucket.value == .unavailable)
+        #expect(!bucket.pagination.hasNextPage)
+
+        try service.persist(43)
+        try await bucket.load(using: .local)
+        #expect(bucket.value == .available(43))
+        await #expect(throws: ContinuumError.self) { try await bucket.loadNext() }
+        try await bucket.load()
+        #expect(bucket.value == .available(3))
+        #expect(bucket.pagination.hasNextPage)
+    }
+
     @Test("Stale cached loading waits for an optimistic mutation to finish")
     func waitsForMutation() async throws {
         let time = TestTime()

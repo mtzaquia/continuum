@@ -87,7 +87,9 @@ Pass this source as `local: local` in the list example. Every full remote load s
 
 A local hit alone establishes no remote cursor. Until a remote first page succeeds, `loadNext()` throws `initialPageNotLoaded` and leaves the snapshot and load error unchanged. Return `next: nil` at the end. Further calls to `loadNext()` then leave the snapshot in place.
 
-Use `load(using: .remote)` to restart from page one. A plain `load()` can reuse a fresh snapshot and its cursor. A local read cannot change the collection under an active page request.
+Use `load(using: .remote)` to restart from page one. A published local hit preserves the current cursor and validation time. A published local miss, reset or invalidation clears both. A local read cannot change the collection under an active page request.
+
+[Freshness](loading.md#refresh-stale-snapshots) affects `load()`. Once the interval expires, the next automatic load requests page one. In memory, a successful refresh replaces the accumulated pages. A custom store decides how to apply `.initialPage`. Calling `loadNext()` continues from the current cursor even after the interval expires.
 
 ## Observe and retry
 

@@ -105,6 +105,31 @@ struct LocalSourceTests {
         #expect(received == ["initial", "next", "replace", "initial", "clear"])
     }
 
+    @Test("A single-page result commits as an initial page and exhausts navigation")
+    func singlePage() async throws {
+        let store = Store<Int>(nil)
+        let bucket = Bucket(
+            Int.self,
+            local: .read { await Availability(fixture: store.value) } write: { change in
+                guard case .initialPage(let value) = change else {
+                    Issue.record("Expected an initial page even without a next cursor")
+                    return .unavailable
+                }
+                await store.write(value)
+                return .available(value)
+            },
+            remote: .initial { Page(value: 1, next: Optional<Int>.none) } next: { cursor in
+                Issue.record("Unexpected fetch after reaching the end")
+                return Page(value: cursor, next: nil)
+            }
+        )
+        try await bucket.load()
+        #expect(!bucket.pagination.hasNextPage)
+        try await bucket.loadNext()
+        #expect(bucket.value == .available(1))
+        #expect(await store.value == 1)
+    }
+
     @Test("Nested pagination supports a seed, freshness and invalidation together")
     func seededNestedPages() async throws {
         nonisolated struct Feed: Equatable, Sendable {
@@ -149,6 +174,10 @@ struct LocalSourceTests {
         signal.yield(())
         #expect(await updates.next()?.value == .unavailable)
         #expect(!bucket.pagination.hasNextPage)
+        await #expect(throws: ContinuumError.self) { try await bucket.loadNext() }
+        try await bucket.load()
+        #expect(bucket.value == .available([1]))
+        #expect(bucket.pagination.hasNextPage)
         signal.finish()
     }
 

@@ -48,7 +48,7 @@ Endpoint-only actions and skipped edits leave active reads running. If an action
 
 Load a custom source to publish its snapshot before editing it. In-memory seeds publish at construction. Both an empty collection and an available `nil` payload are editable. A whole-snapshot edit returns `.available(snapshot)` to publish a snapshot or `.unavailable` to clear it.
 
-A clear also clears the bucket's load error. Rolling back an optimistic clear restores the prior snapshot and its error. A server-confirmed replacement after an optimistic clear restores the earlier load error and page cursor.
+Clearing a snapshot also clears the load error, remote validation time and page cursor. If an optimistic clear rolls back, the bucket restores all three along with the prior snapshot. If the server supplies a replacement, the bucket restores the same metadata alongside the new value. The original [freshness interval](loading.md#refresh-stale-snapshots) keeps running throughout the edit.
 
 ## Edit an indexed collection
 

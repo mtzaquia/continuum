@@ -33,12 +33,18 @@ import Observation
 public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: RemoteSourceKind>: Sendable {
     private typealias Fetch = RemoteSnapshot<Snapshot>.Fetch
 
+    // A full remote commit establishes validation and, for paginated buckets,
+    // a position. A missing next fetch means the last page was reached.
+    private struct RemoteCheckpoint {
+        let validatedAt: ContinuousClock.Instant
+        let next: Fetch?
+    }
+
     // Everything that must be restored together when an edit or reset fails.
     private struct Publication {
         var value: Availability<Snapshot> = .unavailable
         var loadFailure: LoadFailure?
-        var lastRemoteLoad: ContinuousClock.Instant?
-        var pagination: RemotePagination<Snapshot>?
+        var remote: RemoteCheckpoint?
         var hasUnpersistedConfirmation = false
     }
 
@@ -197,7 +203,7 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
                 localSources: 1,
                 writableSources: 1,
                 hasRemote: remoteSource != nil,
-                paginated: Remote.self == RemoteKind.Paginated.self,
+                paginated: Self.isPaginated,
                 invalidationSignals: local.invalidationSignal == nil ? 0 : 1,
                 staleAfter: remote?.staleAfter
             )
@@ -313,6 +319,7 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
     }
 
     private var hasRemoteSource: Bool { remoteSource != nil }
+    private static var isPaginated: Bool { Remote.self == RemoteKind.Paginated.self }
 
     /// Runs an operation in this bucket's mutation queue.
     ///
@@ -525,6 +532,8 @@ public extension Bucket where Remote == RemoteKind.None {
 public extension Bucket where Remote: RemoteLoadingKind {
     /// Loads the complete snapshot with an explicit source policy.
     ///
+    /// A local hit preserves the last remote validation time and page cursor.
+    /// A published miss clears both.
     /// A local read can publish during a remote snapshot fetch. It cannot
     /// replace a page's base, a newer snapshot or an unpersisted confirmation.
     /// A forced refresh joins a snapshot fetch and supersedes a page fetch.
@@ -544,7 +553,7 @@ public extension Bucket where Remote == RemoteKind.Paginated {
         access(keyPath: \.publication)
         return PaginationState(
             isLoadingNextPage: remoteLoad?.request == .nextPage,
-            hasNextPage: publication.pagination?.next != nil
+            hasNextPage: publication.remote?.next != nil
         )
     }
 
@@ -770,7 +779,7 @@ extension Bucket {
             publish(Publication(
                 value: snapshot,
                 loadFailure: previous.loadFailure,
-                pagination: previous.pagination,
+                remote: previous.remote,
                 hasUnpersistedConfirmation: true
             ))
         } else {
@@ -812,7 +821,7 @@ extension Bucket {
         }
 
         let freshness = snapshotFreshness
-        let validate = hasRemoteSource && freshness.requiresRemoteValidation
+        let validate = freshness.requiresRemoteValidation
         if validate { continuumDebug(.loadRequiresValidation(logIdentity, freshness: freshness)) }
 
         // A confirmed clear still owns the snapshot after a failed write.
@@ -876,7 +885,8 @@ extension Bucket {
                         continuumDebug(.cachedSnapshotPublished(logIdentity, count: countPublishedValues))
                     } else {
                         continuumDebug(.loadCompleted(
-                            logIdentity, origin: "local", count: countPublishedValues, hasNextPage: false
+                            logIdentity, origin: "local", count: countPublishedValues,
+                            hasNextPage: publication.remote?.next != nil
                         ))
                     }
                 } else if !refresh {
@@ -910,8 +920,8 @@ extension Bucket {
 
     private var snapshotFreshness: SnapshotFreshness {
         guard let staleAfter = remoteSource?.staleAfter else { return .unlimited }
-        guard let lastRemoteLoad = publication.lastRemoteLoad else { return .unvalidated(staleAfter: staleAfter) }
-        return .validated(age: lastRemoteLoad.duration(to: now()), staleAfter: staleAfter)
+        guard let remote = publication.remote else { return .unvalidated(staleAfter: staleAfter) }
+        return .validated(age: remote.validatedAt.duration(to: now()), staleAfter: staleAfter)
     }
 
     private func refreshSnapshot() -> RemoteLoad {
@@ -920,7 +930,7 @@ extension Bucket {
             return current
         }
         guard let remoteSource else { preconditionFailure("A remote load requires a remote source.") }
-        let load = startRemote(.snapshot, fetch: remoteSource.fetch)
+        let load = startRemote(fetch: remoteSource.fetch)
         if let localRead, localRead.automatic, localRead.refresh == nil {
             localRead.refresh = load
         }
@@ -928,10 +938,10 @@ extension Bucket {
     }
 
     private func startRemote(
-        _ request: RemoteRequest,
         fetch: @escaping Fetch,
-        base: Snapshot? = nil
+        continuing base: (snapshot: Snapshot, validatedAt: ContinuousClock.Instant)? = nil
     ) -> RemoteLoad {
+        let request: RemoteRequest = base == nil ? .snapshot : .nextPage
         supersedeRemote(replacement: request == .nextPage ? request.operation : "remote-load")
         let task = Task<Void, any Error> { [weak self] in
             try Task.checkCancellation()
@@ -945,12 +955,12 @@ extension Bucket {
                 if let persistence {
                     let write: LocalWrite<Snapshot> = switch request {
                     case .nextPage: .nextPage(response.snapshot)
-                    case .snapshot where response.pagination != nil: .initialPage(response.snapshot)
+                    case .snapshot where Self.isPaginated: .initialPage(response.snapshot)
                     case .snapshot: .replace(response.snapshot)
                     }
                     snapshot = try await persistence.persist(write).get()
                 } else if let base, let appendPage {
-                    snapshot = appendPage(base, response.snapshot)
+                    snapshot = appendPage(base.snapshot, response.snapshot)
                 } else {
                     snapshot = response.snapshot
                 }
@@ -958,17 +968,16 @@ extension Bucket {
                 if request == .snapshot { inputRevision.refresh &+= 1 }
                 publish(Publication(
                     value: .available(snapshot),
-                    lastRemoteLoad: request == .snapshot ? now() : publication.lastRemoteLoad,
-                    pagination: response.pagination
+                    remote: RemoteCheckpoint(validatedAt: base?.validatedAt ?? now(), next: response.next)
                 ))
                 switch request {
                 case .snapshot:
                     continuumDebug(.loadCompleted(
-                        logIdentity, origin: "remote", count: snapshotCount(snapshot), hasNextPage: response.pagination?.next != nil
+                        logIdentity, origin: "remote", count: snapshotCount(snapshot), hasNextPage: response.next != nil
                     ))
                 case .nextPage:
                     continuumDebug(.paginationCompleted(
-                        logIdentity, count: snapshotCount(snapshot), hasNextPage: response.pagination?.next != nil
+                        logIdentity, count: snapshotCount(snapshot), hasNextPage: response.next != nil
                     ))
                 }
             } catch {
@@ -1018,18 +1027,18 @@ private extension Bucket where Remote == RemoteKind.Paginated {
             return try await waitForLoad(current.task)
         }
 
-        guard let pages = publication.pagination, case .available(let establishedSnapshot) = value else {
+        guard let remote = publication.remote, case .available(let establishedSnapshot) = value else {
             throw ContinuumError.initialPageNotLoaded(namespace: logIdentity.namespace)
         }
 
-        guard let fetch = pages.next else {
+        guard let fetch = remote.next else {
             continuumDebug(.paginationExhausted(
                 logIdentity, count: snapshotCount(establishedSnapshot)
             ))
             return
         }
 
-        let load = startRemote(.nextPage, fetch: fetch, base: establishedSnapshot)
+        let load = startRemote(fetch: fetch, continuing: (establishedSnapshot, remote.validatedAt))
         try await waitForLoad(load.task)
     }
 }

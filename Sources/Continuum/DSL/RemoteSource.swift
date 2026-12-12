@@ -24,13 +24,7 @@ nonisolated struct RemoteSnapshot<Snapshot: Sendable>: Sendable {
     typealias Fetch = @Sendable () async throws -> Self
 
     let snapshot: Snapshot
-    let pagination: RemotePagination<Snapshot>?
-}
-
-// A missing checkpoint means no initial page. A checkpoint without a
-// continuation means the last page has been committed.
-nonisolated struct RemotePagination<Snapshot: Sendable>: Sendable {
-    let next: RemoteSnapshot<Snapshot>.Fetch?
+    let next: Fetch?
 }
 
 // A bucket keeps the fetch and its freshness policy together after the
@@ -85,7 +79,7 @@ nonisolated public struct RemoteSource<Snapshot: Sendable, Kind: RemoteLoadingKi
         _ load: @escaping @Sendable () async throws -> Snapshot
     ) -> Self where Kind == RemoteKind.Snapshot {
         Self(staleAfter: staleAfter) {
-            RemoteSnapshot(snapshot: try await load(), pagination: nil)
+            RemoteSnapshot(snapshot: try await load(), next: nil)
         }
     }
 
@@ -118,5 +112,5 @@ private nonisolated func remoteSnapshot<Snapshot: Sendable, Cursor: Sendable>(
     } else {
         next = nil
     }
-    return RemoteSnapshot(snapshot: page.value, pagination: RemotePagination(next: next))
+    return RemoteSnapshot(snapshot: page.value, next: next)
 }
