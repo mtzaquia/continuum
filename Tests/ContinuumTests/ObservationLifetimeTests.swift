@@ -6,7 +6,7 @@ import Testing
 struct ObservationLifetimeTests {
     @Test("Accessed partitions live until their owning bucket is released")
     func partitionRetention() {
-        var bucket: Partitioned<Int, DirectValueBucket<Int, RemoteKind.None>>? = Partitioned { _ in
+        var bucket: Partitioned<Int, ValueBucket<Int, Never, RemoteKind.None>>? = Partitioned { _ in
             ValueBucket(Int.self)
         }
         weak var selected = bucket?[42]
@@ -24,7 +24,7 @@ struct ObservationLifetimeTests {
             return ValueBucket(Int.self)
         }
         #expect(creations.isEmpty)
-        await withTaskGroup(of: DirectValueBucket<Int, RemoteKind.None>.self) { group in
+        await withTaskGroup(of: ValueBucket<Int, Never, RemoteKind.None>.self) { group in
             for _ in 0..<32 {
                 group.addTask { await partitions[1] }
             }
@@ -57,7 +57,7 @@ struct ObservationLifetimeTests {
 
     @Test("A slow consumer retains each result already emitted by observation")
     func slowConsumerBuffersResults() async throws {
-        let bucket = ValueBucket(Int.self, local: LocalSource.testStore { 1 })
+        let bucket = ValueBucket(Int.self, local: LocalSource.testStore { 1 }, mutate: writeValue)
         try await bucket.load()
         let (evaluated, acknowledgement) = AsyncStream<Int>.makeStream()
         let composition = Composition { Input(bucket) } transform: { value in
@@ -70,9 +70,9 @@ struct ObservationLifetimeTests {
         }
         var acknowledgements = evaluated.makeAsyncIterator()
         #expect(await acknowledgements.next() == 1)
-        try await bucket.put(2)
+        try await bucket.mutate(.available(2))
         #expect(await acknowledgements.next() == 2)
-        try await bucket.put(3)
+        try await bucket.mutate(.available(3))
         #expect(await acknowledgements.next() == 3)
 
         for expected in [2, 3] {

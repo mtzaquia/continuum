@@ -9,7 +9,7 @@ struct OperationOrderingTests {
         let source = OperationGate<Int>()
         let local = LocalSource<Int> { .available(await source.wait()) } persist: { $0 }
 
-        func checkCancellation(_ bucket: DirectValueBucket<Int, RemoteKind.Snapshot>) async {
+        func checkCancellation(_ bucket: ValueBucket<Int, Never, RemoteKind.Snapshot>) async {
             let caller = Task { try await bucket.load(using: policy) }
             await source.started()
             caller.cancel()
@@ -120,7 +120,7 @@ struct OperationOrderingTests {
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
             remote: RemoteSource { 1 },
-            mutate: Mutate { (_: Int) in
+            mutate: { (_: Int) in
                 if remoteFirst {
                     return .remote { requested.finish() } apply: { value, _ in .update(.available(value + 1)) }
                 }
@@ -152,7 +152,7 @@ struct OperationOrderingTests {
             let stored = min(proposed, 1)
             await disk.write(stored)
             return .available(stored)
-        }, mutate: Mutate { (_: Int) in
+        }, mutate: { (_: Int) in
             .remote { 5 } apply: { _, response in .update(.available(response)) }
         })
         await disk.write(0)
@@ -207,26 +207,27 @@ struct OperationOrderingTests {
     func failedResetDuringEdit(acknowledged: Bool) async throws {
         let disk = OrderedDisk()
         let endpoint = OperationGate<Void>()
-        let bucket = ValueBucket(Int.self, local: LocalSource.optionalFixture {
-            await disk.value
-        } persist: { snapshot in
-            if snapshot == nil { throw EditFailure.rejected }
-            await disk.write(snapshot)
-        })
-        await disk.write(9)
-        try await bucket.load()
-        await disk.write(8)
-        let edit = Task {
-            try await bucket.mutate { mutation in
-                if acknowledged {
-                    try await mutation.update { _ in .available(10) } remote: { .acknowledged }
-                }
-                try await mutation.update { _ in .available(12) } remote: {
+        let bucket = ValueBucket(
+            Int.self,
+            local: LocalSource.optionalFixture {
+                await disk.value
+            } persist: { snapshot in
+                if snapshot == nil { throw EditFailure.rejected }
+                await disk.write(snapshot)
+            },
+            mutate: { (value: Int) in
+                .update { _ in .available(value) } remote: {
+                    if value == 10 { return .acknowledged }
                     await endpoint.wait()
                     throw EditFailure.rejected
                 }
             }
-        }
+        )
+        await disk.write(9)
+        try await bucket.load()
+        await disk.write(8)
+        if acknowledged { try await bucket.mutate(10) }
+        let edit = Task { try await bucket.mutate(12) }
         await endpoint.started()
         #expect(bucket.value == .available(12))
         await #expect(throws: EditFailure.rejected) { try await bucket.reset() }
@@ -293,17 +294,18 @@ struct OperationOrderingTests {
         let bucket = ValueBucket(
             Int.self,
             local: LocalSource.optionalFixture { 0 } persist: { await disk.write($0) },
-            remote: RemoteSource { await disk.value ?? -1 }
-        )
-        try await bucket.load()
-        let mutation = Task {
-            try await bucket.mutate { mutation in
-                try await mutation.update { _ in .available(4) } remote: {
+            remote: RemoteSource { await disk.value ?? -1 },
+            mutate: { (value: Int) in
+                .update { _ in .available(value) } remote: {
                     let response = await gate.wait()
                     try Task.checkCancellation()
                     return .updated(.available(response))
                 }
             }
+        )
+        try await bucket.load()
+        let mutation = Task {
+            try await bucket.mutate(4)
         }
         await gate.started()
         let refresh = Task {
@@ -328,7 +330,7 @@ struct OperationOrderingTests {
             id: \Int.self,
             local: .inMemory(initialValue: plan == .declinedEdit ? .available([1]) : .unavailable),
             remote: RemoteSource { await source.wait() },
-            mutate: Mutate { (plan: NonEditingPlan) in
+            mutate: { (plan: NonEditingPlan) in
                 switch plan {
                 case .endpointOnly:
                     .remote {}
@@ -374,7 +376,7 @@ struct OperationOrderingTests {
             Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: RemoteSource { await source.wait() },
-            mutate: Mutate { (_: Int) in
+            mutate: { (_: Int) in
                 .remote { await endpoint.wait() } apply: { snapshot, response in
                     .update(.available(snapshot + response))
                 }
@@ -405,27 +407,31 @@ struct OperationOrderingTests {
 
     @Test("A failed edit restores the snapshot that loaded before the edit began")
     func rollbackKeepsSnapshotPublishedDuringMutation() async throws {
+        enum Edit: Sendable { case wait, increment }
         let source = OperationGate<Int>()
         let endpoint = OperationGate<Void>()
         let disk = OrderedDisk()
         let bucket = ValueBucket(
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
-            remote: RemoteSource { await source.wait() }
+            remote: RemoteSource { await source.wait() },
+            mutate: { (edit: Edit) in
+                switch edit {
+                case .wait: .remote { await endpoint.wait() }
+                case .increment: .update { .available($0 + 1) } remote: { throw EditFailure.rejected }
+                }
+            }
         )
         let load = Task { try await bucket.load(using: .remote) }
         await source.started()
-        let mutation = Task {
-            try await bucket.mutate { mutation in
-                await endpoint.wait()
-                try await mutation.update { .available($0 + 1) } remote: { throw EditFailure.rejected }
-            }
-        }
+        let first = Task { try await bucket.mutate(.wait) }
         await endpoint.started()
+        let mutation = Task { try await bucket.mutate(.increment) }
         await source.finish(2)
         try await load.value
         #expect(bucket.value == .available(2))
         await endpoint.finish(())
+        _ = try await first.value
 
         await #expect(throws: EditFailure.rejected) { try await mutation.value }
         #expect(bucket.value == .available(2))
@@ -438,7 +444,10 @@ struct OperationOrderingTests {
         let oldSource = OperationGate<Int>()
         let source = SessionSource(old: oldSource)
         let bucket = ValueBucket(
-            Int.self, local: .inMemory(initialValue: .available(9)), remote: RemoteSource { await source.load() }
+            Int.self, local: .inMemory(initialValue: .available(9)), remote: RemoteSource { await source.load() },
+            mutate: { (value: Int) in
+                .update { _ in .available(value) }
+            }
         )
         let old = Task { try await bucket.load(using: .remote) }
         await oldSource.started()
@@ -446,9 +455,7 @@ struct OperationOrderingTests {
         if reset {
             try await bucket.reset()
         } else {
-            try await bucket.mutate { mutation in
-                try await mutation.update { _ in .available(12) }
-            }
+            try await bucket.mutate(12)
             #expect(bucket.value == .available(12))
         }
         await source.switchSession()
@@ -464,19 +471,23 @@ struct OperationOrderingTests {
     func resetDiscardsQueuedMutations() async throws {
         let endpoint = OperationGate<Void>()
         let (queued, requested) = AsyncStream<Void>.makeStream()
-        let bucket = ValueBucket(Int.self)
         var startedQueuedMutation = false
-
-        let running = Task {
-            try await bucket.mutate { _ in
+        let bucket = ValueBucket(Int.self, mutate: { (queued: Bool) in
+            if queued {
+                startedQueuedMutation = true
+                return .noChange
+            }
+            return .remote {
                 await endpoint.wait()
                 try Task.checkCancellation()
             }
-        }
+        })
+
+        let running = Task { try await bucket.mutate(false) }
         await endpoint.started()
         let pending = Task {
             requested.yield(())
-            try await bucket.mutate { _ in startedQueuedMutation = true }
+            return try await bucket.mutate(true)
         }
         var requests = queued.makeAsyncIterator()
         _ = await requests.next()
@@ -495,17 +506,18 @@ struct OperationOrderingTests {
         let bucket = ValueBucket(
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
-            remote: RemoteSource { 9 }
-        )
-        try await bucket.load()
-        let mutation = Task {
-            try await bucket.mutate { mutation in
-                try await mutation.update { _ in .available(4) } remote: {
+            remote: RemoteSource { 9 },
+            mutate: { (value: Int) in
+                .update { _ in .available(value) } remote: {
                     _ = await gate.wait()
                     try Task.checkCancellation()
                     return .updated(.available(2))
                 }
             }
+        )
+        try await bucket.load()
+        let mutation = Task {
+            try await bucket.mutate(4)
         }
         await gate.started()
         mutation.cancel()
@@ -527,19 +539,20 @@ struct OperationOrderingTests {
             } nextPage: { (_: Int) in
                 await pageEntered.finish(())
                 return Page(values: [3], next: Optional<Int>.none)
-            }
-        )
-        try await bucket.load()
-        let mutation = Task {
-            try await bucket.mutate { mutation in
-                try await mutation.update { items in
+            },
+            mutate: { (item: Int) in
+                .update { items in
                     var items = items
-                    items.updateOrAppend(2)
+                    items.updateOrAppend(item)
                     return .available(items)
                 } remote: {
                     .updated(.available(.init(uniqueElements: [1, await gate.wait()], id: \Int.self)))
                 }
             }
+        )
+        try await bucket.load()
+        let mutation = Task {
+            try await bucket.mutate(2)
         }
         await gate.started()
         let page = Task { try await bucket.loadNext() }
@@ -557,34 +570,45 @@ struct OperationOrderingTests {
     func queuedMutationFollowsRollback() async throws {
         let gate = OperationGate<Void>()
         let disk = OrderedDisk()
+        enum Edit: Sendable { case first, second }
+        var planned: [Edit] = []
         let bucket = ValueBucket(
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
-            remote: RemoteSource { 9 }
+            remote: RemoteSource { 9 },
+            mutate: { (edit: Edit) in
+                planned.append(edit)
+                return switch edit {
+                case .first:
+                    .update { _ in .available(4) } remote: {
+                        await gate.wait()
+                        try Task.checkCancellation()
+                        return .updated(.available(4))
+                    }
+                case .second:
+                    .update { current in
+                        #expect(current == 9)
+                        return .available(5)
+                    } remote: {
+                        .updated(.available(5))
+                    }
+                }
+            }
         )
         try await bucket.load()
         let first = Task {
-            try await bucket.mutate { mutation in
-                try await mutation.update { _ in .available(4) } remote: {
-                    await gate.wait()
-                    try Task.checkCancellation()
-                    return .updated(.available(4))
-                }
-            }
+            try await bucket.mutate(.first)
         }
         await gate.started()
         let second = Task {
-            try await bucket.mutate { mutation in
-                try await mutation.update { _ in .available(5) } remote: {
-                    .updated(.available(5))
-                }
-            }
+            try await bucket.mutate(.second)
         }
         first.cancel()
         await gate.finish(())
         await #expect(throws: CancellationError.self) { try await first.value }
         _ = try await second.value
         #expect(bucket.value == .available(5))
+        #expect(planned == [.first, .second])
         #expect(await disk.writes == [9, 4, 9, 5, 5])
     }
 
@@ -618,15 +642,16 @@ struct OperationOrderingTests {
         let bucket = ValueBucket(
             Int.self,
             local: LocalSource.testStore { 0 },
-            remote: RemoteSource { 9 }
-        )
-        try await bucket.load()
-        let mutation = Task {
-            try await bucket.mutate { mutation in
-                try await mutation.update { _ in .available(4) } remote: {
+            remote: RemoteSource { 9 },
+            mutate: { (value: Int) in
+                .update { _ in .available(value) } remote: {
                     .updated(.available(await gate.wait()))
                 }
             }
+        )
+        try await bucket.load()
+        let mutation = Task {
+            try await bucket.mutate(4)
         }
         await gate.started()
         let refresh = Task { try await bucket.load(using: .remote) }
@@ -793,7 +818,7 @@ private actor OrderedDisk {
     }
 }
 
-private actor OperationGate<Value: Sendable> {
+actor OperationGate<Value: Sendable> {
     private var pending: CheckedContinuation<Value, Never>?
     private var ready: [CheckedContinuation<Void, Never>] = []
     private(set) var isFinished = false

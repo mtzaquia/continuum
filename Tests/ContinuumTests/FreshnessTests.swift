@@ -89,7 +89,7 @@ struct FreshnessTests {
     func relationshipRootFreshness() async throws {
         let time = TestTime()
         let service = Service()
-        let root: DirectValueBucket<[Int], RemoteKind.Snapshot> = ValueBucket(
+        let root: ValueBucket<[Int], Never, RemoteKind.Snapshot> = ValueBucket(
             [Int].self,
             staleAfter: .seconds(10),
             remote: RemoteSource { [try await service.load()] }
@@ -158,9 +158,9 @@ struct FreshnessTests {
         #expect(local.latest.value == .available(7))
         try await local.load()
         #expect(local.latest.value == .available(7))
-        let memory = ValueBucket(Int.self, local: LocalSource.testStore { 0 })
+        let memory = ValueBucket(Int.self, local: LocalSource.testStore { 0 }, mutate: writeValue)
         try await memory.load()
-        try await memory.put(9)
+        try await memory.mutate(.available(9))
         try await memory.load()
         #expect(memory.latest.value == .available(9))
     }
@@ -387,19 +387,20 @@ struct FreshnessTests {
     func partialUpdates() async throws {
         let time = TestTime()
         let service = Service()
-        let bucket: DirectIndexedBucket<Int, Int, RemoteKind.Forward> = IndexedBucket(
+        let bucket: IndexedBucket<Int, Int, ItemEdit<Int, Int>, RemoteKind.Forward> = IndexedBucket(
             id: \Int.self,
             staleAfter: .seconds(10),
             remote: RemoteSource {
                 Page(values: [try await service.load()], next: 1)
-            } nextPage: { (_: Int) in Page(values: [2], next: Optional<Int>.none) }
+            } nextPage: { (_: Int) in Page(values: [2], next: Optional<Int>.none) },
+            mutate: editItems
         )
         bucket.now = { time.instant }
         try await bucket.load()
         time.advance(by: .seconds(2))
-        try await bucket.put(3)
+        try await bucket.mutate(.put(3))
         time.advance(by: .seconds(2))
-        try await bucket.delete(3)
+        try await bucket.mutate(.delete(3))
         time.advance(by: .seconds(4))
         try await bucket.loadNext()
         #expect(bucket.latest.value == .available([1, 2]))
@@ -414,15 +415,19 @@ struct FreshnessTests {
         let time = TestTime()
         let gate = RemoteGate()
         let service = Service()
-        let bucket = makePartition(time: time, remote: RemoteSource { try await service.load() })
-        try await bucket.load()
-        time.advance(by: .seconds(10))
-        let mutation = Task {
-            try await bucket.mutate { mutation in
-                try await mutation.update { _ in .available(7) } remote: {
+        let bucket = ValueBucket(
+            Int.self, staleAfter: .seconds(10), remote: RemoteSource { try await service.load() },
+            mutate: { (value: Int) in
+                .update { _ in .available(value) } remote: {
                     .updated(.available(try await gate.load()))
                 }
             }
+        )
+        bucket.now = { time.instant }
+        try await bucket.load()
+        time.advance(by: .seconds(10))
+        let mutation = Task {
+            try await bucket.mutate(7)
         }
         await until { gate.pending != nil }
         let cached = Task { try await bucket.load() }
@@ -438,7 +443,7 @@ struct FreshnessTests {
         staleAfter: Duration? = .seconds(10),
         local: LocalSource<Int> = .inMemory(),
         remote: RemoteSource<Int, RemoteKind.Snapshot>
-    ) -> DirectValueBucket<Int, RemoteKind.Snapshot> {
+    ) -> ValueBucket<Int, Never, RemoteKind.Snapshot> {
         let bucket = ValueBucket(
             Int.self,
             staleAfter: staleAfter,

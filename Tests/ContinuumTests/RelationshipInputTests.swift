@@ -81,7 +81,7 @@ struct RelationshipInputTests {
 
     @Test("An observed root evicts removed IDs and resolves them again when reintroduced")
     func evictsRemovedIDs() async throws {
-        let posts = ValueBucket([Int].self, local: .inMemory(initialValue: .available([1, 2])))
+        let posts = ValueBucket([Int].self, local: .inMemory(initialValue: .available([1, 2])), mutate: { (ids: [Int]) in .update { _ in .available(ids) } })
         var calls: [Int] = []
         let screen = Composition {
             Input(posts, loads: false).resolving(\.self) { id in
@@ -92,9 +92,9 @@ struct RelationshipInputTests {
 
         await screen.load()
         #expect(screen.latest.value == .available([1, 2]))
-        try await posts.mutate { try await $0.update { _ in .available([2]) } }
+        try await posts.mutate([2])
         await waitUntil { screen.latest.value == .available([2]) }
-        try await posts.mutate { try await $0.update { _ in .available([1, 2]) } }
+        try await posts.mutate([1, 2])
         await screen.load()
         #expect(screen.latest.value == .available([1, 2]))
         #expect(calls.sorted() == [1, 1, 2])
@@ -176,7 +176,10 @@ struct RelationshipInputTests {
         let lookups = EntryLookups()
         let authors = IndexedBucket(
             id: \Author.id,
-            local: .inMemory(initialValue: .available([Author(id: 1, name: "Local")]))
+            local: .inMemory(initialValue: .available([Author(id: 1, name: "Local")])),
+            mutate: { (author: Author) in
+                .update { _ in .available([author]) }
+            }
         )
         let roots = RootLoads()
         let posts = ValueBucket(
@@ -217,9 +220,7 @@ struct RelationshipInputTests {
         #expect(authors.values.map(\.id) == [1])
         #expect(snapshot(screen.latest) == 7)
 
-        try await authors.mutate { mutation in
-            try await mutation.update { _ in .available([Author(id: 1, name: "Edited")]) }
-        }
+        try await authors.mutate(Author(id: 1, name: "Edited"))
         await child.load()
         #expect(snapshot(child.latest)?.related[1]?.name == "Local")
         try await authors.reset()
@@ -288,7 +289,10 @@ struct RelationshipInputTests {
         let pages = RootLoads()
         let authors = IndexedBucket(
             id: \Author.id,
-            local: .inMemory(initialValue: .available([Author(id: 1, name: "Local")]))
+            local: .inMemory(initialValue: .available([Author(id: 1, name: "Local")])),
+            mutate: { (author: Author) in
+                .update { _ in .available([author]) }
+            }
         )
         let posts = ValueBucket(
             [Post].self,
@@ -319,9 +323,7 @@ struct RelationshipInputTests {
         #expect(authors.error == nil)
         #expect(!posts.pagination.hasNextPage)
 
-        try await authors.mutate { mutation in
-            try await mutation.update { _ in .available([Author(id: 1, name: "Edited")]) }
-        }
+        try await authors.mutate(Author(id: 1, name: "Edited"))
         let retry = Task { await screen.load() }
         await lookups.waitForCalls(3)
         #expect(screen.error != nil)

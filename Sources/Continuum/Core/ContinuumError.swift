@@ -30,14 +30,9 @@ public enum ContinuumError: LocalizedError, Sendable {
     /// The paginated bucket has not loaded its initial remote page.
     case initialPageNotLoaded(namespace: String)
 
-    /// Snapshot edits in the same mutation must run sequentially.
-    case concurrentMutationEdit
-
     /// A caller-facing description of the error.
     public var errorDescription: String? {
         switch self {
-        case .concurrentMutationEdit:
-            "Snapshot edits in a bucket mutation must run sequentially."
         case .inconsistentStoredAvailability(let namespace):
             "The local write returned unexpected availability for bucket \(namespace.debugDescription)."
         case .initialPageNotLoaded(let namespace):

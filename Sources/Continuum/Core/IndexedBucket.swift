@@ -61,20 +61,23 @@ public final class IndexedBucket<
     ///
     /// Duplicate IDs retain their first position and take the latest item.
     /// The optional name labels errors and diagnostics.
+    /// Omitting `mutate:` sets the operation type to `Never`.
     public convenience init(
         id: KeyPath<Item, ID> & Sendable,
         name: String? = nil,
         local: LocalSource<[Item]> = .inMemory()
-    ) where Remote == RemoteKind.None, Operation == MutationAction<IdentifiedArray<ID, Item>> {
-        self.init(id: id, name: name, local: local, mutate: .direct)
+    ) where Remote == RemoteKind.None, Operation == Never {
+        self.init(id: id, name: name, local: local, mutate: { (never: Never) in never })
     }
 
     /// Creates the bucket with a typed mutation handler.
+    ///
+    /// The handler returns one ``MutationPlan`` per operation, in queue order.
     public convenience init(
         id: KeyPath<Item, ID> & Sendable,
         name: String? = nil,
         local: LocalSource<[Item]> = .inMemory(),
-        mutate: Mutate<Operation, IdentifiedArray<ID, Item>>
+        mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<IdentifiedArray<ID, Item>>
     ) where Remote == RemoteKind.None {
         self.init(id: id, name: name, staleAfter: nil, local: local, fetch: nil, mutate: mutate)
     }
@@ -84,24 +87,27 @@ public final class IndexedBucket<
     /// Duplicate IDs retain their first position and take the latest item.
     /// Set `staleAfter` to a nonnegative duration for automatic validation.
     /// The optional name labels errors and diagnostics.
+    /// Omitting `mutate:` sets the operation type to `Never`.
     public convenience init(
         id: KeyPath<Item, ID> & Sendable,
         name: String? = nil,
         staleAfter: Duration? = nil,
         local: LocalSource<[Item]> = .inMemory(),
         remote: RemoteSource<[Item], Remote>
-    ) where Remote: RemoteLoadingKind, Operation == MutationAction<IdentifiedArray<ID, Item>> {
-        self.init(id: id, name: name, staleAfter: staleAfter, local: local, remote: remote, mutate: .direct)
+    ) where Remote: RemoteLoadingKind, Operation == Never {
+        self.init(id: id, name: name, staleAfter: staleAfter, local: local, remote: remote, mutate: { (never: Never) in never })
     }
 
     /// Creates the bucket with a typed mutation handler.
+    ///
+    /// The handler returns one ``MutationPlan`` per operation, in queue order.
     public convenience init(
         id: KeyPath<Item, ID> & Sendable,
         name: String? = nil,
         staleAfter: Duration? = nil,
         local: LocalSource<[Item]> = .inMemory(),
         remote: RemoteSource<[Item], Remote>,
-        mutate: Mutate<Operation, IdentifiedArray<ID, Item>>
+        mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<IdentifiedArray<ID, Item>>
     ) where Remote: RemoteLoadingKind {
         self.init(
             id: id, name: name, staleAfter: staleAfter, local: local,
@@ -115,7 +121,7 @@ public final class IndexedBucket<
         staleAfter: Duration?,
         local: LocalSource<[Item]>,
         fetch: RemotePageLinks<[Item]>.Fetch?,
-        mutate: Mutate<Operation, IdentifiedArray<ID, Item>>
+        mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<IdentifiedArray<ID, Item>>
     ) {
         itemCache = ItemCache(id: id)
         super.init(
@@ -184,13 +190,9 @@ public extension IndexedBucket {
     }
 }
 
-/// An indexed bucket that accepts mutation closures directly.
-public typealias DirectIndexedBucket<ID: Hashable & Sendable, Item: Sendable, Remote: RemoteSourceKind> =
-    IndexedBucket<ID, Item, MutationAction<IdentifiedArray<ID, Item>>, Remote>
-
 /// A collection bucket whose index type is `Value.ID`.
 public typealias IdentifiedBucket<Value: Identifiable & Sendable, Remote: RemoteSourceKind> =
-    DirectIndexedBucket<Value.ID, Value, Remote> where Value.ID: Hashable & Sendable
+    IndexedBucket<Value.ID, Value, Never, Remote> where Value.ID: Hashable & Sendable
 
 /// A collection bucket with a typed mutation operation and `Value.ID` as its index.
 public typealias MutableIdentifiedBucket<

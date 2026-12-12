@@ -36,20 +36,23 @@ public final class ValueBucket<Value: Sendable, Operation: Sendable, Remote: Rem
     /// Creates a single-value bucket backed by local data.
     ///
     /// The optional name labels errors and diagnostics.
+    /// Omitting `mutate:` sets the operation type to `Never`.
     public convenience init(
         _ type: Value.Type = Value.self,
         name: String? = nil,
         local: LocalSource<Value> = .inMemory()
-    ) where Remote == RemoteKind.None, Operation == MutationAction<Value> {
-        self.init(type, name: name, local: local, mutate: .direct)
+    ) where Remote == RemoteKind.None, Operation == Never {
+        self.init(type, name: name, local: local, mutate: { (never: Never) in never })
     }
 
     /// Creates the bucket with a typed mutation handler.
+    ///
+    /// The handler returns one ``MutationPlan`` per operation, in queue order.
     public init(
         _ type: Value.Type = Value.self,
         name: String? = nil,
         local: LocalSource<Value> = .inMemory(),
-        mutate: Mutate<Operation, Value>
+        mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Value>
     ) where Remote == RemoteKind.None {
         super.init(
             editing: { $0 }, storing: { $0 }, normalize: { $0 }, count: { _ in 1 },
@@ -61,24 +64,27 @@ public final class ValueBucket<Value: Sendable, Operation: Sendable, Remote: Rem
     ///
     /// Set `staleAfter` to a nonnegative duration for automatic validation.
     /// The optional name labels errors and diagnostics.
+    /// Omitting `mutate:` sets the operation type to `Never`.
     public convenience init(
         _ type: Value.Type = Value.self,
         name: String? = nil,
         staleAfter: Duration? = nil,
         local: LocalSource<Value> = .inMemory(),
         remote: RemoteSource<Value, Remote>
-    ) where Remote: RemoteLoadingKind, Operation == MutationAction<Value> {
-        self.init(type, name: name, staleAfter: staleAfter, local: local, remote: remote, mutate: .direct)
+    ) where Remote: RemoteLoadingKind, Operation == Never {
+        self.init(type, name: name, staleAfter: staleAfter, local: local, remote: remote, mutate: { (never: Never) in never })
     }
 
     /// Creates the bucket with a typed mutation handler.
+    ///
+    /// The handler returns one ``MutationPlan`` per operation, in queue order.
     public init(
         _ type: Value.Type = Value.self,
         name: String? = nil,
         staleAfter: Duration? = nil,
         local: LocalSource<Value> = .inMemory(),
         remote: RemoteSource<Value, Remote>,
-        mutate: Mutate<Operation, Value>
+        mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Value>
     ) where Remote: RemoteLoadingKind {
         super.init(
             editing: { $0 }, storing: { $0 }, normalize: { $0 }, count: { _ in 1 },
@@ -86,7 +92,3 @@ public final class ValueBucket<Value: Sendable, Operation: Sendable, Remote: Rem
         )
     }
 }
-
-/// A value bucket that accepts mutation closures directly.
-public typealias DirectValueBucket<Value: Sendable, Remote: RemoteSourceKind> =
-    ValueBucket<Value, MutationAction<Value>, Remote>

@@ -1,5 +1,37 @@
 # Mutate a bucket snapshot
 
+## Declare a typed handler
+
+Pass a synchronous, nonthrowing closure to `mutate:` when creating a bucket. Call `bucket.mutate(operation)` to submit a typed operation. When it reaches the front of the queue, the bucket calls the handler once and executes the single `MutationPlan` it returns. Put asynchronous or throwing work in the plan's closures.
+
+```swift
+enum PostEdit: Sendable {
+  case rename(Post.ID, title: String)
+}
+
+let posts = IndexedBucket(
+  id: \Post.id,
+  remote: RemoteSource { try await client.posts() },
+  mutate: { (edit: PostEdit) in
+    switch edit {
+    case let .rename(id, title):
+      return .update(id: id) { post in
+        post.renamed(to: title)
+      } remote: {
+        .updated(try await client.renamePost(id: id, title: title))
+      }
+    }
+  }
+)
+
+try await posts.load()
+try await posts.mutate(.rename(postID, title: "Draft"))
+```
+
+When an edit runs, Continuum shows it immediately, then adopts the local write result before calling `remote:`. An edit or storage failure throws before the endpoint starts. Return `.acknowledged` to keep the stored result or `.updated(value)` to publish the confirmed value and attempt a second write. Entry confirmations apply to the stored collection, preserving any changes the store made to other members. For whole-snapshot edits, pass the snapshot's availability to `.updated`.
+
+An indexed edit that assigns a new ID keeps the edited entry's position. If the destination ID already exists, that entry keeps its position and takes the replacement value, and Continuum removes the old ID. The same rules apply to remote-first edits.
+
 ## Choose a plan
 
 | Plan | Local input | When the local input is missing |
@@ -20,58 +52,32 @@ A clear also clears the bucket's load error. Rolling back an optimistic clear re
 
 ## Edit an indexed collection
 
-A value bucket passes its value directly to the edit. An indexed bucket passes an `IdentifiedArray<ID, Item>` with the bucket's ID key path. This applies to `mutation.snapshot`, whole-collection edits, and remote responses that replace a whole collection. Local sources, remote sources, `bucket.latest`, and composition inputs continue to use `[Item]`.
+A value bucket passes its value directly to the edit. An indexed bucket passes an `IdentifiedArray<ID, Item>` with the bucket's ID key path. Whole-collection edits and their remote replacements use that same collection type. Local sources, remote sources, `bucket.latest`, and composition inputs continue to use `[Item]`.
 
 ```swift
-try await favorites.mutate { mutation in
-  try await mutation.update { items in
-    var items = items
-    items.updateOrAppend(post)
-    return .available(items)
-  }
-}
-```
-
-To remove an entry, call `items.remove(id: postID)` on the editable copy. For a replacement array returned by a service, use `IdentifiedArray(posts, id: \Post.id, uniquingIDsWith: { _, latest in latest })` to keep the last value for each ID. Use `update(id:)` when the edit itself changes an ID.
-
-## Declare a typed handler
-
-A `Mutate` handler maps an operation to a `MutationPlan` at the front of the mutation queue. The handler is synchronous and nonthrowing. Put asynchronous or throwing work in the plan's closures.
-
-```swift
-enum PostEdit: Sendable {
-  case rename(Post.ID, title: String)
-}
-
-let posts = IndexedBucket(
+let favorites = IndexedBucket(
   id: \Post.id,
-  remote: RemoteSource { try await client.posts() },
-  mutate: Mutate { (edit: PostEdit) in
-    switch edit {
-    case let .rename(id, title):
-      return .update(id: id) { post in
-        post.renamed(to: title)
-      } remote: {
-        .updated(try await client.renamePost(id: id, title: title))
-      }
+  local: .inMemory(initialValue: .available([])),
+  mutate: { (post: Post) in
+    .update { items in
+      var items = items
+      items.updateOrAppend(post)
+      return .available(items)
     }
   }
 )
 
-try await posts.load()
-try await posts.mutate(.rename(postID, title: "Draft"))
+try await favorites.mutate(post)
 ```
 
-When an edit runs, Continuum shows it immediately, then adopts the local write result before calling `remote:`. An edit or storage failure throws before the endpoint starts. Return `.acknowledged` to keep the stored result or `.updated(value)` to publish the confirmed value and attempt a second write. Entry confirmations apply to the stored collection, preserving any changes the store made to other members. For whole-snapshot edits, pass the snapshot's availability to `.updated`.
-
-An indexed edit that assigns a new ID keeps the edited entry's position. If the destination ID already exists, that entry keeps its position and takes the replacement value, and Continuum removes the old ID. The same rules apply to remote-first edits.
+To remove an entry, call `items.remove(id: postID)` on the editable copy. For a replacement array returned by a service, use `IdentifiedArray(posts, id: \Post.id, uniquingIDsWith: { _, latest in latest })` to keep the last value for each ID. Use `update(id:)` when the edit itself changes an ID.
 
 ## Apply a remote response
 
 Use `.remote { … } apply: { … }` to run a service action first and edit the snapshot after it succeeds. For an indexed edit, pass the target ID to `.remote(id:)`.
 
 ```swift
-Mutate { (edit: PostEdit) in
+let rename: @MainActor @Sendable (PostEdit) -> MutationPlan<IdentifiedArray<Post.ID, Post>> = { edit in
   switch edit {
   case let .rename(id, title):
     return .remote(id: id) {
@@ -93,23 +99,13 @@ Mutate { (edit: PostEdit) in
 | Indexed by `Identifiable.id` | `MutableIdentifiedBucket<Value, Operation, Remote>` | `Partitioned<Partition, MutableIdentifiedBucket<Value, Operation, Remote>>` |
 | Custom index | `IndexedBucket<ID, Value, Operation, Remote>` | `Partitioned<Partition, IndexedBucket<ID, Value, Operation, Remote>>` |
 
-Swift infers the snapshot type for an inline handler. When declaring one separately, use `Mutate<Operation, Value>` for a single value or `Mutate<PostEdit, IdentifiedArray<Post.ID, Post>>` for the indexed example above. The same snapshot type goes into `MutationPlan<Snapshot>`, `Mutation<Snapshot>`, and `MutationAction<Snapshot>`.
+Swift infers the snapshot type for an inline handler. A separate handler can be a function or closure returning `MutationPlan<Value>` for a value bucket or `MutationPlan<IdentifiedArray<ID, Item>>` for an indexed bucket. Pass it as `mutate: rename`.
 
-The bucket's [remote configuration](loading.md#configure-sources) determines which loading operations it exposes.
+Omitting `mutate:` infers `Never` for `Operation`, so callers cannot submit edits. The bucket's [remote configuration](loading.md#configure-sources) independently determines which loading operations it exposes.
 
-## Supply a mutation closure at the call site
+## Group changes into one edit
 
-A bucket without a typed handler accepts a closure through the same method.
-
-```swift
-try await favorites.mutate { mutation in
-  try await mutation.update { posts in
-    .available(posts.filter { $0.id != postID })
-  }
-}
-```
-
-Use the mutation handle during its invocation and await edits sequentially. Rollback returns to the last acknowledged or confirmed edit in the handler, or to the snapshot before the first edit.
+To change several entries together, make all the changes in one `.update` closure and return one collection. For independent changes, submit separate operations. Each operation has its own result and rollback point. A failed operation leaves an earlier acknowledged edit intact.
 
 ## Handle mutation results
 

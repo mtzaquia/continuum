@@ -16,20 +16,20 @@ The same applies when the local read starts first. Once the remote has reserved 
 | `.local` | Joins a local read or starts one. Can run during a snapshot fetch. Waits for mutations, resets and commits. |
 | `.remote` | Joins a snapshot fetch, supersedes a page fetch and leaves a local read running. Waits for mutations, resets and commits. A forced refresh requested during a commit starts a new fetch afterward. |
 | `loadNext()` and `loadPrevious()` | Wait for mutations, resets and initial loading. Requests in the same direction share work through publication. An opposite request with a destination supersedes a fetch. During a commit it waits and uses the resulting cursor. |
-| `mutate(_:)` | Waits for prior mutations. Active reads continue until the first snapshot edit. An edit waits for an active commit before reading its input, including when a remote-first endpoint finishes during the write. |
+| `mutate(_:)` | Waits for prior mutations. Active reads continue until the plan edits the snapshot. An edit waits for an active commit before reading its input, including when a remote-first endpoint finishes during the write. |
 | `reset()` | Waits for an active commit, then clears the publication, revokes ownership and cancels reads and queued mutations. An endpoint already running can return to its caller, while any late edit loses ownership of the snapshot. |
 
 ## Finish persistence in order
 
 Local I/O is serialized across suspension points. A page write captures the prior stored snapshot and attempts to restore it if the write fails. A forced snapshot refresh skips local reads. If another refresh arrives during its commit, each caller receives the outcome of its own refresh. [Commit ordering](persistence.md#commit-ordering)
 
-Source closures and mutation handlers must return or throw for queued work to advance. Awaiting another queued operation on the same bucket from one of those closures can deadlock.
+Source closures and the closures in a mutation plan must finish for queued work to advance. Awaiting another queued operation on the same bucket from one of those closures can deadlock.
 
 ## Understand cancellation
 
 Cancelling a caller leaves shared snapshot and page loads running. Once the shared load settles, the cancelled caller throws `CancellationError`.
 
-Joined callers receive the same result or error. If another operation supersedes their work, every caller of the superseded operation receives `CancellationError`. A late response cannot publish a value or error. Reset and the first actual mutation edit cancel both active reads.
+Joined callers receive the same result or error. If another operation supersedes their work, every caller of the superseded operation receives `CancellationError`. A late response cannot publish a value or error. Resetting or editing the snapshot cancels both active reads.
 
 Cancelling a mutation rolls back unconfirmed edits while the mutation owns the snapshot. A failed or cancelled reset that interrupts an optimistic edit restores the last committed publication and attempts to restore its corresponding stored value. Acknowledged and confirmed edits survive that rollback. An endpoint already in progress can still produce a server side effect. Refresh explicitly if its late response might have changed server state.
 

@@ -15,7 +15,16 @@ enum Failure: Error { case test, edit }
 struct IntegrationTests {
     @MainActor @Test func directBucketBinding() async throws {
         let remote = FirstSnapshot()
-        let bucket = ValueBucket(Int.self, remote: RemoteSource { try await remote.load() })
+        let (failureGate, allowFailure) = AsyncStream<Void>.makeStream()
+        let bucket = ValueBucket(
+            Int.self, remote: RemoteSource { try await remote.load() },
+            mutate: { (value: Int) in
+                .update { _ in .available(value) } remote: {
+                    for await _ in failureGate {}
+                    throw Failure.edit
+                }
+            }
+        )
         let model = Consumer(bucket) { _ = try? await bucket.load(using: .remote) }
         let data = model.data
         var received = model.updates.makeAsyncIterator()
@@ -38,14 +47,8 @@ struct IntegrationTests {
         #expect(bucket.value == .available(7))
         #expect(bucket.error is Failure)
 
-        let (failureGate, allowFailure) = AsyncStream<Void>.makeStream()
         let edit = Task {
-            try await bucket.mutate { mutation in
-                try await mutation.update { _ in .available(8) } remote: {
-                    for await _ in failureGate {}
-                    throw Failure.edit
-                }
-            }
+            try await bucket.mutate(8)
         }
         if case .available(8)? = (await received.next())?.value {} else {
             Issue.record("Expected Ensemble to receive the optimistic value")

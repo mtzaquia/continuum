@@ -80,7 +80,7 @@ final class DemoCatalog {
                 let page = try await remote.products(after: cursor)
                 return Page(values: page.values, next: page.next)
             },
-            mutate: Mutate { (operation: CatalogMutation) in
+            mutate: { (operation: CatalogMutation) in
                 switch operation {
                 case .store(let product):
                     return .update { items in

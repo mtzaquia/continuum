@@ -53,7 +53,9 @@ struct BucketTypeTests {
         let plan: MutationPlan<IdentifiedArray<String, Card>> = .update(id: "a") { card in
             Card(id: card.id, code: "c")
         }
-        let handler = Mutate<String, IdentifiedArray<String, Card>> { code in code == "a" ? plan : .noChange }
+        let handler: @MainActor @Sendable (String) -> MutationPlan<IdentifiedArray<String, Card>> = { code in
+            code == "a" ? plan : .noChange
+        }
         let byCode = IndexedBucket(
             id: \Card.code,
             remote: source,
@@ -71,17 +73,26 @@ struct BucketTypeTests {
 
     @Test("Whole edits honor the bucket key path even if the replacement has another index")
     func replacementKeyPath() async throws {
-        let bucket = IndexedBucket(id: \Card.id, local: .inMemory(initialValue: .available([])))
-        let edit: MutationAction<IdentifiedArray<Int, Card>> = { mutation in
-            let replacement = IdentifiedArray(
-                uniqueElements: [Card(id: 1, code: "a"), Card(id: 1, code: "bb")],
-                id: \Card.code.count
-            )
-            try await mutation.update { _ in .available(replacement) }
-            #expect(try mutation.snapshot.get()[id: 1]?.code == "bb")
-            try await mutation.update(id: 1) { _ in Card(id: 2, code: "c") }
-        }
-        try await bucket.mutate(edit)
+        enum Edit: Sendable { case replace, reindex }
+        let bucket = IndexedBucket(
+            id: \Card.id, local: .inMemory(initialValue: .available([])),
+            mutate: { (edit: Edit) in
+                switch edit {
+                case .replace:
+                    .update { _ in
+                        .available(IdentifiedArray(
+                            uniqueElements: [Card(id: 1, code: "a"), Card(id: 1, code: "bb")],
+                            id: \Card.code.count
+                        ))
+                    }
+                case .reindex:
+                    .update(id: 1) { _ in Card(id: 2, code: "c") }
+                }
+            }
+        )
+        try await bucket.mutate(.replace)
+        #expect(bucket.items[id: 1]?.code == "bb")
+        try await bucket.mutate(.reindex)
         #expect(bucket.keys == [2])
         #expect(bucket.latest.value.map { $0.map(\.code) } == .available(["c"]))
     }
@@ -137,17 +148,23 @@ struct BucketTypeTests {
     @Test("An index reflects ID changes and rollback")
     func updatedID() async throws {
         enum Failure: Error { case rejected }
-        let bucket = IndexedBucket(id: \Card.id, local: .inMemory(initialValue: .available([Card(id: 1, code: "a")])))
-        #expect(bucket[1].isAvailable)
-        await #expect(throws: Failure.rejected) {
-            try await bucket.mutate { mutation in
-                try await mutation.update(id: 1) { _ in Card(id: 2, code: "b") } remote: {
-                    #expect(!bucket[1].isAvailable)
-                    #expect(bucket[2].isAvailable)
+        let gate = OperationGate<Void>()
+        let bucket = IndexedBucket(
+            id: \Card.id, local: .inMemory(initialValue: .available([Card(id: 1, code: "a")])),
+            mutate: { (replacement: Card) in
+                .update(id: 1) { _ in replacement } remote: {
+                    await gate.wait()
                     throw Failure.rejected
                 }
             }
-        }
+        )
+        #expect(bucket[1].isAvailable)
+        let edit = Task { try await bucket.mutate(Card(id: 2, code: "b")) }
+        await gate.started()
+        #expect(!bucket[1].isAvailable)
+        #expect(bucket[2].isAvailable)
+        await gate.finish(())
+        await #expect(throws: Failure.rejected) { try await edit.value }
         #expect(bucket[1].isAvailable)
         #expect(!bucket[2].isAvailable)
     }
@@ -207,18 +224,18 @@ private nonisolated struct Item: Sendable {
 
 @MainActor
 private protocol BucketRepository {
-    var options: DirectValueBucket<Bool, RemoteKind.Snapshot> { get }
-    var optionsByRegion: Partitioned<String, DirectValueBucket<[String], RemoteKind.Snapshot>> { get }
+    var options: ValueBucket<Bool, Never, RemoteKind.Snapshot> { get }
+    var optionsByRegion: Partitioned<String, ValueBucket<[String], Never, RemoteKind.Snapshot>> { get }
     var cards: IdentifiedBucket<Card, RemoteKind.Snapshot> { get }
     var cardsByRegion: Partitioned<String, IdentifiedBucket<Card, RemoteKind.Snapshot>> { get }
-    var cardsByCode: DirectIndexedBucket<String, Card, RemoteKind.Snapshot> { get }
-    var itemsByRegion: Partitioned<String, DirectIndexedBucket<String, Item, RemoteKind.Snapshot>> { get }
+    var cardsByCode: IndexedBucket<String, Card, Never, RemoteKind.Snapshot> { get }
+    var itemsByRegion: Partitioned<String, IndexedBucket<String, Item, Never, RemoteKind.Snapshot>> { get }
 }
 
 @MainActor
 private struct AliasRepository: BucketRepository {
-    let options: DirectValueBucket<Bool, RemoteKind.Snapshot> = ValueBucket(remote: RemoteSource { true })
-    let optionsByRegion: Partitioned<String, DirectValueBucket<[String], RemoteKind.Snapshot>> = Partitioned { region in
+    let options: ValueBucket<Bool, Never, RemoteKind.Snapshot> = ValueBucket(remote: RemoteSource { true })
+    let optionsByRegion: Partitioned<String, ValueBucket<[String], Never, RemoteKind.Snapshot>> = Partitioned { region in
         ValueBucket(
             remote: RemoteSource { [region] }
         )
@@ -233,11 +250,11 @@ private struct AliasRepository: BucketRepository {
             remote: RemoteSource { [Card(id: 2, code: region)] }
         )
     }
-    let cardsByCode: DirectIndexedBucket<String, Card, RemoteKind.Snapshot> = IndexedBucket(
+    let cardsByCode: IndexedBucket<String, Card, Never, RemoteKind.Snapshot> = IndexedBucket(
         id: \Card.code,
         remote: RemoteSource { [Card(id: 1, code: "standard")] }
     )
-    let itemsByRegion: Partitioned<String, DirectIndexedBucket<String, Item, RemoteKind.Snapshot>> = Partitioned { region in
+    let itemsByRegion: Partitioned<String, IndexedBucket<String, Item, Never, RemoteKind.Snapshot>> = Partitioned { region in
         IndexedBucket(
             id: \Item.code,
             remote: RemoteSource { [Item(code: region)] }
@@ -261,18 +278,18 @@ private struct MutableAliasRepository: MutableBucketRepository {
     let cards: MutableIdentifiedBucket<Card, CardOperation, RemoteKind.Snapshot> = IndexedBucket(
         id: \Card.id,
         remote: RemoteSource { [Card(id: 1, code: "standard")] },
-        mutate: Mutate { (_: CardOperation) in .update { _ in .available([]) } }
+        mutate: { (_: CardOperation) in .update { _ in .available([]) } }
     )
     let cardsByRegion: Partitioned<String, MutableIdentifiedBucket<Card, CardOperation, RemoteKind.Snapshot>> = Partitioned { region in
         IndexedBucket(
             id: \Card.id,
             remote: RemoteSource { [Card(id: 1, code: region)] },
-            mutate: Mutate { (_: CardOperation) in .update { _ in .available([]) } }
+            mutate: { (_: CardOperation) in .update { _ in .available([]) } }
         )
     }
     let option: ValueBucket<Bool, OptionOperation, RemoteKind.Snapshot> = ValueBucket(
         remote: RemoteSource { false },
-        mutate: Mutate { (operation: OptionOperation) in
+        mutate: { (operation: OptionOperation) in
             switch operation {
             case let .set(value): return .update { _ in .available(value) }
             }
@@ -281,7 +298,7 @@ private struct MutableAliasRepository: MutableBucketRepository {
     let optionsByRegion: Partitioned<String, ValueBucket<Bool, OptionOperation, RemoteKind.Snapshot>> = Partitioned { _ in
         ValueBucket(
             remote: RemoteSource { false },
-            mutate: Mutate { (operation: OptionOperation) in
+            mutate: { (operation: OptionOperation) in
                 switch operation {
                 case let .set(value): return .update { _ in .available(value) }
                 }

@@ -397,7 +397,7 @@ struct CompositionTests {
             )
         }
         let partition = bucket["selected"]
-        let sibling = ValueBucket(Int.self, local: LocalSource.testStore { 1 })
+        let sibling = ValueBucket(Int.self, local: LocalSource.testStore { 1 }, mutate: writeValue)
         try await partition.load()
         try await sibling.load()
         let composition = Composition {
@@ -415,7 +415,7 @@ struct CompositionTests {
         #expect(success(composition.latest) == 11)
         #expect(success(try await firstUpdate(composition)) == 11)
 
-        try await sibling.put(2)
+        try await sibling.mutate(.available(2))
         // Pending recomputations can repeat the retained success.
         while let update = await current.next() {
             guard let value = success(update) else {
@@ -524,7 +524,7 @@ struct CompositionTests {
 
     @Test("Optional-valued snapshots flatten only when the dependency is optional")
     func flattenedOptional() async throws {
-        let bucket = ValueBucket(Int?.self, local: LocalSource.availabilityFixture { .available(nil) })
+        let bucket = ValueBucket(Int?.self, local: LocalSource.availabilityFixture { .available(nil) }, mutate: writeValue)
         let descriptor = Input(bucket).optional()
         // Infer the overload first, then verify its exact type without context.
         let _: Input<Int?> = descriptor
@@ -539,7 +539,7 @@ struct CompositionTests {
         #expect(success(await iterator.next()) == -1)
         try await bucket.load()
         #expect(success(await iterator.next()) == -1)
-        try await bucket.put(Optional.some(7))
+        try await bucket.mutate(.available(Optional.some(7)))
         #expect(success(await iterator.next()) == 7)
         try await bucket.reset()
         #expect(success(await iterator.next()) == -1)
@@ -886,7 +886,8 @@ struct CompositionTests {
         let bucket = ValueBucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
-            remote: RemoteSource { throw TestError.failed }
+            remote: RemoteSource { throw TestError.failed },
+            mutate: writeValue
         )
         try await bucket.load()
         var iterator = bucket.makeAsyncIterator()
@@ -911,7 +912,7 @@ struct CompositionTests {
         #expect(bucket.value == .available(1))
         #expect(bucket.error is TestError)
         #expect(success(try await firstUpdate(bucket)) == 1)
-        try await bucket.put(2)
+        try await bucket.mutate(.available(2))
         #expect(success(await iterator.next()) == 2)
         #expect(success(bucket.latest) == 2)
         #expect(bucket.error is TestError)
@@ -924,7 +925,8 @@ struct CompositionTests {
         let bucket = ValueBucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
-            remote: RemoteSource { throw TestError.failed }
+            remote: RemoteSource { throw TestError.failed },
+            mutate: writeValue
         )
         var transforms = 0
         let composition = Composition { Input(bucket) } transform: {
@@ -939,13 +941,13 @@ struct CompositionTests {
         #expect((failedRefresh?.error as? CompositionError)?.errors.count == 1)
         #expect((composition.error as? CompositionError)?.errors.first is TestError)
         #expect(transforms == 1)
-        try await bucket.put(2)
+        try await bucket.mutate(.available(2))
         #expect(success(await updates.next()) == 4)
     }
 
     @Test("Direct bucket subscribers cancel independently")
     func directSubscribers() async throws {
-        let bucket = ValueBucket(Int.self, local: LocalSource.testStore { 1 })
+        let bucket = ValueBucket(Int.self, local: LocalSource.testStore { 1 }, mutate: writeValue)
         try await bucket.load()
         var other = bucket.makeAsyncIterator()
         #expect(success(await other.next()) == 1)
@@ -960,13 +962,13 @@ struct CompositionTests {
         _ = await starts.next()
         consumer.cancel()
         #expect(await consumer.value == nil)
-        try await bucket.put(2)
+        try await bucket.mutate(.available(2))
         #expect(success(await other.next()) == 2)
     }
 
     @Test("Releasing a direct iterator releases its retained bucket")
     func directIteratorLifetime() async throws {
-        var bucket: DirectValueBucket<Int, RemoteKind.None>? = ValueBucket(Int.self, local: LocalSource.testStore { 1 })
+        var bucket: ValueBucket<Int, Never, RemoteKind.None>? = ValueBucket(Int.self, local: LocalSource.testStore { 1 })
         try await bucket?.load()
         weak var weakBucket = bucket
         var iterator = bucket?.makeAsyncIterator()

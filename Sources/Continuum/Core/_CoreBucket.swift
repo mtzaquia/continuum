@@ -165,7 +165,7 @@ public class _CoreBucket<Snapshot: Sendable, Operation: Sendable, Remote: Remote
         name: String?,
         local: LocalSource<Snapshot>,
         remote: RemotePageLinks<Snapshot>.Fetch?,
-        mutate: Mutate<Operation, Edit>,
+        mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Edit>,
         staleAfter: Duration?
     ) {
         precondition(
@@ -179,7 +179,7 @@ public class _CoreBucket<Snapshot: Sendable, Operation: Sendable, Remote: Remote
         self.logIdentity = logIdentity
         remoteSource = remote
         executeMutation = { bucket, operation, identifier in
-            guard let action = mutate.plan(operation).execute else {
+            guard let action = mutate(operation).execute else {
                 try Task.checkCancellation()
                 return MutationResult.completed
             }
@@ -322,13 +322,13 @@ public class _CoreBucket<Snapshot: Sendable, Operation: Sendable, Remote: Remote
     ///
     /// Failures roll back unconfirmed edits while the operation owns the
     /// snapshot. Reset cancels queued mutations and revokes a running
-    /// handler's ownership. Its endpoint can still finish.
-    /// Active reads continue until the mutation begins its first snapshot edit.
+    /// plan's ownership. Its endpoint can still finish.
+    /// Active reads continue until the mutation edits the snapshot.
     ///
     /// - Returns: The completion result. If the server confirmed the edit and
     ///   writing its response failed, the confirmed snapshot remains visible
     ///   while this operation owns it and the result carries the storage error.
-    /// - Throws: A handler error, a persistence failure before confirmation,
+    /// - Throws: An edit or endpoint error, a persistence failure before confirmation,
     ///   or a mutation lifecycle error.
     @discardableResult
     public func mutate(_ operation: Operation) async throws -> MutationResult {
@@ -336,12 +336,6 @@ public class _CoreBucket<Snapshot: Sendable, Operation: Sendable, Remote: Remote
             try await executeMutation(self, operation, identifier)
         }
         return try await finish(queued)
-    }
-
-    /// Runs a mutation for callers that require a `Void` return type.
-    @_disfavoredOverload
-    public func mutate(_ operation: Operation) async throws {
-        let _: MutationResult = try await mutate(operation)
     }
 
     /// Clears the snapshot, load error, freshness,
@@ -510,22 +504,12 @@ extension _CoreBucket {
         remoteLoad = nil
     }
 
-    // A handler may run its endpoint before claiming the snapshot. Only its
-    // first actual edit supersedes reads. Reset revokes the owner by identity.
+    // Only an optimistic edit needs a rollback point. Reset revokes the
+    // running plan's ownership even if its endpoint is still in flight.
     @MainActor
     private final class MutationOwner {
-        enum Phase {
-            case preparing
-            case editing
-            case unconfirmed(RollbackPoint)
-        }
-
         let identifier: UInt
-        var phase = Phase.preparing
-        var rollback: RollbackPoint? {
-            guard case .unconfirmed(let checkpoint) = phase else { return nil }
-            return checkpoint
-        }
+        var rollback: RollbackPoint?
 
         init(identifier: UInt) { self.identifier = identifier }
     }
@@ -646,17 +630,17 @@ extension _CoreBucket {
         identifier: UInt,
         editing: @escaping @MainActor (Snapshot) -> Edit,
         storing: @escaping @MainActor (Edit) -> Snapshot,
-        _ operation: (Mutation<Edit>) async throws -> Void
+        _ execute: MutationPlan<Edit>.Action
     ) async throws -> MutationResult {
         let owner = MutationOwner(identifier: identifier)
         runningMutation = owner
-        let mutation = Mutation<Edit>(
-            read: { [weak self] in self?.availability.map(editing) ?? .unavailable },
-            beforeEdit: { [weak self] in await self?.persistence?.waitForCommit() },
-            ownsState: { [weak self, weak owner] in owner != nil && self?.runningMutation === owner },
-            publish: { [weak self, weak owner] publication in
-                guard let self, let owner, runningMutation === owner else { throw CancellationError() }
-                try await apply(publication, storing: storing, owner: owner)
+        let execution = MutationExecution<Edit>(
+            read: { self.availability.map(editing) },
+            beforeEdit: { await self.persistence?.waitForCommit() },
+            ownsState: { self.runningMutation === owner },
+            publish: { publication in
+                guard self.runningMutation === owner else { throw CancellationError() }
+                try await self.apply(publication, storing: storing, owner: owner)
             },
             remoteStarted: { [logIdentity] in
                 continuumDebug(.remoteMutationStarted(logIdentity, kind: .mutate))
@@ -664,12 +648,10 @@ extension _CoreBucket {
         )
 
         do {
-            try await operation(mutation)
-            try mutation.finish()
+            let result = try await execute(execution)
             try Task.checkCancellation()
-            return mutation.result
+            return result
         } catch {
-            mutation.invalidate()
             let failure: any Error = Task.isCancelled ? CancellationError() : error
             if runningMutation === owner, let checkpoint = owner.rollback {
                 await rollback(to: checkpoint)
@@ -679,29 +661,27 @@ extension _CoreBucket {
     }
 
     private func apply<Edit: Sendable>(
-        _ publication: Mutation<Edit>.Publication,
+        _ publication: MutationExecution<Edit>.Publication,
         storing: (Edit) -> Snapshot,
         owner: MutationOwner
     ) async throws {
         if case .optimistic = publication { try Task.checkCancellation() }
-        if case .preparing = owner.phase {
+        // A confirmation of an optimistic edit already owns the snapshot.
+        if owner.rollback == nil {
             supersedeSourceWork(replacement: BucketMutationKind.mutate.rawValue)
-            owner.phase = .editing
         }
 
         let snapshot: Availability<Snapshot>
         switch publication {
         case .acknowledged:
-            owner.phase = .editing
+            owner.rollback = nil
             return
         case .optimistic(let edit):
-            if owner.rollback == nil {
-                var checkpoint = currentRollbackPoint
-                checkpoint.storedValue = try await persistence?.read()
-                try Task.checkCancellation()
-                guard runningMutation === owner else { throw CancellationError() }
-                owner.phase = .unconfirmed(checkpoint)
-            }
+            var checkpoint = currentRollbackPoint
+            checkpoint.storedValue = try await persistence?.read()
+            try Task.checkCancellation()
+            guard runningMutation === owner else { throw CancellationError() }
+            owner.rollback = checkpoint
             snapshot = edit.map(storing)
         case .confirmed(let edit):
             snapshot = edit.map(storing)
@@ -710,7 +690,7 @@ extension _CoreBucket {
                 paginationCheckpoint = previous.pagination
                 loadFailure = previous.loadFailure
             }
-            owner.phase = .editing
+            owner.rollback = nil
             hasUnpersistedConfirmation = true
         }
 

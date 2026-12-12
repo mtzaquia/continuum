@@ -12,7 +12,7 @@ let posts = IndexedBucket(id: \Post.id)
 
 A single-value bucket stores the entire value, even when it’s an array. An indexed bucket stores an ordered array and supports lookup by ID. The first occurrence of an ID determines its position and the last occurrence supplies its value. Pass a sendable key path to a stable, hashable ID. For a derived ID, expose a computed property and pass its key path. Local and remote sources read and write ordinary arrays.
 
-Swift can infer the snapshot from a source, as in `ValueBucket(remote: RemoteSource { try await client.profile() })`. For buckets that accept mutation closures, the shorthand types are `DirectValueBucket<Profile, RemoteKind.Snapshot>` and `DirectIndexedBucket<Post.ID, Post, RemoteKind.Snapshot>`. For a [typed mutation handler](remote-mutations.md#annotate-a-typed-bucket), include the operation type before the remote kind.
+Swift can infer the snapshot from a source, as in `ValueBucket(remote: RemoteSource { try await client.profile() })`. If you need to spell out the type, use `Never` for the operation when you omit `mutate:`, as in `ValueBucket<Profile, Never, RemoteKind.Snapshot>` or `IndexedBucket<Post.ID, Post, Never, RemoteKind.Snapshot>`. With a [typed mutation handler](remote-mutations.md#annotate-a-typed-bucket), replace `Never` with the operation type.
 
 Use `name:` for an optional [diagnostic label](diagnostics.md). Two buckets with the same name own independent state.
 

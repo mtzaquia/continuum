@@ -1,36 +1,21 @@
-@testable import Continuum
-import Testing
+import Continuum
 
-extension ValueBucket where Operation == MutationAction<Value> {
-    func put(_ value: Value) async throws {
-        try #require(isLoaded)
-        try await mutate { try await $0.update { _ in .available(value) } }
-    }
-
-    func delete() async throws {
-        try await mutate { try await $0.update { _ in .unavailable } }
-    }
+func writeValue<Value: Sendable>(_ value: Availability<Value>) -> MutationPlan<Value> {
+    .update { _ in value }
 }
 
-extension IndexedBucket where Operation == MutationAction<IdentifiedArray<ID, Item>> {
-    func put(_ value: Item) async throws {
-        try #require(isLoaded)
-        try await mutate { mutation in
-            try await mutation.update { items in
-                var items = items
-                items.updateOrAppend(value)
-                return .available(items)
-            }
-        }
-    }
+enum ItemEdit<ID: Hashable & Sendable, Item: Sendable>: Sendable {
+    case put(Item)
+    case delete(ID)
+}
 
-    func delete(_ input: ID) async throws {
-        try await mutate { mutation in
-            try await mutation.update { items in
-                var items = items
-                items.remove(id: input)
-                return .available(items)
-            }
+func editItems<ID, Item>(_ edit: ItemEdit<ID, Item>) -> MutationPlan<IdentifiedArray<ID, Item>> {
+    .update { items in
+        var items = items
+        switch edit {
+        case .put(let item): items.updateOrAppend(item)
+        case .delete(let id): items.remove(id: id)
         }
+        return .available(items)
     }
 }
