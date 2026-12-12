@@ -9,7 +9,7 @@ struct OperationOrderingTests {
         let source = OperationGate<Int>()
         let local = LocalSource<Int>.read { .available(await source.wait()) } write: { $0 }
 
-        func checkCancellation(_ bucket: ValueBucket<Int, Never, RemoteKind.Snapshot>) async {
+        func checkCancellation(_ bucket: Bucket<Int, Never, RemoteKind.Snapshot>) async {
             let caller = Task { try await bucket.load(using: policy) }
             await source.started()
             caller.cancel()
@@ -23,9 +23,9 @@ struct OperationOrderingTests {
 
         switch policy {
         case .automatic:
-            await checkCancellation(ValueBucket(Int.self, local: local, remote: .snapshot(staleAfter: .zero) { 8 }))
+            await checkCancellation(Bucket(Int.self, local: local, remote: .snapshot(staleAfter: .zero) { 8 }))
         case .local:
-            await checkCancellation(ValueBucket(
+            await checkCancellation(Bucket(
                 Int.self,
                 local: local,
                 remote: .snapshot {
@@ -34,7 +34,7 @@ struct OperationOrderingTests {
                 }
             ))
         case .remote:
-            await checkCancellation(ValueBucket(Int.self, remote: .snapshot { await source.wait() }))
+            await checkCancellation(Bucket(Int.self, remote: .snapshot { await source.wait() }))
         }
     }
 
@@ -81,7 +81,7 @@ struct OperationOrderingTests {
             try Task.checkCancellation()
             return snapshot
         }
-        let bucket = ValueBucket(Int.self, local: local, remote: .snapshot {
+        let bucket = Bucket(Int.self, local: local, remote: .snapshot {
             if await disk.value == 9 { return 1 }
             if replacementFails { throw EditFailure.rejected }
             return 7
@@ -106,7 +106,7 @@ struct OperationOrderingTests {
         let expected = replacementFails ? 1 : 7
         #expect(bucket.value == .available(expected))
         #expect(await disk.writes == (replacementFails ? [9, 1] : [9, 1, 7]))
-        let reopened = ValueBucket(Int.self, local: local)
+        let reopened = Bucket(Int.self, local: local)
         try await reopened.load()
         #expect(reopened.value == bucket.value)
     }
@@ -116,7 +116,7 @@ struct OperationOrderingTests {
     func editDuringCommit(remoteFirst: Bool) async throws {
         let disk = OrderedDisk()
         let (requests, requested) = AsyncStream<Void>.makeStream()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
             remote: .snapshot { 1 },
@@ -145,7 +145,7 @@ struct OperationOrderingTests {
     func resetDuringConfirmedWrite() async throws {
         let disk = OrderedDisk()
         let (requests, requested) = AsyncStream<Void>.makeStream()
-        let bucket = ValueBucket(Int.self, local: .read {
+        let bucket = Bucket(Int.self, local: .read {
             await Availability(fixture: disk.value)
         } write: { snapshot in
             guard case .available(let proposed) = snapshot else { throw EditFailure.rejected }
@@ -207,7 +207,7 @@ struct OperationOrderingTests {
     func failedResetDuringEdit(acknowledged: Bool) async throws {
         let disk = OrderedDisk()
         let endpoint = OperationGate<Void>()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture {
                 await disk.value
@@ -242,7 +242,7 @@ struct OperationOrderingTests {
     @Test("Reset waits for publication before clearing the committed snapshot")
     func resetFencesPersistence() async throws {
         let disk = OrderedDisk()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
             remote: .snapshot { 1 }
@@ -270,7 +270,7 @@ struct OperationOrderingTests {
     @Test("A cached read waits for reset to finish clearing disk")
     func cachedReadWaitsForReset() async throws {
         let disk = OrderedDisk(blockReset: true)
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
             remote: .snapshot { 7 }
@@ -291,7 +291,7 @@ struct OperationOrderingTests {
         let gate = OperationGate<Int>()
         let disk = OrderedDisk()
         let (refreshRequested, requested) = AsyncStream<Void>.makeStream()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { 0 } write: { await disk.write($0) },
             remote: .snapshot { await disk.value ?? -1 },
@@ -372,7 +372,7 @@ struct OperationOrderingTests {
     func remoteFirstEditOverlapsLoad(loadFinishesFirst: Bool) async throws {
         let source = OperationGate<Int>()
         let endpoint = OperationGate<Int>()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: .snapshot { await source.wait() },
@@ -411,7 +411,7 @@ struct OperationOrderingTests {
         let source = OperationGate<Int>()
         let endpoint = OperationGate<Void>()
         let disk = OrderedDisk()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
             remote: .snapshot { await source.wait() },
@@ -443,7 +443,7 @@ struct OperationOrderingTests {
     func readReplacementBoundary(reset: Bool) async throws {
         let oldSource = OperationGate<Int>()
         let source = SessionSource(old: oldSource)
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self, local: .inMemory(initialValue: .available(9)), remote: .snapshot { await source.load() },
             mutate: { (value: Int) in
                 .update { _ in .available(value) }
@@ -472,7 +472,7 @@ struct OperationOrderingTests {
         let endpoint = OperationGate<Void>()
         let (queued, requested) = AsyncStream<Void>.makeStream()
         var startedQueuedMutation = false
-        let bucket = ValueBucket(Int.self, mutate: { (queued: Bool) in
+        let bucket = Bucket(Int.self, mutate: { (queued: Bool) in
             if queued {
                 startedQueuedMutation = true
                 return .noChange
@@ -503,7 +503,7 @@ struct OperationOrderingTests {
     func cancellationRestoresState() async throws {
         let gate = OperationGate<Int>()
         let disk = OrderedDisk()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
             remote: .snapshot { 9 },
@@ -572,7 +572,7 @@ struct OperationOrderingTests {
         let disk = OrderedDisk()
         enum Edit: Sendable { case first, second }
         var planned: [Edit] = []
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
             remote: .snapshot { 9 },
@@ -678,7 +678,7 @@ struct OperationOrderingTests {
     @Test("A remote load waits for a pending mutation")
     func refreshWaitsForMutation() async throws {
         let gate = OperationGate<Int>()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.testStore { 0 },
             remote: .snapshot { 9 },
@@ -706,7 +706,7 @@ struct OperationOrderingTests {
         enum Failure: Error { case initial, retry }
         let gate = OperationGate<Result<Int, Failure>>()
         let bucket = Partitioned { (_: String) in
-            ValueBucket(
+            Bucket(
                 Int.self,
                 remote: .snapshot { try await gate.wait().get() }
             )
@@ -769,7 +769,7 @@ struct OperationOrderingTests {
     func retryPreservesRefreshError() async throws {
         enum Failure: Error { case refresh }
         let gate = OperationGate<Result<Int, Failure>>()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.testStore { 1 },
             remote: .snapshot { try await gate.wait().get() }

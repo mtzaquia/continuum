@@ -61,7 +61,7 @@ struct RelationshipInputTests {
         let replacement = OperationGate<String>()
         let (returned, didReturn) = AsyncStream<Void>.makeStream()
         var calls = 0
-        let posts = ValueBucket(
+        let posts = Bucket(
             [Int].self, local: .inMemory(initialValue: .available([1])), remote: .snapshot { [1] }
         )
         let rows = Composition {
@@ -93,7 +93,7 @@ struct RelationshipInputTests {
     @Test("The first failure follows root order, including after reordering")
     func orderedFailures() async throws {
         struct Missing: Error, Equatable { let id: Int }
-        let posts = ValueBucket(
+        let posts = Bucket(
             [Int].self, local: .inMemory(initialValue: .available([2, 1, 2])),
             mutate: { (ids: [Int]) in .update { _ in .available(ids) } }
         )
@@ -121,7 +121,7 @@ struct RelationshipInputTests {
     @Test("Local policy loads only the root from storage and still waits for the resolver")
     func localRoot() async throws {
         let lookups = EntryLookups()
-        let posts = ValueBucket(
+        let posts = Bucket(
             [Post].self,
             local: LocalSource.testStore { [Post(authorID: 2), Post(authorID: 2)] },
             remote: .snapshot { throw LookupFailure.offline }
@@ -142,7 +142,7 @@ struct RelationshipInputTests {
 
     @Test("Pages and cache hits reuse IDs while full remote refreshes resolve them again")
     func refresh() async throws {
-        let posts = ValueBucket(
+        let posts = Bucket(
             [Int].self,
             remote: .initial { Page(value: [1], next: 1) }
                 next: { (_: Int) in Page(value: [1, 2], next: nil) }
@@ -171,7 +171,7 @@ struct RelationshipInputTests {
 
     @Test("A failed refresh lookup retains the previous pair and an explicit retry can recover")
     func refreshFailure() async throws {
-        let posts = ValueBucket([Int].self, remote: .snapshot { [1] })
+        let posts = Bucket([Int].self, remote: .snapshot { [1] })
         let derived = Composition { Input(posts) } transform: { $0 }
         var attempts = 0
         let screen = Composition {
@@ -195,7 +195,7 @@ struct RelationshipInputTests {
 
     @Test("An observed root evicts removed IDs and resolves them again when reintroduced")
     func evictsRemovedIDs() async throws {
-        let posts = ValueBucket([Int].self, local: .inMemory(initialValue: .available([1, 2])), mutate: { (ids: [Int]) in .update { _ in .available(ids) } })
+        let posts = Bucket([Int].self, local: .inMemory(initialValue: .available([1, 2])), mutate: { (ids: [Int]) in .update { _ in .available(ids) } })
         var calls: [Int] = []
         let screen = Composition {
             Input(posts, loads: false).resolving(\.self) { id in
@@ -219,7 +219,7 @@ struct RelationshipInputTests {
 
     @Test("Cancelling one waiter leaves shared lookups active")
     func cancellation() async throws {
-        let posts = ValueBucket([Int].self, local: .inMemory(initialValue: .available([1])))
+        let posts = Bucket([Int].self, local: .inMemory(initialValue: .available([1])))
         let lookups = EntryLookups()
         let screen = Composition {
             Input(posts).resolving(\.self) { try await lookups.load($0) }
@@ -239,7 +239,7 @@ struct RelationshipInputTests {
     @Test("An optional relationship observes the root without loading it and retries a failed resolver")
     func observationOnly() async throws {
         let roots = RootLoads()
-        let posts = ValueBucket([Int].self, remote: .snapshot {
+        let posts = Bucket([Int].self, remote: .snapshot {
             await roots.record()
             return [1]
         })
@@ -266,7 +266,7 @@ struct RelationshipInputTests {
 
     @Test("Releasing a relationship input cancels its pending work")
     func releaseCancelsLookups() async {
-        let posts = ValueBucket([Int].self, local: .inMemory(initialValue: .available([1])))
+        let posts = Bucket([Int].self, local: .inMemory(initialValue: .available([1])))
         let (started, didStart) = AsyncStream<Void>.makeStream()
         let (cancelled, didCancel) = AsyncStream<Void>.makeStream()
         let (gate, release) = AsyncStream<Void>.makeStream()
@@ -296,7 +296,7 @@ struct RelationshipInputTests {
             }
         )
         let roots = RootLoads()
-        let posts = ValueBucket(
+        let posts = Bucket(
             [Post].self,
             remote: .snapshot {
                 await roots.record()
@@ -355,7 +355,7 @@ struct RelationshipInputTests {
         let (resume, allowRefreshToFinish) = AsyncStream<Void>.makeStream()
         defer { allowRefreshToFinish.finish() }
 
-        let posts = ValueBucket(
+        let posts = Bucket(
             [Post].self,
             local: LocalSource.optionalFixture { [Post(authorID: 1)] } write: { _ in },
             remote: .snapshot(staleAfter: .zero) {
@@ -407,7 +407,7 @@ struct RelationshipInputTests {
                 .update { _ in .available([author]) }
             }
         )
-        let posts = ValueBucket(
+        let posts = Bucket(
             [Post].self,
             remote: .initial {
                 Page(value: [Post(authorID: 1)], next: 1)
@@ -454,7 +454,7 @@ struct RelationshipInputTests {
     @Test("A composition load waits for the current page and keeps lookups for IDs already in flight")
     func pageArrivesDuringLoad() async throws {
         let lookups = EntryLookups()
-        let posts = ValueBucket(
+        let posts = Bucket(
             [Post].self,
             remote: .initial {
                 Page(value: [Post(authorID: 2)], next: 1)
@@ -482,7 +482,7 @@ struct RelationshipInputTests {
     @Test("Resetting the root fences late relationship results")
     func resetDuringLookup() async throws {
         let lookups = EntryLookups()
-        let posts = ValueBucket([Post].self, local: LocalSource.testStore { [Post(authorID: 2)] })
+        let posts = Bucket([Post].self, local: LocalSource.testStore { [Post(authorID: 2)] })
         let screen = Composition {
             Input(posts).resolving(\.authorID) { try await lookups.load($0) }
         } transform: { $0 }

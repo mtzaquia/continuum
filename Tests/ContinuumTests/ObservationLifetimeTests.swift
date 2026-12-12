@@ -6,8 +6,8 @@ import Testing
 struct ObservationLifetimeTests {
     @Test("Accessed partitions live until their owning bucket is released")
     func partitionRetention() {
-        var bucket: Partitioned<Int, ValueBucket<Int, Never, RemoteKind.None>>? = Partitioned { _ in
-            ValueBucket(Int.self)
+        var bucket: Partitioned<Int, Bucket<Int, Never, RemoteKind.None>>? = Partitioned { _ in
+            Bucket(Int.self)
         }
         weak var selected = bucket?[42]
         #expect(selected != nil)
@@ -21,10 +21,10 @@ struct ObservationLifetimeTests {
         var creations: [Int] = []
         let partitions = Partitioned { (key: Int) in
             creations.append(key)
-            return ValueBucket(Int.self)
+            return Bucket(Int.self)
         }
         #expect(creations.isEmpty)
-        await withTaskGroup(of: ValueBucket<Int, Never, RemoteKind.None>.self) { group in
+        await withTaskGroup(of: Bucket<Int, Never, RemoteKind.None>.self) { group in
             for _ in 0..<32 {
                 group.addTask { await partitions[1] }
             }
@@ -58,7 +58,7 @@ struct ObservationLifetimeTests {
     @Test("Dropping an iterator releases its buffer while the source stays live", arguments: [false, true])
     func releasesBuffer(composed: Bool) async throws {
         final class Payload: Sendable {}
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Payload.self,
             local: .inMemory(initialValue: .available(Payload())),
             mutate: writeValue
@@ -85,7 +85,7 @@ struct ObservationLifetimeTests {
 
     @Test("A slow consumer retains each result already emitted by observation")
     func slowConsumerBuffersResults() async throws {
-        let bucket = ValueBucket(Int.self, local: LocalSource.testStore { 1 }, mutate: writeValue)
+        let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutate: writeValue)
         try await bucket.load()
         let (evaluated, acknowledgement) = AsyncStream<Int>.makeStream()
         let composition = Composition { Input(bucket) } transform: { value in

@@ -17,7 +17,7 @@ struct BucketTypeTests {
 
     @Test("A collection used as a single value preserves duplicates")
     func atomicArray() {
-        let values = ValueBucket(local: .inMemory(initialValue: .available([1, 2, 1])))
+        let values = Bucket(local: .inMemory(initialValue: .available([1, 2, 1])))
         #expect(values.value == .available([1, 2, 1]))
     }
 
@@ -26,7 +26,7 @@ struct BucketTypeTests {
         let source = RemoteSource.initial {
             Page(value: [2, 1], next: 3)
         } next: { Page(value: [1, $0], next: nil) }
-        let value = ValueBucket(remote: source)
+        let value = Bucket(remote: source)
         let indexed = Bucket(remote: .initial {
             Page(value: indexedInts([2, 1]), next: 3)
         } next: { Page(value: indexedInts([1, $0]), next: nil) })
@@ -58,8 +58,8 @@ struct BucketTypeTests {
         let editable = Bucket(remote: source, mutate: { (code: String) in
             .update(id: "a") { _ in Item(code: code) }
         })
-        let _: IndexedBucket<String, Item, Never, RemoteKind.Paginated> = readOnly
-        let _: IndexedBucket<String, Item, String, RemoteKind.Paginated> = editable
+        let _: Bucket<IdentifiedArray<String, Item>, Never, RemoteKind.Paginated> = readOnly
+        let _: Bucket<IdentifiedArray<String, Item>, String, RemoteKind.Paginated> = editable
 
         try await readOnly.load()
         try await editable.load()
@@ -84,7 +84,7 @@ struct BucketTypeTests {
             remote: .snapshot { IdentifiedArray(uniqueElements: cards, id: \.code) },
             mutate: handler
         )
-        let byID = IndexedBucket(remote: .snapshot { IdentifiedArrayOf<Card>(uniqueElements: cards) })
+        let byID = Bucket(remote: .snapshot { IdentifiedArrayOf<Card>(uniqueElements: cards) })
         try await byCode.load()
         try await byID.load()
         #expect(try byCode["a"].get().id == 1)
@@ -184,9 +184,9 @@ struct BucketTypeTests {
         #expect(!bucket[2].isAvailable)
     }
 
-    @Test("Repository requirements use bucket aliases and infer snapshot types at construction")
-    func repositoryAliases() async throws {
-        let repository: any BucketRepository = AliasRepository()
+    @Test("Repository properties infer bucket types from their sources")
+    func repositorySnapshots() async throws {
+        let repository: any BucketRepository = TestRepository()
         try await repository.options.load()
         #expect(repository.options.value == .available(true))
         try await repository.optionsByRegion["eu"].load()
@@ -202,11 +202,11 @@ struct BucketTypeTests {
     }
 
     @Test("Typed buckets preserve operations in repository requirements and partitions")
-    func mutableRepositoryAliases() async throws {
-        let repository: any MutableBucketRepository = MutableAliasRepository()
-        let indexed: Partitioned<String, IndexedBucket<Int, Card, CardOperation, RemoteKind.Snapshot>> =
+    func mutableRepositorySnapshots() async throws {
+        let repository: any MutableBucketRepository = MutableTestRepository()
+        let indexed: Partitioned<String, Bucket<IdentifiedArrayOf<Card>, CardOperation, RemoteKind.Snapshot>> =
             repository.cardsByRegion
-        let cards: IndexedBucket<Int, Card, CardOperation, RemoteKind.Snapshot> = repository.cards
+        let cards: Bucket<IdentifiedArrayOf<Card>, CardOperation, RemoteKind.Snapshot> = repository.cards
 
         try await cards.load()
         try await indexed["eu"].load()
@@ -239,37 +239,37 @@ private nonisolated struct Item: Sendable {
 
 @MainActor
 private protocol BucketRepository {
-    var options: ValueBucket<Bool, Never, RemoteKind.Snapshot> { get }
-    var optionsByRegion: Partitioned<String, ValueBucket<[String], Never, RemoteKind.Snapshot>> { get }
-    var cards: IdentifiedBucket<Card, RemoteKind.Snapshot> { get }
-    var cardsByRegion: Partitioned<String, IdentifiedBucket<Card, RemoteKind.Snapshot>> { get }
-    var cardsByCode: IndexedBucket<String, Card, Never, RemoteKind.Snapshot> { get }
-    var itemsByRegion: Partitioned<String, IndexedBucket<String, Item, Never, RemoteKind.Snapshot>> { get }
+    var options: Bucket<Bool, Never, RemoteKind.Snapshot> { get }
+    var optionsByRegion: Partitioned<String, Bucket<[String], Never, RemoteKind.Snapshot>> { get }
+    var cards: Bucket<IdentifiedArrayOf<Card>, Never, RemoteKind.Snapshot> { get }
+    var cardsByRegion: Partitioned<String, Bucket<IdentifiedArrayOf<Card>, Never, RemoteKind.Snapshot>> { get }
+    var cardsByCode: Bucket<IdentifiedArray<String, Card>, Never, RemoteKind.Snapshot> { get }
+    var itemsByRegion: Partitioned<String, Bucket<IdentifiedArray<String, Item>, Never, RemoteKind.Snapshot>> { get }
 }
 
 @MainActor
-private struct AliasRepository: BucketRepository {
-    let options: ValueBucket<Bool, Never, RemoteKind.Snapshot> = ValueBucket(remote: .snapshot { true })
-    let optionsByRegion: Partitioned<String, ValueBucket<[String], Never, RemoteKind.Snapshot>> = Partitioned { region in
-        ValueBucket(
+private struct TestRepository: BucketRepository {
+    let options = Bucket(remote: .snapshot { true })
+    let optionsByRegion = Partitioned { (region: String) in
+        Bucket(
             remote: .snapshot { [region] }
         )
     }
-    let cards: IdentifiedBucket<Card, RemoteKind.Snapshot> = Bucket(
+    let cards = Bucket(
         IdentifiedArrayOf<Card>.self,
         remote: .snapshot { [Card(id: 1, code: "standard")] }
     )
-    let cardsByRegion: Partitioned<String, IdentifiedBucket<Card, RemoteKind.Snapshot>> = Partitioned { region in
+    let cardsByRegion = Partitioned { (region: String) in
         Bucket(
             IdentifiedArrayOf<Card>.self,
             remote: .snapshot { [Card(id: 2, code: region)] }
         )
     }
-    let cardsByCode: IndexedBucket<String, Card, Never, RemoteKind.Snapshot> = IndexedBucket(
+    let cardsByCode = Bucket(
         remote: .snapshot { IdentifiedArray(uniqueElements: [Card(id: 1, code: "standard")], id: \.code) }
     )
-    let itemsByRegion: Partitioned<String, IndexedBucket<String, Item, Never, RemoteKind.Snapshot>> = Partitioned { region in
-        IndexedBucket(
+    let itemsByRegion = Partitioned { (region: String) in
+        Bucket(
             remote: .snapshot { IdentifiedArray(uniqueElements: [Item(code: region)], id: \.code) }
         )
     }
@@ -280,27 +280,27 @@ private nonisolated enum OptionOperation: Sendable { case set(Bool) }
 
 @MainActor
 private protocol MutableBucketRepository {
-    var cards: IndexedBucket<Int, Card, CardOperation, RemoteKind.Snapshot> { get }
-    var cardsByRegion: Partitioned<String, IndexedBucket<Int, Card, CardOperation, RemoteKind.Snapshot>> { get }
-    var option: ValueBucket<Bool, OptionOperation, RemoteKind.Snapshot> { get }
-    var optionsByRegion: Partitioned<String, ValueBucket<Bool, OptionOperation, RemoteKind.Snapshot>> { get }
+    var cards: Bucket<IdentifiedArrayOf<Card>, CardOperation, RemoteKind.Snapshot> { get }
+    var cardsByRegion: Partitioned<String, Bucket<IdentifiedArrayOf<Card>, CardOperation, RemoteKind.Snapshot>> { get }
+    var option: Bucket<Bool, OptionOperation, RemoteKind.Snapshot> { get }
+    var optionsByRegion: Partitioned<String, Bucket<Bool, OptionOperation, RemoteKind.Snapshot>> { get }
 }
 
 @MainActor
-private struct MutableAliasRepository: MutableBucketRepository {
-    let cards: MutableIdentifiedBucket<Card, CardOperation, RemoteKind.Snapshot> = Bucket(
+private struct MutableTestRepository: MutableBucketRepository {
+    let cards = Bucket(
         IdentifiedArrayOf<Card>.self,
         remote: .snapshot { [Card(id: 1, code: "standard")] },
         mutate: { (_: CardOperation) in .update { _ in .available([]) } }
     )
-    let cardsByRegion: Partitioned<String, MutableIdentifiedBucket<Card, CardOperation, RemoteKind.Snapshot>> = Partitioned { region in
+    let cardsByRegion = Partitioned { (region: String) in
         Bucket(
             IdentifiedArrayOf<Card>.self,
             remote: .snapshot { [Card(id: 1, code: region)] },
             mutate: { (_: CardOperation) in .update { _ in .available([]) } }
         )
     }
-    let option: ValueBucket<Bool, OptionOperation, RemoteKind.Snapshot> = ValueBucket(
+    let option = Bucket(
         remote: .snapshot { false },
         mutate: { (operation: OptionOperation) in
             switch operation {
@@ -308,8 +308,8 @@ private struct MutableAliasRepository: MutableBucketRepository {
             }
         }
     )
-    let optionsByRegion: Partitioned<String, ValueBucket<Bool, OptionOperation, RemoteKind.Snapshot>> = Partitioned { _ in
-        ValueBucket(
+    let optionsByRegion = Partitioned { (_: String) in
+        Bucket(
             remote: .snapshot { false },
             mutate: { (operation: OptionOperation) in
                 switch operation {

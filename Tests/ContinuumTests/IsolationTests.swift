@@ -7,7 +7,7 @@ nonisolated struct IsolationTests {
     func nonisolatedValues() async {
         let source = LocalSource<Int>.inMemory(initialValue: .available(42))
         let (isLoading, isLoaded, pagination) = await MainActor.run {
-            let bucket = ValueBucket(
+            let bucket = Bucket(
                 [Int].self,
                 remote: .initial {
                     Page(value: [1], next: 2)

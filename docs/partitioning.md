@@ -25,8 +25,10 @@ Keys must be hashable. The container retains every selected object for its lifet
 Use `Partitioned<Partition, BucketType>` when a property or protocol requires a type annotation. The returned bucket keeps its [remote capabilities](loading.md#configure-sources) and [typed mutations](remote-mutations.md#annotate-a-typed-bucket).
 
 ```swift
+typealias Posts = IdentifiedArrayOf<Post>
+
 @MainActor
 protocol PostRepository {
-  var postsByAccount: Partitioned<Account.ID, IdentifiedBucket<Post, RemoteKind.Snapshot>> { get }
+  var postsByAccount: Partitioned<Account.ID, Bucket<Posts, Never, RemoteKind.Snapshot>> { get }
 }
 ```

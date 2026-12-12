@@ -80,21 +80,15 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
     ///
     /// Reset clears the value without reapplying the seed.
     ///
-    /// - Parameter initialValue: The snapshot to publish at construction.
-    public static func inMemory(initialValue: Availability<Snapshot> = .unavailable) -> Self {
-        Self(initialValue: initialValue, invalidationSignal: nil)
-    }
-
-    /// Creates a memory store that resets the bucket on each event.
-    ///
     /// - Parameters:
     ///   - initialValue: The snapshot to publish at construction.
     ///   - invalidationSignal: Creates a sequence for each bucket's lifetime.
-    public static func inMemory<Events: AsyncSequence & Sendable>(
+    ///     Each event resets the bucket.
+    public static func inMemory(
         initialValue: Availability<Snapshot> = .unavailable,
-        invalidationSignal: @escaping @Sendable () -> Events
+        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil
     ) -> Self {
-        Self(initialValue: initialValue, invalidationSignal: InvalidationSignal(invalidationSignal))
+        Self(initialValue: initialValue, invalidationSignal: invalidationSignal.map(InvalidationSignal.init))
     }
 }
 

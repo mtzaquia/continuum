@@ -12,7 +12,7 @@ struct LocalSourceTests {
             #expect(snapshot == .available(42))
             return .available(nil)
         }
-        let bucket = ValueBucket(Int?.self, local: local, remote: .snapshot { 42 })
+        let bucket = Bucket(Int?.self, local: local, remote: .snapshot { 42 })
         try await bucket.load(using: .remote)
         #expect(bucket.value == .available(nil))
         #expect(bucket.isLoaded)
@@ -184,7 +184,7 @@ struct LocalSourceTests {
     @Test("Optimistic, acknowledged and confirmed edits use the stored value")
     func committedMutation() async throws {
         let store = Store(1)
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: .read {
                 await Availability(fixture: store.value)
@@ -221,7 +221,7 @@ struct LocalSourceTests {
         }
 
         let stored = Record(2)
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Record.self,
             local: .read { .available(Record(1)) } write: { _ in .available(stored) },
             mutate: { (value: Record) in .update { _ in .available(value) } }
@@ -262,7 +262,7 @@ struct LocalSourceTests {
     @Test("An inconsistent write result fails the load or reset and keeps the previous snapshot",
           arguments: [false, true])
     func inconsistentWrite(clear: Bool) async throws {
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: .read { .available(1) } write: { proposed in
                 if proposed == .unavailable { return .available(1) }
@@ -279,7 +279,7 @@ struct LocalSourceTests {
 
     @Test("An omitted local source stores writes and clears on reset")
     func defaultInMemory() async throws {
-        let bucket = ValueBucket(Int.self, remote: .snapshot { 3 }, mutate: writeValue)
+        let bucket = Bucket(Int.self, remote: .snapshot { 3 }, mutate: writeValue)
         try await bucket.load(using: .local)
         #expect(bucket.latest.value == .unavailable)
         #expect(bucket.error == nil)
@@ -300,7 +300,7 @@ struct LocalSourceTests {
     func inMemoryPublication() async throws {
         let (started, request) = AsyncStream<Void>.makeStream()
         let (response, deliver) = AsyncStream<Int>.makeStream()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: .snapshot {
@@ -324,7 +324,7 @@ struct LocalSourceTests {
 
     @Test("A load leaves a missing snapshot unavailable")
     func noSnapshot() async throws {
-        let bucket = ValueBucket(Int.self)
+        let bucket = Bucket(Int.self)
         try await bucket.load()
         #expect(bucket.latest.value == .unavailable)
         #expect(!bucket.isLoaded)
@@ -334,7 +334,7 @@ struct LocalSourceTests {
 
     @Test("An optional nil value is a present snapshot")
     func presentOptionalSnapshot() async throws {
-        let bucket = ValueBucket(Int?.self, remote: .snapshot { nil as Int? })
+        let bucket = Bucket(Int?.self, remote: .snapshot { nil as Int? })
         try await bucket.load()
         guard case .available(nil) = bucket.latest.value else {
             Issue.record("Expected an available nil payload")
@@ -351,7 +351,7 @@ struct LocalSourceTests {
 
     @Test("A custom source persists available nil and reset clears it")
     func storedOptionalSnapshot() async throws {
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int?.self,
             local: LocalSource.availabilityFixture { .available(1) },
             mutate: { (replacement: Int?) in
@@ -409,7 +409,7 @@ struct LocalSourceTests {
     func partitionStorage() async throws {
         let source = LocalSource<Int>.inMemory(initialValue: .available(1))
         let buckets = Partitioned { (_: String) in
-            ValueBucket(
+            Bucket(
                 Int.self,
                 local: source,
                 mutate: writeValue
@@ -427,7 +427,7 @@ struct LocalSourceTests {
         let (events, signal) = AsyncStream<Void>.makeStream()
         let (started, request) = AsyncStream<Void>.makeStream()
         let (response, deliver) = AsyncStream<Int>.makeStream()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: .inMemory(initialValue: .available(1), invalidationSignal: { events }),
             remote: .snapshot {
@@ -459,7 +459,7 @@ struct LocalSourceTests {
     func typedUpdateRequiresLoadedSnapshot() async throws {
         let store = Store(7)
         var edits = 0
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await store.value } write: { await store.write($0) },
             mutate: { (delta: Int) in
@@ -523,7 +523,7 @@ struct LocalSourceTests {
     @Test("A failed explicit read leaves fresh data and its error intact until another read succeeds")
     func explicitReadRecovery() async throws {
         let store = Store(1)
-        let bucket = ValueBucket(Int.self, local: LocalSource.testStore {
+        let bucket = Bucket(Int.self, local: LocalSource.testStore {
             guard let value = await store.value else { throw Failure.rejected }
             return value
         })
@@ -547,7 +547,7 @@ struct LocalSourceTests {
         } else {
             LocalSource.optionalFixture { await store.value } write: { await store.write($0) }
         }
-        let bucket = ValueBucket(Int.self, local: local)
+        let bucket = Bucket(Int.self, local: local)
 
         try await bucket.load()
         #expect(bucket.latest.value == .available(1))
@@ -567,7 +567,7 @@ struct LocalSourceTests {
     func localHitPreservesRemoteError(policy: LoadPolicy, alreadyLoaded: Bool) async throws {
         let local = Store(1)
         let remote = Store<Int>(nil)
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await local.value } write: { await local.write($0) },
             remote: .snapshot {
@@ -595,7 +595,7 @@ struct LocalSourceTests {
           arguments: [LoadPolicy.automatic, .local], [LoadPolicy.automatic, .local])
     func localReadClearsLocalError(failedPolicy: LoadPolicy, recoveryPolicy: LoadPolicy) async throws {
         let store = Store(1)
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture {
                 guard let value = await store.value else { throw Failure.rejected }
@@ -622,7 +622,7 @@ struct LocalSourceTests {
     @Test("Local loading reads custom storage and skips remote validation")
     func readsCustomSource() async throws {
         let store = Store(1)
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await store.value } write: { await store.write($0) },
             remote: .snapshot(staleAfter: .zero) { 9 }
@@ -649,7 +649,7 @@ struct LocalSourceTests {
         let (gate, release) = AsyncStream<Void>.makeStream()
         let (loading, didRequestLoad) = AsyncStream<Void>.makeStream()
         let store = Store<Int>(nil)
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture {
                 await store.recordRead()
@@ -713,7 +713,7 @@ struct LocalSourceTests {
         let store = Store(1)
         let (started, request) = AsyncStream<Void>.makeStream()
         let (response, deliver) = AsyncStream<Int>.makeStream()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture {
                 await store.recordRead()
@@ -778,7 +778,7 @@ struct LocalSourceTests {
     @Test("Rollback restores the source value captured before an optimistic edit")
     func rollbackToStoredValue() async throws {
         let store = Store(1)
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await store.value } write: { await store.write($0) },
             mutate: { (value: Int) in

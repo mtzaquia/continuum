@@ -93,13 +93,19 @@ let rename: @MainActor @Sendable (PostEdit) -> MutationPlan<IdentifiedArray<Post
 
 ## Annotate a typed bucket
 
-| Snapshot | Standalone | Partitioned |
-| --- | --- | --- |
-| Single value | `Bucket<Value, Operation, Remote>` | `Partitioned<Partition, Bucket<Value, Operation, Remote>>` |
-| Indexed by `Identifiable.id` | `MutableIdentifiedBucket<Value, Operation, Remote>` | `Partitioned<Partition, MutableIdentifiedBucket<Value, Operation, Remote>>` |
-| Custom index | `IndexedBucket<ID, Value, Operation, Remote>` | `Partitioned<Partition, IndexedBucket<ID, Value, Operation, Remote>>` |
+Use `Bucket<Snapshot, Operation, Remote>` for any snapshot. A standalone handler returns `MutationPlan<Snapshot>`. Give the snapshot a domain name to reuse it across sources, handlers and [partitions](partitioning.md#annotate-a-partition).
 
-Swift infers the snapshot type for an inline handler. A separate handler can be a function or closure returning `MutationPlan<Value>` for a value bucket or `MutationPlan<IdentifiedArray<ID, Item>>` for an indexed bucket. Pass it as `mutate: rename`.
+```swift
+typealias Posts = IdentifiedArrayOf<Post>
+
+@MainActor
+protocol FeedRepository {
+  var posts: Bucket<Posts, PostEdit, RemoteKind.Paginated> { get }
+  var drafts: Bucket<Posts, PostEdit, RemoteKind.None> { get }
+}
+```
+
+For a custom ID, use `IdentifiedArray<ID, Post>` as the snapshot. Swift infers the snapshot type for an inline handler.
 
 Omitting `mutate:` infers `Never` for `Operation`, so callers cannot submit edits. The bucket's [remote configuration](loading.md#configure-sources) independently determines which loading operations it exposes.
 

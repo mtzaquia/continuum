@@ -29,7 +29,7 @@ struct BucketTests {
 
     @Test("A singleton bucket stores and removes its value")
     func singletonMemory() async throws {
-        let count = ValueBucket(Int.self, local: LocalSource.testStore { 0 }, mutate: writeValue)
+        let count = Bucket(Int.self, local: LocalSource.testStore { 0 }, mutate: writeValue)
 
         #expect(count.value == .unavailable)
         #expect(count.isLoaded == false)
@@ -48,7 +48,7 @@ struct BucketTests {
 
     @Test("A stored value participates in observation tracking")
     func observation() async throws {
-        let count = ValueBucket(Int.self, local: LocalSource.testStore { 0 }, mutate: writeValue)
+        let count = Bucket(Int.self, local: LocalSource.testStore { 0 }, mutate: writeValue)
         try await count.load()
 
         try await confirmation { changed in
@@ -122,7 +122,7 @@ struct BucketTests {
 
     @Test("The snapshot type provides context for the remote source")
     func singletonRemoteSourceInference() async throws {
-        let count = ValueBucket(Int.self, remote: .snapshot { 42 })
+        let count = Bucket(Int.self, remote: .snapshot { 42 })
 
         try await count.load()
         let value = count.value
@@ -220,10 +220,10 @@ struct BucketTests {
 
     @Test("A composition combines buckets and selected partitions")
     func combinedUpdates() async throws {
-        let count = ValueBucket(Int.self, local: LocalSource.testStore { 2 })
+        let count = Bucket(Int.self, local: LocalSource.testStore { 2 })
         let labels = Bucket(Labels.self, local: LocalSource.testStore { [Label(id: 1, text: "one")] })
         let subscriptions = Partitioned { (_: Purpose) in
-            ValueBucket(
+            Bucket(
                 Subscription.self,
                 local: LocalSource.testStore { Subscription(plan: "plus", runs: []) }
             )
@@ -551,7 +551,7 @@ struct BucketTests {
         let stored = SnapshotRecorder<Int>()
         let removed = Counter()
         enum Edit: Sendable { case save, remove }
-        let count = ValueBucket(
+        let count = Bucket(
             Int.self, local: LocalSource.testStore { 0 },
             mutate: { (edit: Edit) in
                 switch edit {
@@ -639,7 +639,7 @@ struct BucketTests {
     @Test("A failed remote mutation while unloaded only throws to the caller")
     func unloadedMutationFailure() async {
         let writes = SnapshotRecorder<Int>()
-        let count = ValueBucket(
+        let count = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { nil } write: { snapshot in
                 await writes.record(snapshot)
@@ -741,7 +741,7 @@ struct BucketTests {
     @Test("Removing a singleton persists an absent snapshot")
     func singletonPersistenceRemoval() async throws {
         let writes = SnapshotRecorder<Int>()
-        let count = ValueBucket(
+        let count = Bucket(
             Int.self,
             local: LocalSource.optionalFixture {
                 0
@@ -863,7 +863,7 @@ struct BucketTests {
     @Test("Initial load and retry failures each publish unavailability with their error")
     func initialLoadRetryFailure() async {
         let attempts = Counter()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             remote: .snapshot {
                 await attempts.increment()
@@ -1049,7 +1049,7 @@ struct BucketTests {
         let calls = Counter()
         let (blocked, release) = AsyncStream<Void>.makeStream()
         let (started, didStart) = AsyncStream<Void>.makeStream()
-        let bucket = ValueBucket(Int.self, remote: .snapshot {
+        let bucket = Bucket(Int.self, remote: .snapshot {
             await calls.increment()
             for await _ in blocked {}
             if fails { throw TestError.refresh }
@@ -1082,7 +1082,7 @@ struct BucketTests {
     @Test("Superseding a shared fetch cancels every waiter even if the old endpoint fails later")
     func sharedRefreshSuperseded() async throws {
         let remote = SnapshotGate<Result<Int, TestError>>()
-        let bucket = ValueBucket(Int.self, remote: .snapshot { try await remote.load().get() })
+        let bucket = Bucket(Int.self, remote: .snapshot { try await remote.load().get() })
         let first = Task { try await bucket.load(using: .remote) }
         await remote.waitForLoads(1)
         let (started, didStart) = AsyncStream<Void>.makeStream()
@@ -1103,7 +1103,7 @@ struct BucketTests {
     @Test("A local read can publish while a remote fetch is pending", arguments: [false, true])
     func localDuringRefresh(fails: Bool) async throws {
         let remote = SnapshotGate<Result<Int, TestError>>()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.testStore { 7 },
             remote: .snapshot { try await remote.load().get() }
@@ -1130,7 +1130,7 @@ struct BucketTests {
     func refreshDuringLocalRead() async throws {
         let local = SnapshotGate<Int>()
         let remote = SnapshotGate<Int>()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self, local: LocalSource.testStore { await local.load() },
             remote: .snapshot { await remote.load() }
         )
@@ -1152,7 +1152,7 @@ struct BucketTests {
     @Test("A late local hit preserves the failure of an overlapping refresh")
     func localAfterRefreshFailure() async throws {
         let local = SnapshotGate<Int>()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self, local: LocalSource.testStore { await local.load() },
             remote: .snapshot { throw TestError.refresh }
         )
@@ -1171,7 +1171,7 @@ struct BucketTests {
         let remote = SnapshotGate<Int>()
         let (started, didStart) = AsyncStream<Void>.makeStream()
         let (blocked, release) = AsyncStream<Void>.makeStream()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.testStore {
                 await calls.increment()
@@ -1202,7 +1202,7 @@ struct BucketTests {
     func automaticMissSharesFailedRefresh() async throws {
         let local = SnapshotGate<Int?>()
         let calls = Counter()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self, local: LocalSource.testStore { await local.load() },
             remote: .snapshot {
                 await calls.increment()
@@ -1225,7 +1225,7 @@ struct BucketTests {
         let (blocked, release) = AsyncStream<Void>.makeStream()
         defer { release.finish() }
         let remote = SnapshotGate<Int>()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.testStore {
                 await reads.increment()
@@ -1651,7 +1651,7 @@ struct BucketTests {
     func pageRetry(failDuringPersistence: Bool) async throws {
         let attempts = Counter()
         let writes = SnapshotRecorder<[Int]>()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             [Int].self,
             local: .read {
                 Issue.record("A forced load or next page must not read storage")
@@ -1698,7 +1698,7 @@ struct BucketTests {
     @Test("A mutation supersedes an active next page and preserves its cursor for retry")
     func mutationSupersedesNextPage() async throws {
         let next = SnapshotGate<Page<[Int], Int>>()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             [Int].self,
             remote: .initial {
                 Page(value: [2], next: 1)
@@ -1837,7 +1837,7 @@ struct BucketTests {
             )
         }
 
-        let buying: IndexedBucket<Int, Label, Never, RemoteKind.Paginated> = labels[.buy]
+        let buying: Bucket<IdentifiedArray<Int, Label>, Never, RemoteKind.Paginated> = labels[.buy]
         let selling = labels[.sell]
         try await buying.load()
         try await selling.load()
@@ -1909,7 +1909,7 @@ struct BucketTests {
                 next: nil
             )
         }
-        let subscription = ValueBucket(
+        let subscription = Bucket(
             Subscription.self,
             local: .inMemory(appending: \.runs),
             remote: .initial(firstPage, next: page)

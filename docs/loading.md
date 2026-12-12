@@ -12,9 +12,7 @@ let posts = Bucket(IdentifiedArrayOf<Post>.self)
 
 `Bucket<Snapshot, Operation, Remote>` uses one snapshot type for local storage, remote loads, edits, composition inputs and updates. Ordinary arrays preserve duplicates. Choose `IdentifiedArrayOf<Post>` for unique posts by `Post.id` or `IdentifiedArray<ID, Post>` for a custom ID. Continuum exports both types from [Swift Identified Collections](https://github.com/pointfreeco/swift-identified-collections).
 
-Swift can infer the snapshot from a source, as in `Bucket(remote: .snapshot { try await client.profile() })`. `ValueBucket<Value, Operation, Remote>` and `IndexedBucket<ID, Item, Operation, Remote>` are type aliases for `Bucket<Value, Operation, Remote>` and `Bucket<IdentifiedArray<ID, Item>, Operation, Remote>`. Omitting `mutate:` infers `Never` for `Operation`. [Typed handlers](remote-mutations.md#annotate-a-typed-bucket)
-
-Use `name:` for an optional [diagnostic label](diagnostics.md). Two buckets with the same name own independent state.
+Swift can infer the snapshot from a source, as in `Bucket(remote: .snapshot { try await client.profile() })`. For a stored property or protocol requirement, use `Bucket<Snapshot, Operation, Remote>`. Omitting `mutate:` infers `Never` for `Operation`. [Typed handlers](remote-mutations.md#annotate-a-typed-bucket)
 
 ## Configure sources
 

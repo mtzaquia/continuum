@@ -43,8 +43,8 @@ nonisolated struct DemoActivity: Identifiable, Sendable {
 
 @Observable
 final class DemoCatalog {
-    let products: IndexedBucket<Int, Product, CatalogMutation, RemoteKind.Paginated>
-    let recommendations: Partitioned<Shelf, IdentifiedBucket<Product, RemoteKind.Snapshot>>
+    let products: Bucket<Products, CatalogMutation, RemoteKind.Paginated>
+    let recommendations: Partitioned<Shelf, Bucket<Products, Never, RemoteKind.Snapshot>>
 
     private(set) var activity = [
         DemoActivity(

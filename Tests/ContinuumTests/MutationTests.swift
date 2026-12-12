@@ -96,7 +96,7 @@ struct MutationTests {
 
     @Test("A returned optional nil is an established snapshot")
     func optionalServerSnapshot() async throws {
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int?.self, local: LocalSource.availabilityFixture { .available(1) },
             mutate: { (value: Int) in
                 .update { _ in .available(value) } remote: {
@@ -118,7 +118,7 @@ struct MutationTests {
     @Test("Mutations keep a prior load failure visible")
     func preservesLoadError() async throws {
         let gate = OperationGate<Void>()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.testStore { 1 },
             remote: .snapshot { throw Failure.refresh },
@@ -152,7 +152,7 @@ struct MutationTests {
 
     @Test("An optimistic or confirmed clear emits one unavailable update with no error", arguments: [false, true])
     func mutationClearDropsLoadError(remoteFirst: Bool) async throws {
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: .snapshot { throw Failure.refresh },
@@ -188,7 +188,7 @@ struct MutationTests {
           arguments: [false, true])
     func optimisticClearRestoresLoadError(reject: Bool) async throws {
         let gate = OperationGate<Void>()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: .snapshot { throw Failure.refresh },
@@ -224,7 +224,7 @@ struct MutationTests {
         let (writing, didStartWrite) = AsyncStream<Void>.makeStream()
         let (resume, allowWriteToFinish) = AsyncStream<Void>.makeStream()
         let (writes, recordedWrite) = AsyncStream<Int?>.makeStream()
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { 1 } write: { value in
                 recordedWrite.yield(value)
@@ -284,7 +284,7 @@ struct MutationTests {
     func failedConfirmationProtectsPublication(clear: Bool) async throws {
         let store = ConfirmationStore()
         let confirmed: Availability<Int> = clear ? .unavailable : .available(2)
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await store.value } write: { try await store.write($0) },
             mutate: { (value: Availability<Int>) in
@@ -337,7 +337,7 @@ struct MutationTests {
     func rollbackKeepsUnpersistedConfirmation() async throws {
         let store = ConfirmationStore()
         enum Edit: Sendable { case confirm, reject, increment }
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await store.value } write: { try await store.write($0) },
             mutate: { (edit: Edit) in
@@ -389,7 +389,7 @@ struct MutationTests {
         let (resume, allowLoadToFinish) = AsyncStream<Void>.makeStream()
         defer { allowLoadToFinish.finish() }
 
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await store.value } write: { try await store.write($0) },
             remote: .snapshot(staleAfter: .zero) {
@@ -430,7 +430,7 @@ struct MutationTests {
 
     @Test("A failed operation preserves an earlier acknowledged edit")
     func rollbackKeepsAcknowledgedEdit() async throws {
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self, local: LocalSource.testStore { 1 },
             mutate: { (value: Int) in
                 .update { _ in .available(value) } remote: {
@@ -453,7 +453,7 @@ struct MutationTests {
         let (writes, recordedWrite) = AsyncStream<Int?>.makeStream()
         defer { allowLoadToFinish.finish() }
 
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { 1 } write: { recordedWrite.yield($0) },
             remote: .snapshot {
@@ -487,7 +487,7 @@ struct MutationTests {
     func skipOrClearSnapshot() async throws {
         let service = CardService()
         let original = Card(id: 1, name: "Original")
-        let bucket = ValueBucket(
+        let bucket = Bucket(
             [Card].self,
             local: LocalSource.optionalFixture { [original] } write: { await service.persist($0) },
             mutate: { (clear: Bool) in
@@ -598,7 +598,7 @@ struct MutationTests {
     @Test("Each selected partition owns the handler and its snapshot")
     func partitionedHandler() async throws {
         let bucket = Partitioned { (partition: String) in
-            ValueBucket(
+            Bucket(
                 String.self,
                 remote: .snapshot { partition },
                 mutate: { (operation: LabelOperation) in

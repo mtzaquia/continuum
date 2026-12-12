@@ -23,36 +23,13 @@
 @_exported import struct IdentifiedCollections.IdentifiedArray
 @_exported import typealias IdentifiedCollections.IdentifiedArrayOf
 
-/// A bucket holding any sendable snapshot.
-public typealias ValueBucket<Value: Sendable, Operation: Sendable, Remote: RemoteSourceKind> =
-    Bucket<Value, Operation, Remote>
-
-/// A bucket whose snapshot is an ordered collection of uniquely identified items.
-///
-/// Use the same ID property in every source and edit. Each replacement snapshot
-/// supplies its own index, which determines how the bucket looks up an ID.
-public typealias IndexedBucket<
-    ID: Hashable & Sendable,
-    Item: Sendable,
-    Operation: Sendable,
-    Remote: RemoteSourceKind
-> = Bucket<IdentifiedArray<ID, Item>, Operation, Remote>
-
 public extension Bucket {
     /// Returns the published item for an ID, or `.unavailable` without starting a load.
+    ///
+    /// The current snapshot supplies the ID key path. Use the same ID property
+    /// in each source and edit to keep lookups consistent across replacements.
     subscript<ID, Item>(id: ID) -> Availability<Item> where Snapshot == IdentifiedArray<ID, Item> {
         guard case .available(let items) = value, let item = items[id: id] else { return .unavailable }
         return .available(item)
     }
 }
-
-/// A collection bucket whose index type is `Value.ID`.
-public typealias IdentifiedBucket<Value: Identifiable & Sendable, Remote: RemoteSourceKind> =
-    IndexedBucket<Value.ID, Value, Never, Remote> where Value.ID: Hashable & Sendable
-
-/// A collection bucket with a typed mutation operation and `Value.ID` as its index.
-public typealias MutableIdentifiedBucket<
-    Value: Identifiable & Sendable,
-    Operation: Sendable,
-    Remote: RemoteSourceKind
-> = IndexedBucket<Value.ID, Value, Operation, Remote> where Value.ID: Hashable & Sendable
