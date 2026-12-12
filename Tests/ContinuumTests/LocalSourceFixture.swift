@@ -50,3 +50,7 @@ extension Availability {
         if let fixture { self = .available(fixture) } else { self = .unavailable }
     }
 }
+
+nonisolated func indexedInts(_ values: [Int]) -> IdentifiedArray<Int, Int> {
+    IdentifiedArray(values, id: \.self, uniquingIDsWith: { _, latest in latest })
+}

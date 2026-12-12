@@ -20,7 +20,7 @@
 //  SOFTWARE.
 //
 
-/// The backing store for one atomic snapshot in a ``ValueBucket`` or ``IndexedBucket``.
+/// The backing store for one atomic snapshot in a ``Bucket``.
 ///
 /// Omit the source for an independent in-memory store per bucket or partition.
 /// A custom source supplies reads and writes for the whole snapshot. The
@@ -67,7 +67,7 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
     ///
     /// Reset clears the value without reapplying the seed.
     ///
-    /// - Parameter initialValue: The snapshot to normalize and publish at construction.
+    /// - Parameter initialValue: The snapshot to publish at construction.
     public static func inMemory(initialValue: Availability<Snapshot> = .unavailable) -> Self {
         Self(initialValue: initialValue, invalidationSignal: nil)
     }
@@ -75,7 +75,7 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
     /// Creates a memory store that resets the bucket on each event.
     ///
     /// - Parameters:
-    ///   - initialValue: The snapshot to normalize and publish at construction.
+    ///   - initialValue: The snapshot to publish at construction.
     ///   - invalidationSignal: Creates a sequence for each bucket's lifetime.
     public static func inMemory<Events: AsyncSequence & Sendable>(
         initialValue: Availability<Snapshot> = .unavailable,

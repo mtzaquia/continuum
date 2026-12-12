@@ -23,8 +23,14 @@
 /// An observed source or expression. Required inputs gate the transform.
 @MainActor
 public struct Input<Value: Sendable> {
-    let read: @MainActor () -> CompositionInputState<Value>
-    let loadSource: (any LoadableSource)?
+    let readValue: @MainActor () -> (value: Availability<Value>, revision: InputRevision)
+    let errors: @MainActor () -> [any Error]
+    let loadSource: SourceLoad?
+
+    func read() -> (value: Availability<Value>, revision: InputRevision, errors: [any Error]) {
+        let (value, revision) = readValue()
+        return (value, revision, errors())
+    }
 
     /// Observes a Continuum or external ``UpdateSource``.
     ///
@@ -32,25 +38,33 @@ public struct Input<Value: Sendable> {
     /// Set `loads` to `false` to observe it without forwarding loads.
     public init(_ source: any UpdateSource<Value>, loads: Bool = true) {
         let revisionSource = source as? any CompositionRevisionSource
-        read = {
-            .init(value: source.availability, revision: revisionSource?.inputRevision ?? .init(), errors: {
-                if let child = source as? Composition<Value> { return child.underlyingErrors }
-                return source.error.map { [$0] } ?? []
-            })
+        let child = source as? Composition<Value>
+        readValue = { (source.value, revisionSource?.inputRevision ?? .init()) }
+        errors = {
+            if let child { return child.underlyingErrors }
+            return source.error.map { [$0] } ?? []
         }
-        loadSource = loads ? (source as? any LoadableSource ?? ExternalSourceLoad(source)) : nil
+        loadSource = loads ? SourceLoad(source) { context in
+            if let child {
+                await child.load(in: context)
+            } else {
+                await source.loadForComposition(using: context.policy)
+            }
+        } : nil
     }
 
     /// Reads an observable expression. A domain `nil` is an available value.
     public init(_ read: @escaping @MainActor () -> Value) {
-        self.init(read: { .init(value: .available(read())) })
+        self.init(readValue: { (.available(read()), .init()) })
     }
 
     init(
-        read: @escaping @MainActor () -> CompositionInputState<Value>,
-        loadSource: (any LoadableSource)? = nil
+        readValue: @escaping @MainActor () -> (Availability<Value>, InputRevision),
+        errors: @escaping @MainActor () -> [any Error] = { [] },
+        loadSource: SourceLoad? = nil
     ) {
-        self.read = read
+        self.readValue = readValue
+        self.errors = errors
         self.loadSource = loadSource
     }
 
@@ -68,30 +82,13 @@ public struct Input<Value: Sendable> {
     private func optional<Wrapped: Sendable>(
         _ wrap: @escaping @MainActor (Value) -> Wrapped?
     ) -> Input<Wrapped?> {
-        Input<Wrapped?>(read: {
-            let state = read()
-            let value: Wrapped? = switch state.value {
+        Input<Wrapped?>(readValue: {
+            let value: Wrapped? = switch readValue().value {
             case .available(let value): wrap(value)
             case .unavailable: nil
             }
-            return .init(
-                value: .available(value),
-                errors: state.errors
-            )
-        }, loadSource: loadSource)
-    }
-}
-
-@MainActor
-private final class ExternalSourceLoad: LoadableSource {
-    private let source: any UpdateSource
-
-    init(_ source: any UpdateSource) { self.source = source }
-
-    var loadIdentity: ObjectIdentifier { ObjectIdentifier(source) }
-
-    func load(in context: SourceLoadContext) async {
-        await source.loadForComposition(using: context.policy)
+            return (.available(value), .init())
+        }, errors: errors, loadSource: loadSource)
     }
 }
 

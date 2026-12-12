@@ -22,7 +22,7 @@
 
 import IdentifiedCollections
 
-// Shared normalization for indexed snapshots and nested page accumulation.
+// Preserve the array field's order when nested pages overlap.
 nonisolated func orderedUniqueValues<Element, Index: Hashable>(
     _ values: [Element], indexedBy index: KeyPath<Element, Index>
 ) -> [Element] {

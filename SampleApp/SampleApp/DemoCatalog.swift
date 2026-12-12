@@ -9,6 +9,8 @@ nonisolated struct Product: Identifiable, Hashable, Sendable {
     let price: Int
 }
 
+typealias Products = IdentifiedArrayOf<Product>
+
 nonisolated enum CatalogMutation: Sendable {
     case store(Product)
     case remove(Int)
@@ -63,8 +65,7 @@ final class DemoCatalog {
         let remote = DemoRemote()
         self.remote = remote
 
-        products = IndexedBucket(
-            id: \Product.id,
+        products = Bucket(
             name: "sample.products",
             staleAfter: .zero,
             local: LocalSource {
@@ -75,10 +76,10 @@ final class DemoCatalog {
             },
             remote: RemoteSource {
                 let page = try await remote.products(after: nil)
-                return Page(values: page.values, next: page.next)
+                return Page(value: Products(uniqueElements: page.values), next: page.next)
             } nextPage: { cursor in
                 let page = try await remote.products(after: cursor)
-                return Page(values: page.values, next: page.next)
+                return Page(value: Products(uniqueElements: page.values), next: page.next)
             },
             mutate: { (operation: CatalogMutation) in
                 switch operation {
@@ -105,8 +106,7 @@ final class DemoCatalog {
         )
 
         recommendations = Partitioned { shelf in
-            IndexedBucket(
-                id: \Product.id,
+            Bucket(
                 name: "sample.recommendations",
                 remote: RemoteSource { try await remote.recommendations(for: shelf) }
             )
@@ -125,7 +125,7 @@ final class DemoCatalog {
             record(
                 .success,
                 title: "Remote snapshot established",
-                detail: "\(products.count) products were persisted locally before entering memory."
+                detail: "\((try? products.value.get().count) ?? 0) products were persisted locally before entering memory."
             )
         } catch {
             isFailureQueued = false
@@ -148,7 +148,7 @@ final class DemoCatalog {
             record(
                 .success,
                 title: "Page merged",
-                detail: "The ordered snapshot now contains \(products.count) products."
+                detail: "The ordered snapshot now contains \((try? products.value.get().count) ?? 0) products."
             )
         } catch {
             record(
@@ -198,7 +198,7 @@ final class DemoCatalog {
             record(
                 .success,
                 title: "Product removed",
-                detail: "The normalized snapshot now contains \(products.count) products."
+                detail: "The normalized snapshot now contains \((try? products.value.get().count) ?? 0) products."
             )
         } catch {
             record(
@@ -272,14 +272,14 @@ final class DemoCatalog {
 }
 
 private actor DemoCache {
-    private var snapshot: Availability<[Product]>
+    private var snapshot: Availability<Products>
 
-    init(snapshot: Availability<[Product]>) {
+    init(snapshot: Availability<Products>) {
         self.snapshot = snapshot
     }
 
-    func load() -> Availability<[Product]> { snapshot }
-    func persist(_ snapshot: Availability<[Product]>) { self.snapshot = snapshot }
+    func load() -> Availability<Products> { snapshot }
+    func persist(_ snapshot: Availability<Products>) { self.snapshot = snapshot }
 }
 
 private actor DemoRemote {
@@ -319,7 +319,7 @@ private actor DemoRemote {
         products.removeAll { $0.id == id }
     }
 
-    func recommendations(for shelf: Shelf) async throws -> [Product] {
+    func recommendations(for shelf: Shelf) async throws -> Products {
         try await pause()
         switch shelf {
         case .home:

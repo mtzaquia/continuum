@@ -5,14 +5,14 @@ Use `try await bucket.load()` to load a snapshot and read the result through `la
 ## Choose the snapshot
 
 ```swift
-let nickname = ValueBucket(String?.self)
-let feed = ValueBucket([Post].self)
-let posts = IndexedBucket(id: \Post.id)
+let nickname = Bucket(String?.self)
+let feed = Bucket([Post].self)
+let posts = Bucket(IdentifiedArrayOf<Post>.self)
 ```
 
-A single-value bucket stores the entire value, even when it’s an array. An indexed bucket stores an ordered array and supports lookup by ID. The first occurrence of an ID determines its position and the last occurrence supplies its value. Pass a sendable key path to a stable, hashable ID. For a derived ID, expose a computed property and pass its key path. Local and remote sources read and write ordinary arrays.
+`Bucket<Snapshot, Operation, Remote>` uses one snapshot type for local storage, remote loads, edits, composition inputs and updates. Ordinary arrays preserve duplicates. Choose `IdentifiedArrayOf<Post>` for unique posts by `Post.id` or `IdentifiedArray<ID, Post>` for a custom ID. Continuum exports both types from [Swift Identified Collections](https://github.com/pointfreeco/swift-identified-collections).
 
-Swift can infer the snapshot from a source, as in `ValueBucket(remote: RemoteSource { try await client.profile() })`. If you need to spell out the type, use `Never` for the operation when you omit `mutate:`, as in `ValueBucket<Profile, Never, RemoteKind.Snapshot>` or `IndexedBucket<Post.ID, Post, Never, RemoteKind.Snapshot>`. With a [typed mutation handler](remote-mutations.md#annotate-a-typed-bucket), replace `Never` with the operation type.
+Swift can infer the snapshot from a source, as in `Bucket(remote: RemoteSource { try await client.profile() })`. `ValueBucket<Value, Operation, Remote>` and `IndexedBucket<ID, Item, Operation, Remote>` are type aliases for `Bucket<Value, Operation, Remote>` and `Bucket<IdentifiedArray<ID, Item>, Operation, Remote>`. Omitting `mutate:` infers `Never` for `Operation`. [Typed handlers](remote-mutations.md#annotate-a-typed-bucket)
 
 Use `name:` for an optional [diagnostic label](diagnostics.md). Two buckets with the same name own independent state.
 
@@ -62,36 +62,37 @@ Set `staleAfter` when constructing either type of bucket with a remote source to
 
 ## Read indexed items
 
-`posts.items` returns an [`IdentifiedArray`](https://github.com/pointfreeco/swift-identified-collections) for the current snapshot. Its position and ID subscripts stay distinct even when the IDs are integers.
+Declare the identity when constructing the collection. For a custom or derived ID, pass a key path to a stable, hashable property.
 
 ```swift
-let numbers = IndexedBucket(
-  id: \Int.self,
-  local: .inMemory(initialValue: .available([7, 0, 7]))
-)
-
-let first = numbers.items[0]       // 7
-let zero = numbers.items[id: 0]    // Optional(0)
-let ids = Array(numbers.items.ids) // [7, 0]
+let seed = IdentifiedArray(uniqueElements: [7, 0], id: \Int.self)
+let numbers = Bucket(local: .inMemory(initialValue: .available(seed)))
+let items = try numbers.value.get()
+let first = items[0]         // 7 at position 0
+let zero = items[id: 0]      // Optional(0)
+let published = numbers[0]   // .available(0) for ID 0
+let ids = Array(items.ids)   // [7, 0]
+let values = items.elements  // [7, 0]
 ```
 
-The first access builds the index. Reads reuse it until the bucket publishes a new snapshot. The collection is empty while the snapshot is unavailable. Use `isLoaded` to distinguish that state from a loaded empty collection. Editing a local copy leaves the bucket unchanged. Use [`mutate`](remote-mutations.md) to publish edits.
+Use the same ID property in every local read, remote page, committed write and whole-collection edit. For example, `\Post.id` and `\Post.authorID` can both produce `IdentifiedArray<Int, Post>`. Swift checks the ID type, but the source chooses the property. Continuum keeps each replacement collection’s own index. Switching properties changes what `posts[42]` looks up.
 
-To fetch a missing author for a post, use a [relationship resolver](composition.md#resolve-related-entries). The resolver can check `authors.items[id: id]` before calling the service.
+Use `IdentifiedArrayOf<Post>(uniqueElements: posts)` only when IDs are unique. If an API can return repeated IDs, build `IdentifiedArrayOf<Post>(posts, uniquingIDsWith: { _, latest in latest })` in the source. Overlapping [pages](pagination.md) update existing entries in place.
 
+`.unavailable` means there is no snapshot. An available collection can have `items.isEmpty == true`. For an empty list placeholder in a view, use `(try? posts.value.get()) ?? []` when the items are `Identifiable`. Editing a local copy leaves the bucket unchanged. Use [`mutate`](remote-mutations.md) to publish edits.
+
+To fetch a missing author for a post, use a [relationship resolver](composition.md#resolve-related-entries). The resolver can check `authors[id]` before calling the service.
 
 ## Read loading state
 
 | Property | Use |
 | --- | --- |
 | `latest` | Read availability and the current error together. |
-| `availability` | Track whether a snapshot is present independently of errors. |
+| `value` | Read the snapshot as `Availability<Snapshot>` independently of load errors. |
 | `isLoaded` | Tell an established snapshot, including an empty array, from an unavailable one. |
 | `isLoading` | Track full snapshot loading, including refreshes. |
 | `error` | Observe snapshot and page load failures, including persistence during a load. |
 | `pagination` | Track continuation progress and availability on a paginated bucket. |
-
-A single-value bucket exposes its snapshot through `value`, including when the payload is a collection. Indexed buckets expose `items`, `keys`, `values`, `elements`, `count`, and `isEmpty`. The bucket subscript and `value(for:)` return `Availability` for individual entries, while `items[id:]` returns an optional.
 
 Use `try bucket[id].get()` when the caller requires an available entry. `get()` returns the payload as-is, so `.available(nil)` returns `nil` and `.unavailable` throws `AvailabilityError.unavailable`. Read `latest.error` for the bucket's load failure.
 

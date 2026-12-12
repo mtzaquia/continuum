@@ -37,32 +37,15 @@ nonisolated public struct CompositionError: LocalizedError {
     public var errorDescription: String? { errors.first?.localizedDescription }
 }
 
-@MainActor
-struct CompositionInputState<Value: Sendable> {
-    let value: Availability<Value>
-    var revision = InputRevision()
-    // Read operation errors separately from the transform's dependencies.
-    var errors: @MainActor () -> [any Error] = { [] }
+// Keep enough history to recognize a reset even if Observation coalesces
+// the clear with another publication or a sibling's failure.
+private struct InputStatus {
+    let revision: InputRevision
+    let isIdle: Bool
 
-    func requireValue() -> Value {
-        guard case .available(let value) = value else {
-            preconditionFailure("A composition can only transform available inputs.")
-        }
-        return value
+    func wasReset(since previous: Self) -> Bool {
+        revision.reset != previous.revision.reset || (isIdle && !previous.isIdle)
     }
-}
-
-@MainActor
-struct CompositionEvaluation<Output: Sendable> {
-    struct ErrorReport {
-        let underlying: [any Error]
-        let mapped: (any Error)?
-        let unavailableWithoutError: [Bool]
-    }
-
-    let inputRevisions: [InputRevision]
-    let value: Availability<Output>
-    let reportErrors: @MainActor () -> ErrorReport
 }
 
 /// Combines observed inputs into a live result on the main actor.
@@ -82,169 +65,21 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     /// The availability and error delivered to each subscriber.
     public typealias Element = Update<Output>
 
-    /// The current availability and error.
-    public var latest: Element { .init(value: availability, error: error) }
-
-    /// The composed value's availability, tracked separately from errors.
-    public var availability: Availability<Output> { publishedValue }
-
-    /// The current errors from inputs and the transform, mapped by `mapFailures`.
-    ///
-    /// Includes optional and nested input errors. The same mapped error is
-    /// available in ``latest`` and in elements delivered by the sequence.
-    public var error: (any Error)? { currentError }
+    /// The current output and its mapped input and transform errors.
+    public private(set) var latest = Element(value: .unavailable)
 
     /// Whether any composition load is still waiting for its sources.
     public var isLoading: Bool { activeLoads > 0 }
 
     private(set) var inputRevision = InputRevision()
-    private var publishedValue: Availability<Output> = .unavailable
     private(set) var underlyingErrors: [any Error] = []
-    private var currentError: (any Error)?
     private var activeLoads = 0
-    @ObservationIgnored private let evaluate: @MainActor () -> CompositionEvaluation<Output>
-    @ObservationIgnored private let loadSources: [any LoadableSource]
-    @ObservationIgnored private var subscribers: [UUID: AsyncStream<Element>.Continuation] = [:]
-    @ObservationIgnored private var previousInputRevisions: [InputRevision] = []
-    @ObservationIgnored private var previousUnavailableInputs: [Bool] = []
+    @ObservationIgnored private let evaluate: @MainActor (Composition) -> Void
+    @ObservationIgnored private let loadSources: [SourceLoad]
     @ObservationIgnored private let observation = ObservationSubscription()
-    @ObservationIgnored private let errorObservation = ObservationSubscription()
-    @ObservationIgnored private var reportErrors: (@MainActor () -> CompositionEvaluation<Output>.ErrorReport)?
+    @ObservationIgnored private let subscribers = UpdateSubscribers<Output>()
+    @ObservationIgnored private var previousInputs: [InputStatus] = []
 
-    init(
-        loadSources: [any LoadableSource],
-        evaluate: @escaping @MainActor () -> CompositionEvaluation<Output>
-    ) {
-        self.loadSources = loadSources
-        self.evaluate = evaluate
-        recompute()
-    }
-
-    /// Loads participating sources and processes pending input observations.
-    ///
-    /// Each source loads once per call, including across nested compositions.
-    /// Independent sources load concurrently. Observe failures through
-    /// ``error`` or ``latest``.
-    ///
-    /// - Parameter policy: How to load each input using its available sources.
-    public func load(using policy: CompositionLoadPolicy = .automatic) async {
-        await SourceLoadContext.load(self, using: policy)
-    }
-
-    func load(in context: SourceLoadContext) async {
-        activeLoads += 1
-        defer { activeLoads -= 1 }
-        await context.loadAll(loadSources)
-        flushObservations()
-    }
-
-    private func flushObservations() {
-        if !observation.change.isCurrent {
-            recompute()
-        } else if !errorObservation.change.isCurrent {
-            let hadErrors = !underlyingErrors.isEmpty
-            previousUnavailableInputs = recomputeErrors()
-            if hadErrors || !underlyingErrors.isEmpty { yieldToSubscribers(latest) }
-        }
-    }
-
-    private func recompute() {
-        let wasIdle = latest.isIdle
-        let state = observation.track { evaluate() } onChange: { [weak self] in
-            self?.flushObservations()
-        }
-        reportErrors = state.reportErrors
-        let unavailableInputs = recomputeErrors()
-        publishedValue = state.value
-        let revisions = zip(state.inputRevisions, previousInputRevisions)
-        if revisions.contains(where: { $0.refresh != $1.refresh }) {
-            inputRevision.refresh &+= 1
-        }
-        let invalidated = revisions.contains { $0.reset != $1.reset }
-            || zip(unavailableInputs, previousUnavailableInputs).contains { $0 && !$1 }
-        previousInputRevisions = state.inputRevisions
-        previousUnavailableInputs = unavailableInputs
-        let update = latest
-        if invalidated || (!wasIdle && update.isIdle) {
-            inputRevision.reset &+= 1
-        }
-        if invalidated, !wasIdle, !update.isIdle {
-            yieldToSubscribers(.init(value: .unavailable))
-        }
-        if !wasIdle || !update.isIdle {
-            yieldToSubscribers(update)
-        }
-    }
-
-    private func recomputeErrors() -> [Bool] {
-        guard let reportErrors else { return [] }
-        let errors = errorObservation.track { reportErrors() } onChange: { [weak self] in
-            self?.flushObservations()
-        }
-        if !underlyingErrors.isEmpty || !errors.underlying.isEmpty {
-            underlyingErrors = errors.underlying
-            currentError = errors.mapped
-        }
-        return errors.unavailableWithoutError
-    }
-
-    private func yieldToSubscribers(_ update: Element) {
-        for continuation in subscribers.values { continuation.yield(update) }
-    }
-
-    /// Creates an independent subscription with unbounded buffering.
-    /// Changes to availability or error can produce an element.
-    nonisolated public func makeAsyncIterator() -> AsyncIterator {
-        let id = UUID()
-        let (stream, continuation) = AsyncStream<Element>.makeStream()
-        let registration = Task { @MainActor in
-            guard !Task.isCancelled else { continuation.finish(); return }
-            subscribers[id] = continuation
-            let update = latest
-            if !update.isIdle { continuation.yield(update) }
-        }
-        continuation.onTermination = { [weak self] _ in
-            registration.cancel()
-            Task { @MainActor [weak self] in self?.subscribers[id] = nil }
-        }
-        return AsyncIterator(iterator: stream.makeAsyncIterator(), lifetime: BucketObservationLifetime {
-            continuation.finish()
-        }, owner: self)
-    }
-
-    /// Iterates outcomes while retaining the composition and its subscription.
-    nonisolated public struct AsyncIterator: AsyncIteratorProtocol {
-        private var iterator: AsyncStream<Element>.Iterator
-        private let lifetime: BucketObservationLifetime
-        private let owner: Composition
-
-        fileprivate nonisolated init(
-            iterator: AsyncStream<Element>.Iterator,
-            lifetime: BucketObservationLifetime,
-            owner: Composition
-        ) {
-            self.iterator = iterator
-            self.lifetime = lifetime
-            self.owner = owner
-        }
-
-        /// Waits for the next outcome, or returns `nil` after cancellation.
-        @concurrent public mutating func next() async -> Element? {
-            await iterator.next()
-        }
-    }
-}
-
-final class BucketObservationLifetime: Sendable {
-    let finish: @Sendable () -> Void
-    init(_ finish: @escaping @Sendable () -> Void) { self.finish = finish }
-    deinit { finish() }
-}
-
-
-extension Composition: UpdateSource, LoadableSource, CompositionRevisionSource {}
-
-public extension Composition {
     /// Creates a live, observable and asynchronously iterable snapshot composition.
     ///
     /// Required unavailability or a thrown transform leaves the output unavailable.
@@ -261,50 +96,143 @@ public extension Composition {
     ///     the result between ``error`` and ``latest``. Keep the
     ///     closure free of side effects.
     ///   - transform: Produces an output when all required inputs succeed.
-    ///     Keep the closure free of side effects because observation can
-    ///     reevaluate it.
-    convenience init<each Value: Sendable>(
+    ///     Value and error changes can rerun this closure. Declare observable
+    ///     dependencies with `Input` and keep the transform free of side effects.
+    public init<each Value: Sendable>(
         @CompositionBuilder _ inputs: () -> CompositionInputs<repeat each Value>,
         mapFailures: @escaping @MainActor ([any Error]) -> any Error = { CompositionError($0) },
         transform: @escaping @MainActor (repeat each Value) throws -> Output
     ) {
         let inputs = inputs().inputs
-        var loadSources: [any LoadableSource] = []
+        var sources: [SourceLoad] = []
         for input in repeat each inputs {
-            if let source = input.loadSource { loadSources.append(source) }
+            if let source = input.loadSource { sources.append(source) }
         }
-        self.init(loadSources: loadSources) {
-            let states = (repeat (each inputs).read())
-            var inputRevisions: [InputRevision] = []
-            var inputAvailability: [Bool] = []
-            var reports: [@MainActor () -> [any Error]] = []
-            for state in repeat each states {
-                inputRevisions.append(state.revision)
-                inputAvailability.append(state.value.isAvailable)
-                reports.append(state.errors)
+        loadSources = sources
+
+        evaluate = { composition in
+            let states = composition.observation.track {
+                (repeat (each inputs).read())
+            } onChange: { [weak composition] in
+                composition?.recompute()
             }
-            let value: Availability<Output>
-            var transformError: (any Error)?
-            if inputAvailability.contains(false) {
-                value = .unavailable
-            } else {
+
+            var statuses: [InputStatus] = []
+            var errors: [any Error] = []
+            var ready = true
+            for state in repeat each states {
+                let available = state.value.isAvailable
+                if !available { ready = false }
+                statuses.append(InputStatus(revision: state.revision, isIdle: !available && state.errors.isEmpty))
+                errors.append(contentsOf: state.errors)
+            }
+
+            var value: Availability<Output> = .unavailable
+            if ready {
                 do {
-                    value = .available(try transform(repeat (each states).requireValue()))
+                    value = .available(try transform(repeat (each states).value.get()))
                 } catch {
-                    value = .unavailable
-                    transformError = error
+                    errors.append(error)
                 }
             }
-            return .init(inputRevisions: inputRevisions, value: value) {
-                let inputErrors = reports.map { $0() }
-                var errors = inputErrors.flatMap { $0 }
-                if let transformError { errors.append(transformError) }
-                return .init(
-                    underlying: errors,
-                    mapped: errors.isEmpty ? nil : mapFailures(errors),
-                    unavailableWithoutError: zip(inputAvailability, inputErrors).map { !$0 && $1.isEmpty }
-                )
+            let update = Update(value: value, error: errors.isEmpty ? nil : mapFailures(errors))
+            composition.publish(update, errors: errors, inputs: statuses)
+        }
+        recompute()
+    }
+
+    /// Loads participating sources and processes pending input observations.
+    ///
+    /// Each source loads once per call, including across nested compositions.
+    /// Independent sources load concurrently. Cancellation propagates to
+    /// participating sources. Buckets keep their shared fetches running.
+    /// Observe failures through ``error`` or ``latest``.
+    ///
+    /// - Parameter policy: How to load each input using its available sources.
+    public func load(using policy: CompositionLoadPolicy = .automatic) async {
+        await load(in: SourceLoadContext(policy: policy))
+    }
+
+    /// Loads this composition through the public source contract.
+    public func loadForComposition(using policy: CompositionLoadPolicy) async {
+        await load(using: policy)
+    }
+
+    func load(in context: SourceLoadContext) async {
+        activeLoads += 1
+        defer { activeLoads -= 1 }
+        await withDiscardingTaskGroup { group in
+            for source in loadSources {
+                group.addTask { await context.load(source) }
             }
         }
+        if !observation.change.isCurrent { recompute() }
+    }
+
+    private func recompute() {
+        evaluate(self)
+    }
+
+    private func publish(_ update: Element, errors: [any Error], inputs: [InputStatus]) {
+        let changes = zip(inputs, previousInputs)
+        if changes.contains(where: { $0.revision.refresh != $1.revision.refresh }) {
+            inputRevision.refresh &+= 1
+        }
+        if changes.contains(where: { $0.wasReset(since: $1) })
+            || (!latest.isIdle && update.isIdle) {
+            inputRevision.reset &+= 1
+        }
+        previousInputs = inputs
+        underlyingErrors = errors
+        latest = update
+        subscribers.publish(update, reset: inputRevision.reset)
+    }
+
+    /// An independent subscription to composed outcomes.
+    public typealias AsyncIterator = AsyncStream<Element>.Iterator
+
+    /// Creates an independent subscription with unbounded buffering.
+    nonisolated public func makeAsyncIterator() -> AsyncIterator {
+        subscribers.makeIterator(for: self)
+    }
+}
+
+extension Composition: UpdateSource, CompositionRevisionSource {}
+
+/// Two inputs referring to the same source share its load, even if they
+/// expose different values to their transforms.
+@MainActor
+struct SourceLoad {
+    let id: ObjectIdentifier
+    let perform: @MainActor (SourceLoadContext) async -> Void
+
+    init(_ source: AnyObject, perform: @escaping @MainActor (SourceLoadContext) async -> Void) {
+        id = ObjectIdentifier(source)
+        self.perform = perform
+    }
+}
+
+/// One top-level call shares completion across all its branches. Each first
+/// visit runs in the caller's task group, which also owns cancellation.
+@MainActor
+final class SourceLoadContext {
+    let policy: CompositionLoadPolicy
+    private var finished: Set<ObjectIdentifier> = []
+    private var pending: [ObjectIdentifier: [CheckedContinuation<Void, Never>]] = [:]
+
+    init(policy: CompositionLoadPolicy) { self.policy = policy }
+
+    func load(_ source: SourceLoad) async {
+        let id = source.id
+        guard !Task.isCancelled, !finished.contains(id) else { return }
+        if pending[id] != nil {
+            await withCheckedContinuation { pending[id, default: []].append($0) }
+            return
+        }
+
+        pending[id] = []
+        await source.perform(self)
+        finished.insert(id)
+        for waiter in pending.removeValue(forKey: id) ?? [] { waiter.resume() }
     }
 }

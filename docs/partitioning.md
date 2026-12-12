@@ -4,9 +4,9 @@ Use `Partitioned` to create one bucket per key, such as a list of posts for each
 
 ```swift
 let postsByAccount = Partitioned { (accountID: Account.ID) in
-  IndexedBucket(
-    id: \Post.id,
-    remote: RemoteSource { try await client.posts(accountID: accountID) }
+  Bucket(
+    IdentifiedArrayOf<Post>.self,
+    remote: RemoteSource { IdentifiedArrayOf(uniqueElements: try await client.posts(accountID: accountID)) }
   )
 }
 

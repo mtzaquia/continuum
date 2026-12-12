@@ -4,6 +4,120 @@ import Testing
 
 @Suite("Relationship inputs", .timeLimit(.minutes(1)))
 struct RelationshipInputTests {
+    @Test("Finishing lookups uses the observed root and keeps optional nil entries")
+    func observedRoot() async throws {
+        var reads = 0
+        var calls = 0
+        let rows = Composition {
+            Input {
+                reads += 1
+                return [1, 1]
+            }.resolving(\.self) { _ -> String? in
+                calls += 1
+                return nil
+            }
+        } transform: { $0 }
+
+        await rows.load()
+        let pair = try rows.latest.value.get()
+        #expect(reads == 1)
+        #expect(calls == 1)
+        #expect(pair.root == [1, 1])
+        #expect(pair.related.keys.contains(1))
+        #expect(rows.error == nil)
+    }
+
+    @Test("An overlapping load cannot retry the failure of a newer attempt")
+    func overlappingRetries() async {
+        let gate = OperationGate<Void>()
+        let posts = DelayedRoot(gate: gate)
+        var calls = 0
+        let rows = Composition {
+            Input(posts).resolving(\.self) { id -> Int in
+                calls += 1
+                if calls < 3 { throw LookupFailure.offline }
+                return id
+            }
+        } transform: { $0.root }
+
+        await waitUntil { rows.error != nil }
+        let slow = Task { await rows.load(using: .local) }
+        await gate.started()
+        await rows.load()
+        #expect(calls == 2)
+        await gate.finish(())
+        await slow.value
+        #expect(calls == 2)
+        #expect(rows.error != nil)
+        await rows.load()
+        #expect(calls == 3)
+        #expect(rows.latest.value == .available([1]))
+        #expect(rows.error == nil)
+    }
+
+    @Test("A full refresh replaces an in-flight lookup for the same ID")
+    func replacedLookup() async throws {
+        let first = OperationGate<String>()
+        let replacement = OperationGate<String>()
+        let (returned, didReturn) = AsyncStream<Void>.makeStream()
+        var calls = 0
+        let posts = ValueBucket(
+            [Int].self, local: .inMemory(initialValue: .available([1])), remote: RemoteSource { [1] }
+        )
+        let rows = Composition {
+            Input(posts).resolving(\.self) { _ in
+                calls += 1
+                if calls == 1 {
+                    let name = await first.wait()
+                    #expect(Task.isCancelled)
+                    didReturn.finish()
+                    return name
+                }
+                return await replacement.wait()
+            }
+        } transform: { $0.related[1] }
+
+        await first.started()
+        let refresh = Task { await rows.load(using: .remoteWhenAvailable) }
+        await replacement.started()
+        await first.finish("obsolete")
+        for await _ in returned {}
+        #expect(rows.isLoading)
+        #expect(!rows.latest.value.isAvailable)
+        await replacement.finish("current")
+        await refresh.value
+        #expect(rows.latest.value == .available("current"))
+        #expect(calls == 2)
+    }
+
+    @Test("The first failure follows root order, including after reordering")
+    func orderedFailures() async throws {
+        struct Missing: Error, Equatable { let id: Int }
+        let posts = ValueBucket(
+            [Int].self, local: .inMemory(initialValue: .available([2, 1, 2])),
+            mutate: { (ids: [Int]) in .update { _ in .available(ids) } }
+        )
+        var calls = 0
+        let first = OperationGate<Void>()
+        let rows = Composition {
+            Input(posts).resolving(\.self) { id -> Int in
+                calls += 1
+                if id == 2 { await first.wait() }
+                throw Missing(id: id)
+            }
+        } transform: { $0.root }
+        await first.started()
+        await first.finish(())
+        await waitUntil { rows.error != nil }
+        #expect((rows.error as? CompositionError)?.errors.first as? Missing == Missing(id: 2))
+        try await posts.mutate([1, 2])
+        await waitUntil { ((rows.error as? CompositionError)?.errors.first as? Missing)?.id == 1 }
+        #expect(calls == 2)
+        try await posts.mutate([])
+        await waitUntil { rows.latest.value == .available([]) }
+        #expect(rows.error == nil)
+    }
+
     @Test("Local policy loads only the root from storage and still waits for the resolver")
     func localRoot() async throws {
         let lookups = EntryLookups()
@@ -174,8 +288,8 @@ struct RelationshipInputTests {
     @Test("Remote root loads reuse local entries and fetch distinct missing IDs in parallel")
     func resolvesMissingEntries() async throws {
         let lookups = EntryLookups()
-        let authors = IndexedBucket(
-            id: \Author.id,
+        let authors = Bucket(
+            IdentifiedArrayOf<Author>.self,
             local: .inMemory(initialValue: .available([Author(id: 1, name: "Local")])),
             mutate: { (author: Author) in
                 .update { _ in .available([author]) }
@@ -191,7 +305,7 @@ struct RelationshipInputTests {
         )
         let child = Composition {
             Input(posts).resolving(\.authorID) { id in
-                if let author = authors.items[id: id] { return author }
+                if let author = try? authors[id].get() { return author }
                 return try await lookups.load(id)
             }
         } transform: { $0 }
@@ -217,7 +331,7 @@ struct RelationshipInputTests {
         #expect(result.related[1]?.name == "Local")
         #expect(result.related[2]?.name == "Two")
         #expect(result.related[3]?.name == "Three")
-        #expect(authors.values.map(\.id) == [1])
+        #expect(try authors.value.get().map(\.id) == [1])
         #expect(snapshot(screen.latest) == 7)
 
         try await authors.mutate(Author(id: 1, name: "Edited"))
@@ -233,8 +347,8 @@ struct RelationshipInputTests {
     @Test("A complete cached relationship publishes during refresh and stays visible through final lookups")
     func publishesCachedPairDuringRefresh() async throws {
         let lookups = EntryLookups()
-        let authors = IndexedBucket(
-            id: \Author.id,
+        let authors = Bucket(
+            IdentifiedArrayOf<Author>.self,
             local: .inMemory(initialValue: .available([Author(id: 1, name: "Local")]))
         )
         let (refreshing, didStartRefresh) = AsyncStream<Void>.makeStream()
@@ -253,7 +367,7 @@ struct RelationshipInputTests {
         )
         let screen = Composition {
             Input(posts).resolving(\.authorID) { id in
-                if let author = authors.items[id: id] { return author }
+                if let author = try? authors[id].get() { return author }
                 return try await lookups.load(id)
             }
         } transform: { $0 }
@@ -287,8 +401,8 @@ struct RelationshipInputTests {
     func retriesCurrentPage() async throws {
         let lookups = EntryLookups()
         let pages = RootLoads()
-        let authors = IndexedBucket(
-            id: \Author.id,
+        let authors = Bucket(
+            IdentifiedArrayOf<Author>.self,
             local: .inMemory(initialValue: .available([Author(id: 1, name: "Local")])),
             mutate: { (author: Author) in
                 .update { _ in .available([author]) }
@@ -305,7 +419,7 @@ struct RelationshipInputTests {
         )
         let screen = Composition {
             Input(posts).resolving(\.authorID) { id in
-                if let author = authors.items[id: id] { return author }
+                if let author = try? authors[id].get() { return author }
                 return try await lookups.load(id)
             }
         } transform: { $0.root.count }
@@ -388,6 +502,18 @@ struct RelationshipInputTests {
 private nonisolated struct Post: Sendable { let authorID: Int }
 private nonisolated struct Author: Identifiable, Sendable { let id: Int; let name: String }
 private enum LookupFailure: Error { case offline }
+
+@MainActor @Observable
+private final class DelayedRoot: UpdateSource {
+    let latest = Update(value: Availability.available([1]))
+    let gate: OperationGate<Void>
+
+    init(gate: OperationGate<Void>) { self.gate = gate }
+
+    func loadForComposition(using policy: CompositionLoadPolicy) async {
+        if policy == .local { await gate.wait() }
+    }
+}
 
 private actor RootLoads {
     private(set) var count = 0

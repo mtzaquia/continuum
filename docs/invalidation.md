@@ -10,12 +10,12 @@ Pass a sendable event-sequence factory to `LocalSource.inMemory(invalidationSign
 import Continuum
 import Foundation
 
-let posts = IndexedBucket(
-  id: \Post.id,
+let posts = Bucket(
+  IdentifiedArrayOf<Post>.self,
   local: .inMemory(invalidationSignal: {
     NotificationCenter.default.notifications(named: Notification.Name("accountDidChange"))
   }),
-  remote: RemoteSource { try await client.posts() }
+  remote: RemoteSource { IdentifiedArrayOf(uniqueElements: try await client.posts()) }
 )
 ```
 

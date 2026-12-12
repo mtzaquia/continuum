@@ -2,7 +2,7 @@
 
 Continuum is a Swift library for loading, observing, and combining typed snapshots.
 
-- A **bucket** owns one snapshot and its load, mutation, and reset operations. An indexed bucket exposes [ordered items](docs/loading.md#read-indexed-items) through `items` and supports lookup by ID.
+- A **bucket** owns one snapshot and its load, mutation, and reset operations. Choose an [identified array](docs/loading.md#read-indexed-items) as its snapshot for ordered access and lookup by ID.
 - **`Partitioned`** creates and retains one bucket per key, such as one list per account.
 - A **composition** derives one result from observable inputs and coordinates their loads. External `UpdateSource` inputs can opt into loading with `loadForComposition(using:)`.
 
@@ -26,7 +26,7 @@ To install the 3.0 prerelease, pin `3.0.0-beta.2` in Swift Package Manager or se
 
 This example uses the unreleased API on this branch. For the published beta, see the [beta.2 examples](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.2#five-minute-start).
 
-Use `ValueBucket(Profile.self)` for a single value and `IndexedBucket(id: \Post.id)` for an ordered collection. In this example, a bucket loads posts and a composition turns them into titles. Replace the example `RemoteSource` closure with your client call.
+Use `Bucket(Profile.self)` for a profile and `Bucket(IdentifiedArrayOf<Post>.self)` for posts indexed by ID. In this example, a bucket loads posts and a composition turns them into titles. Replace the example `RemoteSource` closure with your client call.
 
 ```swift
 import Continuum
@@ -38,8 +38,8 @@ nonisolated struct Post: Identifiable, Sendable {
 
 @MainActor
 func showPostTitles() async {
-  let posts = IndexedBucket(
-    id: \Post.id,
+  let posts = Bucket(
+    IdentifiedArrayOf<Post>.self,
     remote: RemoteSource { [Post(id: 1, title: "Hello, Continuum")] }
   )
   let titles = Composition { Input(posts) } transform: { posts in
@@ -48,12 +48,8 @@ func showPostTitles() async {
 
   await titles.load()
 
-  let update = titles.latest
-  switch update.value {
-  case .available(let value): print(value)
-  case .unavailable: break
-  }
-  if let error = update.error { print(error) }
+  if case .available(let value) = titles.value { print(value) }
+  if let error = titles.error { print(error) }
 }
 ```
 

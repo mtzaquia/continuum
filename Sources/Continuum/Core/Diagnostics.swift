@@ -56,6 +56,17 @@ nonisolated public enum Continuum {
     }
 }
 
+// Count entries in identified arrays and treat all other snapshots as one value.
+private nonisolated protocol CountedSnapshot {
+    var count: Int { get }
+}
+
+extension IdentifiedArray: CountedSnapshot {}
+
+nonisolated func snapshotCount<Snapshot>(_ snapshot: Snapshot) -> Int {
+    (snapshot as? any CountedSnapshot)?.count ?? 1
+}
+
 nonisolated struct BucketLogIdentity: Equatable, Sendable {
     let namespace: String
     let instanceID: String

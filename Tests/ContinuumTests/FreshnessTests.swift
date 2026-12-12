@@ -95,9 +95,9 @@ struct FreshnessTests {
             remote: RemoteSource { [try await service.load()] }
         )
         root.now = { time.instant }
-        let related = IndexedBucket(
-            id: \Int.self,
-            local: LocalSource.testStore { [1, 2] }
+        let related = Bucket(
+            IdentifiedArray<Int, Int>.self,
+            local: LocalSource.testStore { indexedInts([1, 2]) }
         )
         try await root.load()
         try await related.load()
@@ -387,12 +387,12 @@ struct FreshnessTests {
     func partialUpdates() async throws {
         let time = TestTime()
         let service = Service()
-        let bucket: IndexedBucket<Int, Int, ItemEdit<Int, Int>, RemoteKind.Forward> = IndexedBucket(
-            id: \Int.self,
+        let bucket: IndexedBucket<Int, Int, ItemEdit<Int, Int>, RemoteKind.Forward> = Bucket(
+            IdentifiedArray<Int, Int>.self,
             staleAfter: .seconds(10),
             remote: RemoteSource {
-                Page(values: [try await service.load()], next: 1)
-            } nextPage: { (_: Int) in Page(values: [2], next: Optional<Int>.none) },
+                Page(value: indexedInts([try await service.load()]), next: 1)
+            } nextPage: { (_: Int) in Page(value: indexedInts([2]), next: Optional<Int>.none) },
             mutate: editItems
         )
         bucket.now = { time.instant }
@@ -403,10 +403,10 @@ struct FreshnessTests {
         try await bucket.mutate(.delete(3))
         time.advance(by: .seconds(4))
         try await bucket.loadNext()
-        #expect(bucket.latest.value == .available([1, 2]))
+        #expect(bucket.latest.value == .available(indexedInts([1, 2])))
         time.advance(by: .seconds(2))
         try await bucket.load()
-        #expect(bucket.latest.value == .available([2]))
+        #expect(bucket.latest.value == .available(indexedInts([2])))
         #expect(service.calls == 2)
     }
 

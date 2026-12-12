@@ -9,9 +9,9 @@ enum PostEdit: Sendable {
   case rename(Post.ID, title: String)
 }
 
-let posts = IndexedBucket(
-  id: \Post.id,
-  remote: RemoteSource { try await client.posts() },
+let posts = Bucket(
+  IdentifiedArrayOf<Post>.self,
+  remote: RemoteSource { IdentifiedArrayOf(uniqueElements: try await client.posts()) },
   mutate: { (edit: PostEdit) in
     switch edit {
     case let .rename(id, title):
@@ -52,11 +52,11 @@ A clear also clears the bucket's load error. Rolling back an optimistic clear re
 
 ## Edit an indexed collection
 
-A value bucket passes its value directly to the edit. An indexed bucket passes an `IdentifiedArray<ID, Item>` with the bucket's ID key path. Whole-collection edits and their remote replacements use that same collection type. Local sources, remote sources, `bucket.latest`, and composition inputs continue to use `[Item]`.
+The edit receives the same snapshot type as the sources, observation and composition inputs. For indexed posts, that type is `IdentifiedArrayOf<Post>`.
 
 ```swift
-let favorites = IndexedBucket(
-  id: \Post.id,
+let favorites = Bucket(
+  IdentifiedArrayOf<Post>.self,
   local: .inMemory(initialValue: .available([])),
   mutate: { (post: Post) in
     .update { items in
@@ -95,7 +95,7 @@ let rename: @MainActor @Sendable (PostEdit) -> MutationPlan<IdentifiedArray<Post
 
 | Snapshot | Standalone | Partitioned |
 | --- | --- | --- |
-| Single value | `ValueBucket<Value, Operation, Remote>` | `Partitioned<Partition, ValueBucket<Value, Operation, Remote>>` |
+| Single value | `Bucket<Value, Operation, Remote>` | `Partitioned<Partition, Bucket<Value, Operation, Remote>>` |
 | Indexed by `Identifiable.id` | `MutableIdentifiedBucket<Value, Operation, Remote>` | `Partitioned<Partition, MutableIdentifiedBucket<Value, Operation, Remote>>` |
 | Custom index | `IndexedBucket<ID, Value, Operation, Remote>` | `Partitioned<Partition, IndexedBucket<ID, Value, Operation, Remote>>` |
 

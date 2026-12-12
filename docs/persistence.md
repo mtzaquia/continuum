@@ -4,7 +4,7 @@ The local source determines the committed snapshot. A remote source supplies new
 
 Omit `local:` to use each bucket’s published snapshot as its in-memory store. Pass a `LocalSource { … } persist: { … }` as `local:` to use your own store.
 
-`LocalSource.inMemory(initialValue: .available(value))` normalizes and publishes the seed at construction. An omitted seed leaves the bucket unavailable. Reset clears the seed along with later writes.
+`LocalSource.inMemory(initialValue: .available(value))` publishes the seed at construction. An omitted seed leaves the bucket unavailable. Reset clears the seed along with later writes.
 
 Use `load(using: .local)` after another writer changes the store. A fresh `load()` reuses the publication without invoking your read closure. [Load policies](loading.md#select-a-load-policy)
 
@@ -13,31 +13,31 @@ Use `load(using: .local)` after another writer changes the store. A fresh `load(
 When a store transforms its input, return the value that a subsequent read would produce. If the database supports it, write and retrieve the result in one transaction. Continuum uses this result directly without issuing a second read.
 
 ```swift
-let posts = IndexedBucket(
-  id: \Post.id,
+let posts = Bucket(
+  IdentifiedArrayOf<Post>.self,
   local: LocalSource {
     if let posts = try await database.posts() {
-      return .available(posts)
+      return .available(IdentifiedArrayOf(uniqueElements: posts))
     }
     return .unavailable
   } persist: { snapshot in
     switch snapshot {
     case .available(let posts):
-      let stored = try await database.replaceAndFetchPosts(posts)
-      return .available(stored)
+      let stored = try await database.replaceAndFetchPosts(posts.elements)
+      return .available(IdentifiedArrayOf(uniqueElements: stored))
     case .unavailable:
       try await database.clearPosts()
       return .unavailable
     }
   },
-  remote: RemoteSource { try await client.posts() }
+  remote: RemoteSource { IdentifiedArrayOf(uniqueElements: try await client.posts()) }
 )
 ```
 
 Every `persist:` closure returns the committed snapshot. If the store saves its input unchanged, return the input after the write succeeds.
 
 ```swift
-let local = LocalSource<[Post]> {
+let local = LocalSource<IdentifiedArrayOf<Post>> {
   try await cache.load()
 } persist: { snapshot in
   try await cache.save(snapshot)
@@ -45,7 +45,7 @@ let local = LocalSource<[Post]> {
 }
 ```
 
-Use `.unavailable` for absence and `.available([])` for a stored empty collection, including when a filter removes every item. With an optional payload, `.available(nil)` is a stored value. A replacement must return an available snapshot and a clear must return `.unavailable`. A mismatch raises `ContinuumError.inconsistentStoredAvailability`. Indexed buckets apply their usual duplicate-ID rule to the result.
+Use `.unavailable` for absence and `.available([])` for a stored empty collection, including when a filter removes every item. With an optional payload, `.available(nil)` is a stored value. A replacement must return an available snapshot and a clear must return `.unavailable`. A mismatch raises `ContinuumError.inconsistentStoredAvailability`. Use the same [ID key path](loading.md#read-indexed-items) when reading and returning an identified collection.
 
 ## Know when writes happen
 
@@ -53,7 +53,7 @@ In memory, publishing a snapshot completes the write. The following order applie
 
 | Operation | Order |
 | --- | --- |
-| Remote load or page navigation | Persist the complete normalized snapshot, then publish the write result. |
+| Remote load or page navigation | Persist the complete snapshot, then publish the write result. |
 | Optimistic edit | Show the edit immediately, then adopt the stored result before calling the endpoint. A failed write throws before the endpoint starts. |
 | Mutation acknowledgment | Keep the stored result of the optimistic edit. |
 | Confirmed mutation edit | Show the server confirmation while writing it, then adopt the stored result. If the write fails while the mutation owns the snapshot, return `.completedWithPersistenceFailure(error)`. |

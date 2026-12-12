@@ -42,12 +42,12 @@ struct OperationOrderingTests {
     func cancelledPageCallers() async throws {
         let source = OperationGate<[Int]>()
         let (joining, didRequestJoin) = AsyncStream<Void>.makeStream()
-        let bucket = IndexedBucket(
-            id: \Int.self,
+        let bucket = Bucket(
+            IdentifiedArray<Int, Int>.self,
             remote: RemoteSource {
-                Page(values: [1], next: 2)
+                Page(value: indexedInts([1]), next: 2)
             } nextPage: { _ in
-                Page(values: await source.wait(), next: Optional<Int>.none)
+                Page(value: indexedInts(await source.wait()), next: Optional<Int>.none)
             }
         )
         try await bucket.load()
@@ -65,7 +65,7 @@ struct OperationOrderingTests {
 
         await #expect(throws: CancellationError.self) { try await first.value }
         await #expect(throws: CancellationError.self) { try await second.value }
-        #expect(bucket.values == [1, 2])
+        #expect(try bucket.value.get().elements == [1, 2])
         #expect(!bucket.pagination.hasNextPage)
     }
 
@@ -177,14 +177,14 @@ struct OperationOrderingTests {
         let disk = PageDisk()
         let writing = OperationGate<Void>()
         let (requests, requested) = AsyncStream<Void>.makeStream()
-        let bucket = IndexedBucket(
-            id: \Int.self,
-            local: LocalSource.optionalFixture { await disk.value } persist: { snapshot in
-                if snapshot == [1, 2] { await writing.wait() }
-                await disk.write(snapshot)
+        let bucket = Bucket(
+            IdentifiedArray<Int, Int>.self,
+            local: LocalSource.optionalFixture { await disk.value.map(indexedInts) } persist: { snapshot in
+                if snapshot?.elements == [1, 2] { await writing.wait() }
+                await disk.write(snapshot?.elements)
             },
-            remote: RemoteSource { Page(values: [1], next: 2) } nextPage: { cursor in
-                Page(values: [cursor], next: cursor + 1)
+            remote: RemoteSource { Page(value: indexedInts([1]), next: 2) } nextPage: { cursor in
+                Page(value: indexedInts([cursor]), next: cursor + 1)
             }
         )
         try await bucket.load()
@@ -198,7 +198,7 @@ struct OperationOrderingTests {
         await writing.finish(())
         try await first.value
         try await second.value
-        #expect(bucket.values == [1, 2])
+        #expect(try bucket.value.get().elements == [1, 2])
         #expect(await disk.writes == [[1], [1, 2]])
     }
 
@@ -326,10 +326,10 @@ struct OperationOrderingTests {
     @Test("Mutations that skip snapshot edits let the active load publish", arguments: NonEditingPlan.allCases)
     func nonEditingMutationKeepsActiveLoad(_ plan: NonEditingPlan) async throws {
         let source = OperationGate<[Int]>()
-        let bucket = IndexedBucket(
-            id: \Int.self,
-            local: .inMemory(initialValue: plan == .declinedEdit ? .available([1]) : .unavailable),
-            remote: RemoteSource { await source.wait() },
+        let bucket = Bucket(
+            IdentifiedArray<Int, Int>.self,
+            local: .inMemory(initialValue: plan == .declinedEdit ? .available(indexedInts([1])) : .unavailable),
+            remote: RemoteSource { indexedInts(await source.wait()) },
             mutate: { (plan: NonEditingPlan) in
                 switch plan {
                 case .endpointOnly:
@@ -360,7 +360,7 @@ struct OperationOrderingTests {
 
         await source.finish([1, 2])
         await loading.value
-        #expect(bucket.values == [1, 2])
+        #expect(try bucket.value.get().elements == [1, 2])
         #expect(composition.error == nil)
         guard case .available(2) = composition.latest.value else {
             Issue.record("Expected the active load to publish its result")
@@ -532,13 +532,13 @@ struct OperationOrderingTests {
     func paginationWaitsForStore() async throws {
         let gate = OperationGate<Int>()
         let pageEntered = OperationGate<Void>()
-        let bucket = IndexedBucket(
-            id: \Int.self,
+        let bucket = Bucket(
+            IdentifiedArray<Int, Int>.self,
             remote: RemoteSource {
-                Page(values: [1], next: 1)
+                Page(value: indexedInts([1]), next: 1)
             } nextPage: { (_: Int) in
                 await pageEntered.finish(())
-                return Page(values: [3], next: Optional<Int>.none)
+                return Page(value: indexedInts([3]), next: Optional<Int>.none)
             },
             mutate: { (item: Int) in
                 .update { items in
@@ -562,7 +562,7 @@ struct OperationOrderingTests {
         await gate.finish(20)
         _ = try await mutation.value
         try await page.value
-        #expect(bucket.values == [1, 20, 3])
+        #expect(try bucket.value.get().elements == [1, 20, 3])
         #expect(bucket.pagination.hasNextPage == false)
     }
 
@@ -615,12 +615,12 @@ struct OperationOrderingTests {
     @Test("A cancelled reset restores persistence and the pagination checkpoint")
     func cancelledResetRestoresPagination() async throws {
         let disk = PageDisk()
-        let bucket = IndexedBucket(
-            id: \Int.self,
-            local: LocalSource.optionalFixture { await disk.value } persist: { await disk.write($0) },
+        let bucket = Bucket(
+            IdentifiedArray<Int, Int>.self,
+            local: LocalSource.optionalFixture { await disk.value.map(indexedInts) } persist: { await disk.write($0?.elements) },
             remote: RemoteSource {
-                Page(values: [1], next: 1)
-            } nextPage: { (_: Int) in Page(values: [2], next: Optional<Int>.none) }
+                Page(value: indexedInts([1]), next: 1)
+            } nextPage: { (_: Int) in Page(value: indexedInts([2]), next: Optional<Int>.none) }
         )
         try await bucket.load()
         let reset = Task { try await bucket.reset() }
@@ -628,12 +628,12 @@ struct OperationOrderingTests {
         reset.cancel()
         await disk.resetGate.finish(())
         await #expect(throws: CancellationError.self) { try await reset.value }
-        #expect(bucket.values == [1])
+        #expect(try bucket.value.get().elements == [1])
         #expect(bucket.error == nil)
         #expect(bucket.pagination.hasNextPage)
         #expect(await disk.writes == [[1], nil, [1]])
         try await bucket.loadNext()
-        #expect(bucket.values == [1, 2])
+        #expect(try bucket.value.get().elements == [1, 2])
     }
 
     @Test("A remote load waits for a pending mutation")

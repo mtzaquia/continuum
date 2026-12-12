@@ -4,7 +4,7 @@ The pagination mode determines how `RemoteSource` applies a page. The source's t
 
 | Mode | Snapshot behavior | Navigation |
 | --- | --- | --- |
-| `.appending` | Accumulate pages. This is the default for array pages. | `pagination.hasNextPage` and `loadNext()` |
+| `.appending` | Accumulate pages. This is the default for arrays and identified arrays. | `pagination.hasNextPage` and `loadNext()` |
 | `.replacing` | Show one page at a time. | `pagination.hasNextPage`, `loadNext()`, `pagination.hasPreviousPage`, and `loadPrevious()` |
 
 ## Start or restart navigation
@@ -18,14 +18,14 @@ A local cache hit alone does not establish remote navigation. Until a remote fir
 Give the source a first-page closure and a `page:` closure.
 
 ```swift
-let posts = IndexedBucket(
-  id: \Post.id,
+let posts = Bucket(
+  IdentifiedArrayOf<Post>.self,
   remote: RemoteSource {
     let page = try await client.posts(after: nil)
-    return Page(values: page.posts, next: page.nextCursor)
+    return Page(value: IdentifiedArrayOf(uniqueElements: page.posts), next: page.nextCursor)
   } page: { cursor in
     let page = try await client.posts(after: cursor)
-    return Page(values: page.posts, next: page.nextCursor)
+    return Page(value: IdentifiedArrayOf(uniqueElements: page.posts), next: page.nextCursor)
   }
 )
 
@@ -35,14 +35,14 @@ if posts.pagination.hasNextPage {
 }
 ```
 
-Subsequent pages append entries. An appending source uses the next cursor and ignores any previous cursor returned by the service. In an indexed bucket, duplicate IDs keep their original position and take the latest value. Return `next: nil` to mark the end. Read the updated snapshot after awaiting `loadNext()`.
+Ordinary arrays append all entries. Each identified page must already contain unique IDs. An appending source uses the next cursor and ignores any previous cursor returned by the service. In an indexed bucket, duplicate IDs keep their original position and take the latest value. Return `next: nil` to mark the end. Read the updated snapshot after awaiting `loadNext()`.
 
 ## Replace the visible page
 
 Use `.replacing` for a dashboard that displays one page, including any page-specific metadata. Return `next` and `previous` cursors for the available directions. The `page:` closure receives the cursor for either direction.
 
 ```swift
-let dashboard = ValueBucket(
+let dashboard = Bucket(
   Dashboard.self,
   remote: RemoteSource(pagination: .replacing) {
     let page = try await client.dashboard()
@@ -69,7 +69,7 @@ Each successful request replaces the snapshot and both links. With either pagina
 Pass a writable key path to update one field in a value-semantic snapshot. The first page establishes the entire snapshot. Subsequent requests still return `Page` values containing the parent snapshot, but the bucket takes only the selected field from those pages and keeps the current sibling values.
 
 ```swift
-let workflow = ValueBucket(
+let workflow = Bucket(
   Workflow.self,
   remote: RemoteSource(pagination: .appending(\.runs)) {
     let page = try await client.workflow(after: nil)

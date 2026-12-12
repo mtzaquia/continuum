@@ -22,11 +22,84 @@ struct CompositionTests {
         #expect(transforms == 1)
     }
 
+    @Test("Only declared inputs invalidate a composition")
+    func explicitDependencies() async {
+        let input = Preferences()
+        let incidental = Preferences()
+        let mapping = Preferences()
+        let source = Source<Int>(.init(value: .available(1), error: TestError.failed))
+        var transforms = 0
+        var mappings = 0
+        let composition = Composition {
+            Input(source)
+            Input { input.language }
+        } mapFailures: { errors in
+            mappings += 1
+            _ = mapping.language
+            return CompositionError(errors)
+        } transform: { value, language in
+            transforms += 1
+            return "\(value):\(language):\(incidental.language)"
+        }
+        #expect(success(composition.latest) == "1:en:en")
+
+        incidental.language = "nl"
+        mapping.language = "de"
+        await composition.load()
+        #expect(success(composition.latest) == "1:en:en")
+        #expect(transforms == 1)
+        #expect(mappings == 1)
+
+        input.language = "fr"
+        await composition.load()
+        #expect(success(composition.latest) == "1:fr:nl")
+        #expect(transforms == 2)
+        #expect(mappings == 2)
+    }
+
+    @Test("A coalesced reset clears active subscribers before replacement and skips late subscribers")
+    func coalescedReset() async {
+        let source = ResettableSource()
+        let child = Composition { Input(source) } transform: { $0 * 2 }
+        let parent = Composition { Input(child) } transform: { $0 + 1 }
+        var active = parent.makeAsyncIterator()
+        #expect(success(await active.next()) == 3)
+
+        source.replaceAfterReset(4)
+        await parent.load()
+        #expect(isReset(await active.next()))
+        #expect(success(await active.next()) == 9)
+        var late = parent.makeAsyncIterator()
+        #expect(success(await late.next()) == 9)
+    }
+
+    @Test("Input errors precede a transform failure, then recover together")
+    func inputAndTransformFailures() async throws {
+        let source = Source<Int>(.init(value: .available(1), error: NumberedError(number: 1)))
+        let secondary = Source<Int>(.init(value: .unavailable, error: NumberedError(number: 2)))
+        let composition = Composition {
+            Input(source)
+            Input(secondary).optional()
+        } transform: { value, extra in
+            guard let extra else { throw NumberedError(number: 3) }
+            return value + extra
+        }
+        let failures = try #require(composition.error as? CompositionError)
+        #expect(failures.errors.compactMap { ($0 as? NumberedError)?.number } == [1, 2, 3])
+        #expect(!composition.value.isAvailable)
+
+        source.error = nil
+        secondary.update = .init(value: .available(4))
+        await composition.load()
+        #expect(success(composition.latest) == 5)
+        #expect(composition.error == nil)
+    }
+
     @Test("Concrete bucket values, partitions and observable values reach the transform")
     func concreteInputs() async throws {
         let user = ValueBucket(String.self, local: LocalSource.testStore { "Sam" })
-        let favorites = IndexedBucket(
-            id: \Favorite.id,
+        let favorites = Bucket(
+            IdentifiedArrayOf<Favorite>.self,
             local: LocalSource.testStore { [Favorite(id: 1)] }
         )
         let partitioned = Partitioned { (_: String) in
@@ -46,7 +119,7 @@ struct CompositionTests {
         } transform: { user, favorites, partition, language in
             // These annotations prove that no wrapper reaches the transform.
             let name: String = user
-            let items: [Favorite]? = favorites
+            let items: IdentifiedArrayOf<Favorite>? = favorites
             let count: Int = partition
             return "\(name):\(items?.count ?? 0):\(count):\(language)"
         }
@@ -718,6 +791,76 @@ struct CompositionTests {
         #expect(policies == [.local, .remoteWhenAvailable])
     }
 
+    @Test("A later branch reuses a completed source, including a failed attempt", arguments: [false, true])
+    func lateBranch(fails: Bool) async {
+        var calls = 0
+        let source = QuerySource<Int> { _ in
+            calls += 1
+            if fails { throw TestError.failed }
+            return 7
+        }
+        let first = Composition { Input(source) } transform: { $0 }
+        let later = Composition { Input(source).optional() } transform: { $0 ?? 0 }
+
+        // Exercise both branches in one call without relying on task scheduling.
+        let context = SourceLoadContext(policy: .remoteWhenAvailable)
+        await first.load(in: context)
+        await later.load(in: context)
+        #expect(calls == 1)
+        #expect(success(later.latest) == (fails ? 0 : 7))
+        #expect((later.error != nil) == fails)
+
+        let publicSource: any UpdateSource<Int> = later
+        await publicSource.loadForComposition(using: .remoteWhenAvailable)
+        #expect(calls == 2)
+    }
+
+    @Test("Cancelling one composition load leaves the bucket fetch available to another caller")
+    func cancellationKeepsBucketFetch() async {
+        let gate = OperationGate<Int>()
+        let calls = LocalLoadCalls()
+        let bucket = ValueBucket(Int.self, remote: RemoteSource {
+            await calls.record("fetch")
+            guard await calls.count(for: "fetch") == 1 else { return -1 }
+            let value = await gate.wait()
+            try Task.checkCancellation()
+            return value
+        })
+        let child = Composition { Input(bucket) } transform: { $0 * 2 }
+        let parent = Composition {
+            Input(child)
+            Input(bucket)
+        } transform: { $0 + $1 }
+        let request = Task { await parent.load(using: .remoteWhenAvailable) }
+        await gate.started()
+        request.cancel()
+        await gate.finish(3)
+        await request.value
+
+        #expect(bucket.value == .available(3))
+        #expect(!parent.isLoading)
+        await child.load()
+        #expect(child.latest.value == .available(6))
+        #expect(!child.isLoading)
+        #expect(await calls.count(for: "fetch") == 1)
+    }
+
+    @Test("Cancelling before load skips source work")
+    func alreadyCancelledLoad() async {
+        var calls = 0
+        let source = QuerySource { _ in
+            calls += 1
+            return 1
+        }
+        let composition = Composition { Input(source) } transform: { $0 }
+        let request = Task { @MainActor in await composition.load() }
+        request.cancel()
+        await request.value
+        #expect(calls == 0)
+        #expect(!composition.isLoading)
+        #expect(isReset(composition.latest))
+    }
+
     @Test("A bucket still loads through the public source contract")
     func bucketAsUpdateSource() async {
         let bucket = ValueBucket(Int.self, remote: RemoteSource { 5 })
@@ -920,7 +1063,7 @@ struct CompositionTests {
         #expect(isReset(await iterator.next()))
     }
 
-    @Test("A built-in input error reaches a composition once without rerunning its transform")
+    @Test("A failed refresh reruns the transform once with the retained bucket value")
     func bucketErrorAppearsOnce() async throws {
         let bucket = ValueBucket(
             Int.self,
@@ -940,7 +1083,7 @@ struct CompositionTests {
         #expect(success(failedRefresh) == 2)
         #expect((failedRefresh?.error as? CompositionError)?.errors.count == 1)
         #expect((composition.error as? CompositionError)?.errors.first is TestError)
-        #expect(transforms == 1)
+        #expect(transforms == 2)
         try await bucket.mutate(.available(2))
         #expect(success(await updates.next()) == 4)
     }
@@ -1049,7 +1192,7 @@ struct CompositionTests {
         #expect(aggregate?.errors.compactMap { ($0 as? NumberedError)?.number } == [1, 2, 3])
     }
 
-    @Test("An error-only change resends the retained value without transforming", arguments: [
+    @Test("An error-only change reruns each transform in a nested composition", arguments: [
         ErrorTransition(before: nil, after: 1),
         ErrorTransition(before: 1, after: 2),
         ErrorTransition(before: 1, after: nil),
@@ -1080,8 +1223,8 @@ struct CompositionTests {
         var observed = errorChanges.makeAsyncIterator()
         #expect(await observed.next() != nil)
         #expect(success(composition.latest) == 1)
-        #expect(childTransforms == 1)
-        #expect(parentTransforms == 1)
+        #expect(childTransforms == 2)
+        #expect(parentTransforms == 2)
 
         // A later value update lets the test fail promptly if the resend is missing.
         source.update = .init(value: .available(2))
@@ -1092,8 +1235,8 @@ struct CompositionTests {
         if transition.after == nil { #expect(composition.error == nil) }
     }
 
-    @Test("An error observation that still reports nil leaves the stream quiet")
-    func absentErrorDoesNotResend() async {
+    @Test("Invalidating an observed error can emit the same value again")
+    func filteredErrorInvalidation() async {
         let source = FilteredErrorSource()
         let composition = Composition { Input(source) } transform: { $0 }
         var updates = composition.makeAsyncIterator()
@@ -1103,7 +1246,10 @@ struct CompositionTests {
         await composition.load()
         #expect(composition.error == nil)
 
-        source.availability = .available(2)
+        source.value = .available(2)
+        let repeated = await updates.next()
+        #expect(success(repeated) == 1)
+        #expect(repeated?.error == nil)
         #expect(success(await updates.next()) == 2)
     }
 
@@ -1166,7 +1312,7 @@ struct CompositionTests {
     }
 }
 
-nonisolated private struct Favorite: Sendable { let id: Int }
+nonisolated private struct Favorite: Identifiable, Sendable { let id: Int }
 private enum TestError: Error { case failed }
 
 private actor LocalLoadCalls {
@@ -1205,27 +1351,39 @@ private final class RepositoryState<Value: Sendable>: UpdateSource {
 
 @MainActor @Observable
 private final class Source<T: Sendable>: UpdateSource {
-    var availability: Availability<T>
+    var value: Availability<T>
     var error: (any Error)?
-    var latest: Update<T> { .init(value: availability, error: error) }
+    var latest: Update<T> { .init(value: value, error: error) }
     var update: Update<T> {
         get { latest }
         set {
-            availability = newValue.value
+            value = newValue.value
             error = newValue.error
         }
     }
 
     init(_ update: Update<T> = .init(value: .unavailable)) {
-        availability = update.value
+        value = update.value
         error = update.error
     }
 }
 
 @MainActor @Observable
+private final class ResettableSource: UpdateSource, CompositionRevisionSource {
+    var inputRevision = InputRevision()
+    var latest = Update<Int>(value: .available(1))
+
+    func replaceAfterReset(_ value: Int) {
+        inputRevision.reset &+= 1
+        latest = .init(value: .unavailable)
+        latest = .init(value: .available(value))
+    }
+}
+
+@MainActor @Observable
 private final class FilteredErrorSource: UpdateSource {
-    var availability: Availability<Int> = .available(1)
-    var latest: Update<Int> { .init(value: availability, error: error) }
+    var value: Availability<Int> = .available(1)
+    var latest: Update<Int> { .init(value: value, error: error) }
     var failure: NumberedError?
     var error: (any Error)? { failure?.number == 0 ? nil : failure }
 }

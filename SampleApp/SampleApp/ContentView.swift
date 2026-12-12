@@ -122,7 +122,8 @@ struct ContentView: View {
 
     private var snapshotCard: some View {
         let update = catalog.products.latest
-        let hasSnapshot = if case .available = update.value { true } else { false }
+        let hasSnapshot = update.value.isAvailable
+        let products = (try? update.value.get()) ?? []
         return DemoCard {
             CardHeading(
                 number: "02",
@@ -138,7 +139,7 @@ struct ContentView: View {
                 )
                 StatePill(
                     icon: "square.stack.3d.up.fill",
-                    text: "\(catalog.products.count) values",
+                    text: "\(products.count) values",
                     tint: .indigo
                 )
                 if catalog.products.pagination.hasNextPage {
@@ -154,7 +155,6 @@ struct ContentView: View {
                 .accessibilityIdentifier("catalog.error")
             }
 
-            let products = catalog.products.items
             if products.isEmpty {
                 EmptySnapshotView()
             } else {
@@ -194,6 +194,7 @@ struct ContentView: View {
 
     private var recommendationCard: some View {
         let partition = catalog.recommendations[shelf]
+        let recommendations = (try? partition.value.get()) ?? []
 
         return DemoCard {
             CardHeading(
@@ -220,7 +221,7 @@ struct ContentView: View {
                     tint: partition.isLoaded ? .green : .secondary
                 )
                 Spacer()
-                Text("\(partition.count) values")
+                Text("\(recommendations.count) values")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -242,7 +243,7 @@ struct ContentView: View {
                 .buttonStyle(SecondaryActionButtonStyle(tint: .teal))
                 .accessibilityIdentifier("recommendations.load")
             } else {
-                ForEach(partition.items) { product in
+                ForEach(recommendations) { product in
                     ProductRow(product: product, delete: nil)
                 }
             }
@@ -322,7 +323,7 @@ private struct HeroCard: View {
         if catalog.products.error != nil {
             return catalog.products.isLoaded ? "Cached snapshot preserved after failure" : "Load failed"
         }
-        if catalog.products.isLoaded { return "\(catalog.products.count) values established in memory" }
+        if case .available(let products) = catalog.products.value { return "\(products.count) values established in memory" }
         return "No snapshot established yet"
     }
 }

@@ -21,13 +21,15 @@ struct BucketTypeTests {
         #expect(values.value == .available([1, 2, 1]))
     }
 
-    @Test("The same pages preserve duplicates in a value and refresh the index in a collection")
+    @Test("Array pages append and identified pages update existing entries")
     func paginatedArrays() async throws {
         let source = RemoteSource {
             Page(values: [2, 1], next: 3)
         } page: { Page(values: [1, $0], next: nil) }
         let value = ValueBucket(remote: source)
-        let indexed = IndexedBucket(id: \Int.self, remote: source)
+        let indexed = Bucket(remote: RemoteSource {
+            Page(value: indexedInts([2, 1]), next: 3)
+        } page: { Page(value: indexedInts([1, $0]), next: nil) })
 
         try await value.load()
         try await indexed.load()
@@ -35,7 +37,7 @@ struct BucketTypeTests {
         try await value.loadNext()
         try await indexed.loadNext()
         #expect(value.value == .available([2, 1, 1, 3]))
-        #expect(indexed.keys == [2, 1, 3])
+        #expect(try indexed.value.get().ids == [2, 1, 3])
         #expect(indexed[3] == .available(3))
 
         try await indexed.reset()
@@ -45,99 +47,89 @@ struct BucketTypeTests {
         #expect(!value.pagination.hasNextPage)
     }
 
-    @Test("One remote supports independent indexes and a typed mutation on a custom ID")
+    @Test("Sources choose independent indexes and support typed mutation on a custom ID")
     func sharedSource() async throws {
-        let source: RemoteSource<[Card], RemoteKind.Snapshot> = RemoteSource {
-            [Card(id: 1, code: "a"), Card(id: 2, code: "b")]
-        }
+        let cards = [Card(id: 1, code: "a"), Card(id: 2, code: "b")]
         let plan: MutationPlan<IdentifiedArray<String, Card>> = .update(id: "a") { card in
             Card(id: card.id, code: "c")
         }
         let handler: @MainActor @Sendable (String) -> MutationPlan<IdentifiedArray<String, Card>> = { code in
             code == "a" ? plan : .noChange
         }
-        let byCode = IndexedBucket(
-            id: \Card.code,
-            remote: source,
+        let byCode = Bucket(
+            IdentifiedArray<String, Card>.self,
+            remote: RemoteSource { IdentifiedArray(uniqueElements: cards, id: \.code) },
             mutate: handler
         )
-        let byID = IndexedBucket(id: \Card.id, remote: source)
+        let byID = IndexedBucket(remote: RemoteSource { IdentifiedArrayOf<Card>(uniqueElements: cards) })
         try await byCode.load()
         try await byID.load()
-        #expect(byCode.items[id: "a"]?.id == 1)
+        #expect(try byCode["a"].get().id == 1)
         try await byCode.mutate("a")
-        #expect(byCode.keys == ["c", "b"])
+        #expect(try byCode.value.get().ids == ["c", "b"])
         #expect(byID[1].map(\.code) == .available("a"))
-        #expect(byCode.items[id: "c"]?.id == 1)
+        #expect(try byCode["c"].get().id == 1)
     }
 
-    @Test("Whole edits honor the bucket key path even if the replacement has another index")
+    @Test("Whole edits preserve the replacement collection's index and all its entries")
     func replacementKeyPath() async throws {
-        enum Edit: Sendable { case replace, reindex }
-        let bucket = IndexedBucket(
-            id: \Card.id, local: .inMemory(initialValue: .available([])),
-            mutate: { (edit: Edit) in
-                switch edit {
-                case .replace:
-                    .update { _ in
-                        .available(IdentifiedArray(
-                            uniqueElements: [Card(id: 1, code: "a"), Card(id: 1, code: "bb")],
-                            id: \Card.code.count
-                        ))
-                    }
-                case .reindex:
-                    .update(id: 1) { _ in Card(id: 2, code: "c") }
-                }
-            }
+        let replacement = IdentifiedArray(
+            uniqueElements: [Card(id: 1, code: "a"), Card(id: 1, code: "bb")],
+            id: \Card.code.count
         )
-        try await bucket.mutate(.replace)
-        #expect(bucket.items[id: 1]?.code == "bb")
-        try await bucket.mutate(.reindex)
-        #expect(bucket.keys == [2])
-        #expect(bucket.latest.value.map { $0.map(\.code) } == .available(["c"]))
+        let bucket = Bucket(
+            IdentifiedArrayOf<Card>.self,
+            local: .inMemory(initialValue: .available([])),
+            mutate: { (cards: IdentifiedArrayOf<Card>) in .update { _ in .available(cards) } }
+        )
+        try await bucket.mutate(replacement)
+        #expect(try bucket.value.get().ids == [1, 2])
+        #expect(try bucket[1].get().code == "a")
+        #expect(try bucket[2].get().code == "bb")
     }
 
-    @Test("Indexed buckets infer the item and ID types from the key path")
+    @Test("An identified snapshot determines the item and ID types")
     func indexedLookup() async throws {
         let first = Card(id: 1, code: "first")
         let last = Card(id: 1, code: "last")
-        let bucket = IndexedBucket(id: \Card.id, local: .inMemory(initialValue: .available([first, last])))
-        #expect(bucket.count == 1)
+        let seed = IdentifiedArrayOf([first, last], uniquingIDsWith: { _, latest in latest })
+        let bucket = Bucket(local: .inMemory(initialValue: .available(seed)))
+        #expect(try bucket.value.get().count == 1)
         #expect(bucket[1].map(\.code) == .available("last"))
         try await bucket.reset()
         #expect(!bucket[1].isAvailable)
     }
 
-    @Test("Items distinguish positions from numeric IDs and observe changes after a cached read")
+    @Test("Items distinguish positions from numeric IDs and observe changes after a read")
     func identifiedItems() async throws {
-        let bucket = IndexedBucket(id: \Card.id, local: .inMemory(initialValue: .available([
-            Card(id: 1, code: "first"), Card(id: 0, code: "second"), Card(id: 1, code: "latest"),
+        let bucket = Bucket(IdentifiedArrayOf<Card>.self, local: .inMemory(initialValue: .available([
+            Card(id: 1, code: "latest"), Card(id: 0, code: "second"),
         ])))
-        var copy = bucket.items
+        var copy = try bucket.value.get()
         #expect(Array(copy.ids) == [1, 0])
         #expect(copy[0].code == "latest")
         #expect(copy[id: 0]?.code == "second")
         #expect(copy[id: 2] == nil)
         copy.remove(id: 1)
-        #expect(bucket.items.count == 2)
+        #expect(try bucket.value.get().count == 2)
 
         try await confirmation { changed in
             withObservationTracking {
-                _ = bucket.items[id: 0]
+                _ = bucket[0]
             } onChange: {
                 changed()
             }
             try await bucket.reset()
         }
-        #expect(bucket.items.isEmpty)
+        #expect(!bucket.isLoaded)
         #expect(copy[id: 0]?.code == "second")
     }
 
     @Test("Buckets with the same name have independent snapshots")
     func namedBuckets() {
-        let first = IndexedBucket(id: \Card.id, name: "cards")
-        let second = IndexedBucket(
-            id: \Card.id, name: "cards",
+        let first = Bucket(IdentifiedArrayOf<Card>.self, name: "cards")
+        let second = Bucket(
+            IdentifiedArrayOf<Card>.self, name: "cards",
             local: .inMemory(initialValue: .available([Card(id: 1, code: "standard")]))
         )
         #expect(second[1].isAvailable)
@@ -149,8 +141,8 @@ struct BucketTypeTests {
     func updatedID() async throws {
         enum Failure: Error { case rejected }
         let gate = OperationGate<Void>()
-        let bucket = IndexedBucket(
-            id: \Card.id, local: .inMemory(initialValue: .available([Card(id: 1, code: "a")])),
+        let bucket = Bucket(
+            IdentifiedArrayOf<Card>.self, local: .inMemory(initialValue: .available([Card(id: 1, code: "a")])),
             mutate: { (replacement: Card) in
                 .update(id: 1) { _ in replacement } remote: {
                     await gate.wait()
@@ -205,8 +197,8 @@ struct BucketTypeTests {
         try await repository.optionsByRegion["eu"].mutate(.set(true))
 
         #expect(cards.isLoaded)
-        #expect(cards.isEmpty)
-        #expect(indexed["eu"].isEmpty)
+        #expect(try cards.value.get().isEmpty)
+        #expect(try indexed["eu"].value.get().isEmpty)
         #expect(indexed["us"][1].map(\.code) == .available("us"))
         #expect(repository.option.value == .available(true))
         #expect(repository.optionsByRegion["eu"].value == .available(true))
@@ -240,24 +232,22 @@ private struct AliasRepository: BucketRepository {
             remote: RemoteSource { [region] }
         )
     }
-    let cards: IdentifiedBucket<Card, RemoteKind.Snapshot> = IndexedBucket(
-        id: \Card.id,
+    let cards: IdentifiedBucket<Card, RemoteKind.Snapshot> = Bucket(
+        IdentifiedArrayOf<Card>.self,
         remote: RemoteSource { [Card(id: 1, code: "standard")] }
     )
     let cardsByRegion: Partitioned<String, IdentifiedBucket<Card, RemoteKind.Snapshot>> = Partitioned { region in
-        IndexedBucket(
-            id: \Card.id,
+        Bucket(
+            IdentifiedArrayOf<Card>.self,
             remote: RemoteSource { [Card(id: 2, code: region)] }
         )
     }
     let cardsByCode: IndexedBucket<String, Card, Never, RemoteKind.Snapshot> = IndexedBucket(
-        id: \Card.code,
-        remote: RemoteSource { [Card(id: 1, code: "standard")] }
+        remote: RemoteSource { IdentifiedArray(uniqueElements: [Card(id: 1, code: "standard")], id: \.code) }
     )
     let itemsByRegion: Partitioned<String, IndexedBucket<String, Item, Never, RemoteKind.Snapshot>> = Partitioned { region in
         IndexedBucket(
-            id: \Item.code,
-            remote: RemoteSource { [Item(code: region)] }
+            remote: RemoteSource { IdentifiedArray(uniqueElements: [Item(code: region)], id: \.code) }
         )
     }
 }
@@ -275,14 +265,14 @@ private protocol MutableBucketRepository {
 
 @MainActor
 private struct MutableAliasRepository: MutableBucketRepository {
-    let cards: MutableIdentifiedBucket<Card, CardOperation, RemoteKind.Snapshot> = IndexedBucket(
-        id: \Card.id,
+    let cards: MutableIdentifiedBucket<Card, CardOperation, RemoteKind.Snapshot> = Bucket(
+        IdentifiedArrayOf<Card>.self,
         remote: RemoteSource { [Card(id: 1, code: "standard")] },
         mutate: { (_: CardOperation) in .update { _ in .available([]) } }
     )
     let cardsByRegion: Partitioned<String, MutableIdentifiedBucket<Card, CardOperation, RemoteKind.Snapshot>> = Partitioned { region in
-        IndexedBucket(
-            id: \Card.id,
+        Bucket(
+            IdentifiedArrayOf<Card>.self,
             remote: RemoteSource { [Card(id: 1, code: region)] },
             mutate: { (_: CardOperation) in .update { _ in .available([]) } }
         )
@@ -304,5 +294,93 @@ private struct MutableAliasRepository: MutableBucketRepository {
                 }
             }
         )
+    }
+}
+
+private nonisolated struct Post: Sendable, Identifiable, Equatable {
+    let id: Int
+    let authorID: Int
+    let title: String
+}
+
+private typealias Posts = IdentifiedArrayOf<Post>
+
+extension BucketTypeTests {
+    @Test("A remote snapshot supplies its own index before and after reset")
+    func remoteIndex() async throws {
+        let post = Post(id: 1, authorID: 11, title: "First")
+        let changed = Post(id: 2, authorID: 11, title: "New")
+        let seed = Posts(uniqueElements: [post], id: \.authorID)
+        let bucket = Bucket(
+            local: .inMemory(initialValue: .available(seed)),
+            remote: RemoteSource { Posts(uniqueElements: [post, changed]) }
+        )
+        #expect(bucket[11] == .available(post))
+        try await bucket.load(using: .remote)
+        #expect(try bucket.value.get().ids == [1, 2])
+        #expect(!bucket[11].isAvailable)
+        try await bucket.reset()
+        try await bucket.load()
+        #expect(bucket[1] == .available(post))
+        #expect(bucket[2] == .available(changed))
+    }
+
+    @Test("Local reads and committed writes keep the index supplied by the store")
+    func storeIndex() async throws {
+        let post = Post(id: 1, authorID: 11, title: "First")
+        let changed = Post(id: 2, authorID: 11, title: "Updated")
+        let byAuthor = Posts(uniqueElements: [post], id: \.authorID)
+        let reads = AsyncStream<Posts>.makeStream()
+        reads.continuation.yield(byAuthor)
+        reads.continuation.yield([changed])
+        reads.continuation.finish()
+        let bucket = Bucket(
+            local: LocalSource<Posts> {
+                for await posts in reads.stream { return .available(posts) }
+                return .unavailable
+            } persist: { proposed in
+                #expect((try? proposed.get())?[id: 1] == post)
+                return .available(byAuthor)
+            },
+            remote: RemoteSource { Posts(uniqueElements: [post]) },
+            mutate: { (posts: Posts) in .update { _ in .available(posts) } }
+        )
+        try await bucket.load()
+        #expect(bucket[11] == .available(post))
+        try await bucket.load(using: .local)
+        #expect(bucket[2] == .available(changed))
+        try await bucket.load(using: .remote)
+        #expect(bucket[11] == .available(post))
+        try await bucket.mutate([post])
+        #expect(bucket[11] == .available(post))
+        #expect(!bucket[1].isAvailable)
+    }
+
+    @Test("Indexed pages retain their snapshot type through iteration and relationships", arguments: [false, true])
+    func indexedPages(explicit: Bool) async throws {
+        let first: @Sendable () -> Page<Posts, Int> = {
+            Page(value: [Post(id: 7, authorID: 3, title: "A"), Post(id: 0, authorID: 3, title: "B")], next: 1)
+        }
+        let next: @Sendable (Int) -> Page<Posts, Int> = { _ in
+            Page(value: [Post(id: 7, authorID: 3, title: "C"), Post(id: 2, authorID: 5, title: "D")], next: nil)
+        }
+        let source = explicit
+            ? RemoteSource(pagination: .appending, first, page: next)
+            : RemoteSource(first, page: next)
+        let bucket = Bucket(remote: source)
+        let rows = Composition {
+            Input(bucket).resolving(\.authorID) { id in String(id) }
+        } transform: { pair in pair.root }
+        await rows.load()
+        let initial: Posts = try rows.value.get()
+        #expect(initial[0].id == 7)
+        #expect(initial[id: 0]?.title == "B")
+        try await bucket.loadNext()
+        var updates = bucket.makeAsyncIterator()
+        let event: Update<Posts>? = await updates.next()
+        #expect(try event?.value.get().map(\.title) == ["C", "B", "D"])
+        await rows.load()
+        #expect(try rows.value.get().ids == [7, 0, 2])
+        #expect(try rows.value.get()[id: 7]?.title == "C")
     }
 }

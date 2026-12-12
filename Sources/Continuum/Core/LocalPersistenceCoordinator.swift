@@ -27,13 +27,10 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
     private let readStored: @Sendable () async throws -> Availability<Snapshot>
     private let writeStored: @Sendable (Availability<Snapshot>) async throws -> Availability<Snapshot>
     private let logIdentity: BucketLogIdentity
-    private let count: @Sendable (Snapshot) -> Int
     private var tail: Task<Void, Never>?
 
     init(
         access: LocalSource<Snapshot>.Access,
-        normalize: @escaping @Sendable (Snapshot) -> Snapshot,
-        count: @escaping @Sendable (Snapshot) -> Int,
         logIdentity: BucketLogIdentity
     ) {
         readStored = access.read
@@ -42,9 +39,8 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
             guard stored.isAvailable == proposed.isAvailable else {
                 throw ContinuumError.inconsistentStoredAvailability(namespace: logIdentity.namespace)
             }
-            return stored.map(normalize)
+            return stored
         }
-        self.count = count
         self.logIdentity = logIdentity
     }
 
@@ -104,14 +100,13 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
 
     func read() async throws -> Availability<Snapshot> {
         let logIdentity = logIdentity
-        let count = count
         let read = readStored
         return try await enqueue {
             continuumDebug(.localSourceStarted(logIdentity, index: 1, total: 1))
             let snapshot = try await read()
             try Task.checkCancellation()
             if case .available(let snapshot) = snapshot {
-                continuumDebug(.localSourceHit(logIdentity, index: 1, count: count(snapshot)))
+                continuumDebug(.localSourceHit(logIdentity, index: 1, count: snapshotCount(snapshot)))
             } else {
                 continuumDebug(.localSourceMissed(logIdentity, index: 1))
             }

@@ -21,29 +21,29 @@ struct LocalSourceTests {
     @Test("Pages build on the stored snapshot and retain the remote cursor")
     func committedPages() async throws {
         let store = Store<[Int]>(nil)
-        let bucket = IndexedBucket(
-            id: \Int.self,
+        let bucket = Bucket(
+            IdentifiedArray<Int, Int>.self,
             local: LocalSource {
-                await Availability(fixture: store.value)
+                await Availability(fixture: store.value.map(indexedInts))
             } persist: { proposed in
-                let stored = proposed.map { $0.filter { $0 > 0 }.sorted() }
-                await store.write(try stored.get())
+                let stored = proposed.map { indexedInts($0.filter { $0 > 0 }.sorted()) }
+                await store.write(try stored.get().elements)
                 return stored
             },
             remote: RemoteSource {
-                Page(values: [3, -1, 1], next: 7)
+                Page(value: indexedInts([3, -1, 1]), next: 7)
             } nextPage: { cursor in
                 #expect(cursor == 7)
-                return Page(values: [2, -2], next: Optional<Int>.none)
+                return Page(value: indexedInts([2, -2]), next: Optional<Int>.none)
             }
         )
         try await bucket.load()
-        #expect(bucket.values == [1, 3])
+        #expect(try bucket.value.get().elements == [1, 3])
         #expect(bucket.pagination.hasNextPage)
         try await bucket.loadNext()
-        #expect(bucket.values == [1, 2, 3])
+        #expect(try bucket.value.get().elements == [1, 2, 3])
         #expect(!bucket.pagination.hasNextPage)
-        #expect(await store.value == bucket.values)
+        #expect(await store.value == (try? bucket.value.get().elements))
     }
 
     @Test("Optimistic, acknowledged and confirmed edits use the stored value")
@@ -98,14 +98,14 @@ struct LocalSourceTests {
 
     @Test("An indexed confirmation applies to the committed optimistic collection")
     func committedIndexedEdit() async throws {
-        let store = Store([Entry(id: 1, name: "original"), Entry(id: 2, name: "other")])
-        let bucket = IndexedBucket(
-            id: \Entry.id,
+        let store = Store(IdentifiedArrayOf<Entry>(uniqueElements: [Entry(id: 1, name: "original"), Entry(id: 2, name: "other")]))
+        let bucket = Bucket(
+            IdentifiedArrayOf<Entry>.self,
             local: LocalSource {
                 await Availability(fixture: store.value)
             } persist: { proposed in
                 let entries = try proposed.get()
-                let result = entries.first?.name == "pending" ? Array(entries.prefix(1)) : entries
+                let result = entries.first?.name == "pending" ? IdentifiedArrayOf<Entry>(uniqueElements: entries.prefix(1)) : entries
                 await store.write(result)
                 return .available(result)
             },
@@ -120,7 +120,7 @@ struct LocalSourceTests {
         )
         try await bucket.load()
         try await bucket.mutate(Entry(id: 1, name: "pending"))
-        #expect(bucket.values.map(\.name) == ["confirmed"])
+        #expect(try bucket.value.get().map(\.name) == ["confirmed"])
         #expect(await store.value?.map(\.name) == ["confirmed"])
     }
 
@@ -247,23 +247,23 @@ struct LocalSourceTests {
 
     @Test("Indexed reads distinguish a nil payload from a missing index")
     func optionalIndexedValue() async throws {
-        let bucket = IndexedBucket(id: \Int?.fixtureID, local: .inMemory(initialValue: .available([nil, 2])))
+        let bucket = Bucket(local: .inMemory(initialValue: .available(IdentifiedArray(uniqueElements: [nil, 2], id: \Int?.fixtureID))))
         #expect(bucket[-1] == .available(nil))
-        #expect(bucket.value(for: 3) == .unavailable)
+        #expect(bucket[3] == .unavailable)
         #expect(try bucket[-1].get() == nil)
     }
 
     @Test("A normalized in-memory seed is published immediately and discarded on reset")
     func inMemorySeed() async throws {
-        let bucket = IndexedBucket(
-            id: \Int.self,
-            local: .inMemory(initialValue: .available([1, 2, 1]))
+        let bucket = Bucket(
+            IdentifiedArray<Int, Int>.self,
+            local: .inMemory(initialValue: .available(indexedInts([1, 2, 1])))
         )
 
         #expect(bucket.isLoaded)
-        #expect(bucket.values == [1, 2])
+        #expect(try bucket.value.get().elements == [1, 2])
         try await bucket.load()
-        #expect(bucket.latest.value == .available([1, 2]))
+        #expect(bucket.latest.value == .available(indexedInts([1, 2])))
         try await bucket.reset()
         #expect(!bucket.isLoaded)
         try await bucket.load()
@@ -357,13 +357,13 @@ struct LocalSourceTests {
     @Test("A fresh publication skips the getter and leaves the composition unchanged")
     func freshPublicationSkipsStorage() async throws {
         let store = Store<[Int]>([])
-        let bucket = IndexedBucket(
-            id: \Int.self,
+        let bucket = Bucket(
+            IdentifiedArray<Int, Int>.self,
             local: LocalSource.optionalFixture {
                 await store.recordRead()
-                return await store.value
-            } persist: { await store.write($0) },
-            remote: RemoteSource { [9] }
+                return await store.value.map(indexedInts)
+            } persist: { await store.write($0?.elements) },
+            remote: RemoteSource { indexedInts([9]) }
         )
         var transforms = 0
         let composition = Composition { Input(bucket) } transform: { values in
@@ -375,12 +375,12 @@ struct LocalSourceTests {
         await store.write([2])
         try await bucket.load()
         await composition.load()
-        #expect(composition.latest.value == .available([]))
+        #expect(composition.value == .available(indexedInts([])))
         #expect(await store.reads == 1)
         #expect(transforms == 1)
 
         await composition.load(using: .local)
-        #expect(composition.latest.value == .available([2]))
+        #expect(composition.latest.value == .available(indexedInts([2])))
         #expect(await store.reads == 2)
         #expect(transforms == 2)
     }
@@ -557,28 +557,20 @@ struct LocalSourceTests {
             for await _ in releaseWrite {}
             return snapshot
         }
-        let bucket = _CoreBucket<Int, Never, RemoteKind.Snapshot>(
-            editing: { $0 }, storing: { $0 },
-            normalize: { value in
-                // Normalization and reserving the write run in the same main-actor turn.
-                // Release the blocked read just as the refresh queues behind it.
-                if value == 2 { finishRead.finish() }
-                return value
-            },
-            count: { _ in 1 }, name: nil, local: local,
-            remote: RemoteSource { 2 }.operation, mutate: { $0 }, staleAfter: nil
-        )
+        let bucket = Bucket(local: local, remote: RemoteSource { 2 })
         let read = Task { try await bucket.load(using: .local) }
         for await _ in reading {}
         let refresh = Task { try await bucket.load(using: .remote) }
+        while !bucket.isCommitting { await Task.yield() }
+        finishRead.finish()
         for await _ in writing {}
         try await read.value
-        #expect(bucket.availability == .unavailable)
+        #expect(bucket.value == .unavailable)
         #expect(bucket.isLoading)
 
         finishWrite.finish()
         try await refresh.value
-        #expect(bucket.availability == .available(2))
+        #expect(bucket.value == .available(2))
         #expect(!bucket.isLoading)
     }
 
@@ -624,30 +616,30 @@ struct LocalSourceTests {
         let store = Store<[Int]>(nil)
         let (started, request) = AsyncStream<Void>.makeStream()
         let (blocked, release) = AsyncStream<Void>.makeStream()
-        let bucket = IndexedBucket(
-            id: \Int.self,
-            local: LocalSource.optionalFixture { await store.value } persist: { await store.write($0) },
+        let bucket = Bucket(
+            IdentifiedArray<Int, Int>.self,
+            local: LocalSource.optionalFixture { await store.value.map(indexedInts) } persist: { await store.write($0?.elements) },
             remote: RemoteSource {
-                Page(values: [1], next: 1)
+                Page(value: indexedInts([1]), next: 1)
             } nextPage: { (_: Int) in
                 request.yield(())
                 request.finish()
                 for await _ in blocked {}
-                return Page(values: [2], next: Optional<Int>.none)
+                return Page(value: indexedInts([2]), next: Optional<Int>.none)
             }
         )
 
         try await bucket.load()
-        #expect(bucket.latest.value == .available([1]))
+        #expect(bucket.latest.value == .available(indexedInts([1])))
         let oldPage = Task { try await bucket.loadNext() }
         for await _ in started {}
         await store.write(nil)
         try await bucket.load()
-        #expect(bucket.latest.value == .available([1]))
+        #expect(bucket.latest.value == .available(indexedInts([1])))
         release.finish()
         try await oldPage.value
         #expect(await store.value == [1, 2])
-        #expect(bucket.values == [1, 2])
+        #expect(try bucket.value.get().elements == [1, 2])
     }
 
     @Test("Rollback restores the source value captured before an optimistic edit")

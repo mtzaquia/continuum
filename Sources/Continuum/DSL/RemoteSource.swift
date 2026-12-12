@@ -122,19 +122,24 @@ public extension PaginationMode where Kind == RemoteKind.Forward {
 }
 
 public extension PaginationMode where Snapshot: RangeReplaceableCollection, Kind == RemoteKind.Forward {
-    /// Accumulates pages by appending each incoming collection.
+    /// Accumulates pages. Identified arrays update overlapping IDs in place.
     static var appending: Self {
-        Self { $0 + $1 }
+        Self { current, incoming in
+            // IdentifiedArray's ordinary append skips existing IDs.
+            var result = current
+            result.replaceSubrange(result.endIndex..., with: incoming)
+            return result
+        }
     }
 }
 
-/// The remote loading capability for one atomic snapshot in a ``ValueBucket`` or ``IndexedBucket``.
+/// The remote loading capability for a ``Bucket``.
 ///
 /// A bucket accepts at most one remote source. Automatic loads reach it on a
 /// local miss or when remote validation is due. Due validation can publish
 /// a local snapshot first. ``LoadPolicy/remote`` starts with this source.
 /// The bucket writes successful results to custom storage before publication.
-/// The same array source can back a value bucket or any index on its elements.
+/// Return the same snapshot type used by the bucket and its local source.
 nonisolated public struct RemoteSource<Snapshot: Sendable, Kind: RemoteLoadingKind>: Sendable {
     let operation: RemotePageLinks<Snapshot>.Fetch
 }
@@ -148,10 +153,29 @@ public extension RemoteSource where Kind == RemoteKind.Snapshot {
 }
 
 public extension RemoteSource where Kind == RemoteKind.Forward {
+    /// Merges identified pages in order. A repeated ID updates its original position.
+    init<ID, Item, Cursor: Sendable>(
+        _ firstPage: @escaping @Sendable () async throws -> Page<Snapshot, Cursor>,
+        nextPage: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
+    ) where Snapshot == IdentifiedArray<ID, Item> {
+        self.init(pagination: PaginationMode { current, incoming in
+            var result = current
+            for item in incoming { result.updateOrAppend(item) }
+            return result
+        }, firstPage, page: nextPage)
+    }
+
+    /// Merges identified pages using the next cursor.
+    init<ID, Item, Cursor: Sendable>(
+        _ firstPage: @escaping @Sendable () async throws -> Page<Snapshot, Cursor>,
+        page: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
+    ) where Snapshot == IdentifiedArray<ID, Item> {
+        self.init(firstPage, nextPage: page)
+    }
+
     /// Loads an initial array page and appends subsequent pages.
     ///
-    /// Indexed buckets retain the first position of each index and use the
-    /// latest value when subsequent pages include duplicates.
+    /// Ordinary arrays preserve duplicates across pages.
     ///
     /// - Parameters:
     ///   - firstPage: The operation that returns the initial page.
@@ -165,8 +189,7 @@ public extension RemoteSource where Kind == RemoteKind.Forward {
 
     /// Loads an initial array page and appends subsequent pages.
     ///
-    /// Indexed buckets retain the first position of each index and use the
-    /// latest value when subsequent pages include duplicates.
+    /// Ordinary arrays preserve duplicates across pages.
     ///
     /// - Parameters:
     ///   - firstPage: The operation that returns the initial page.

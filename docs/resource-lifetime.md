@@ -6,6 +6,8 @@ A composition retains its inputs, including the lookup work coordinated by a rel
 
 ## Own iterators deliberately
 
-Each bucket or composition iterator retains its source and owns an independent subscription. Cancel the consuming task or release the iterator to end it. Iteration uses unbounded buffering, so a slow consumer can retain every result already emitted. Swift Observation can coalesce changes before emission.
+Buckets and compositions use Swift's `AsyncStream` iterator. Each iterator retains its source and owns an independent subscription. Cancel the consuming task or release the iterator to end it. Iteration uses unbounded buffering, so a slow consumer can retain every result already emitted. Swift Observation can coalesce changes before emission.
+
+Active iterators receive a reset before a replacement when both happen in the same observation pass. A new iterator starts from the current outcome and skips earlier resets.
 
 [Partitioning](partitioning.md) · [Compositions](composition.md)

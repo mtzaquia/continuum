@@ -21,66 +21,105 @@
 //
 
 import Foundation
+import IdentifiedCollections
 import Observation
 
 /// A root collection and its resolved entries, published together.
-public struct ResolvedSnapshot<Element: Sendable, ID: Hashable & Sendable, Related: Sendable>: Sendable {
+public struct ResolvedSnapshot<Root: Collection & Sendable, ID: Hashable & Sendable, Related: Sendable>: Sendable {
     /// Root entries in snapshot order.
-    public let root: [Element]
+    public let root: Root
     /// The related entry for each distinct ID in the root.
     public let related: [ID: Related]
 }
 
 @MainActor
 @Observable
-private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable, Related: Sendable>: LoadableSource {
-    typealias Snapshot = ResolvedSnapshot<Element, ID, Related>
+private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable & Sendable, Related: Sendable> {
+    typealias Snapshot = ResolvedSnapshot<Root, ID, Related>
 
-    private var availability: Availability<Snapshot> = .unavailable
-    private var resolutionError: (any Error)?
+    // A lookup belongs to one ID and one attempt. Dropping it cancels
+    // pending work, including when a refresh reuses the same ID.
+    @MainActor
+    private final class Lookup: Identifiable {
+        nonisolated let id: ID
+        private(set) var result: Result<Related, any Error>?
+        private var task: Task<Void, Never>?
+
+        var failed: Bool {
+            if case .failure = result { return true }
+            return false
+        }
+
+        init(
+            id: ID,
+            resolve: @escaping @MainActor @Sendable (ID) async throws -> Related,
+            completed: @escaping @MainActor (Lookup) -> Void
+        ) {
+            self.id = id
+            task = Task { [weak self] in
+                guard !Task.isCancelled else { return }
+                let outcome: Result<Related, any Error>
+                do {
+                    outcome = .success(try await resolve(id))
+                } catch {
+                    outcome = .failure(error)
+                }
+                guard let self else { return }
+                result = outcome
+                task = nil
+                completed(self)
+            }
+        }
+
+        deinit { task?.cancel() }
+    }
+
+    private var latest = Update<Snapshot>(value: .unavailable)
     private var revision = InputRevision()
 
-    private let root: Input<[Element]>
-    private let key: KeyPath<Element, ID>
+    private let root: Input<Root>
+    private let key: KeyPath<Root.Element, ID>
     private let resolve: @MainActor @Sendable (ID) async throws -> Related
     private let observation = ObservationSubscription()
     @ObservationIgnored private var rootRevision = InputRevision()
-    @ObservationIgnored private var readRootErrors: @MainActor () -> [any Error] = { [] }
-    @ObservationIgnored private var results: [ID: Result<Related, any Error>] = [:]
-    @ObservationIgnored private var pending: [ID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var elements: Root?
+    @ObservationIgnored private var lookups: IdentifiedArrayOf<Lookup> = []
+    @ObservationIgnored private var pendingCount = 0
     @ObservationIgnored private var waiters: [UUID: AsyncStream<Void>.Continuation] = [:]
 
     init(
-        root: Input<[Element]>,
-        key: KeyPath<Element, ID>,
+        root: Input<Root>,
+        key: KeyPath<Root.Element, ID>,
         resolve: @escaping @MainActor @Sendable (ID) async throws -> Related
     ) {
         self.root = root
         self.key = key
         self.resolve = resolve
-        reconcile()
+        observeRoot()
     }
 
-    func read() -> CompositionInputState<Snapshot> {
-        .init(value: availability, revision: revision, errors: {
-            let rootErrors = self.readRootErrors()
-            if let resolutionError = self.resolutionError { return rootErrors + [resolutionError] }
-            return rootErrors
-        })
+    func readValue() -> (Availability<Snapshot>, InputRevision) {
+        (latest.value, revision)
+    }
+
+    func errors() -> [any Error] {
+        let rootErrors = root.errors()
+        if let error = latest.error { return rootErrors + [error] }
+        return rootErrors
     }
 
     func load(in context: SourceLoadContext) async {
         guard !Task.isCancelled else { return }
-        // Only retry failures from before this load. The root can publish and
-        // start new lookups while its own load is still running.
-        let retry = resolutionError != nil
-        let previous = rootRevision
+        // A refresh or another caller can replace an attempt while the root loads.
+        let failures = latest.error == nil ? [] : lookups.elements.filter(\.failed)
         if let source = root.loadSource { await context.load(source) }
         guard !Task.isCancelled else { return }
-        if retry || !observation.change.isCurrent {
-            reconcile(retryFailures: retry && previous == rootRevision)
+        if !observation.change.isCurrent { observeRoot() }
+        for failed in failures where lookups[id: failed.id] === failed {
+            lookups[id: failed.id] = startLookup(failed.id)
+            pendingCount += 1
         }
-        guard !pending.isEmpty else { return }
+        guard pendingCount > 0 else { return }
 
         // A page can add more IDs while this load waits. Cancelling a caller
         // ends only its wait, leaving the observed input alive.
@@ -91,104 +130,93 @@ private final class RelationshipInput<Element: Sendable, ID: Hashable & Sendable
         for await _ in stream {}
     }
 
-    private func reconcile(retryFailures: Bool = false) {
-        let state = observation.track(root.read) { [weak self] in
-            self?.reconcile()
+    private func observeRoot() {
+        let state = observation.track(root.readValue) { [weak self] in
+            self?.observeRoot()
         }
-        readRootErrors = state.errors
-        let reset = rootRevision.reset != state.revision.reset
-        if state.revision != rootRevision || !state.value.isAvailable {
-            for task in pending.values { task.cancel() }
-            pending.removeAll()
-            results.removeAll()
-        }
+        let reset = rootRevision.reset != state.revision.reset || !state.value.isAvailable
+        if state.revision != rootRevision || reset { lookups.removeAll() }
         rootRevision = state.revision
-        if reset || !state.value.isAvailable {
-            availability = .unavailable
-            resolutionError = nil
+        pendingCount = 0
+        if reset {
+            elements = nil
+            latest = .init(value: .unavailable)
             revision.reset &+= 1
             finishWaiting()
         }
         guard case .available(let elements) = state.value else { return }
+        self.elements = elements
 
-        var seen: Set<ID> = []
-        let ids = elements.map { $0[keyPath: key] }.filter { seen.insert($0).inserted }
-        for (id, task) in pending where !seen.contains(id) {
-            task.cancel()
-            pending[id] = nil
+        // Rebuild in first-occurrence order, retaining the attempts for IDs
+        // still present after a page or an edit.
+        var next: IdentifiedArrayOf<Lookup> = []
+        for element in elements {
+            let id = element[keyPath: key]
+            guard next[id: id] == nil else { continue }
+            let lookup = lookups[id: id] ?? startLookup(id)
+            next.append(lookup)
+            if lookup.result == nil { pendingCount += 1 }
         }
-        results = results.filter { seen.contains($0.key) }
-
-        var related: [ID: Related] = [:]
-        var firstError: (any Error)?
-        for id in ids {
-            switch results[id] {
-            case .success(let value):
-                related.updateValue(value, forKey: id)
-            case .failure(let error) where !retryFailures:
-                if firstError == nil { firstError = error }
-            default:
-                if pending[id] == nil { startLookup(id) }
-            }
-        }
-        guard pending.isEmpty else { return }
-
-        // Publish only complete pairs. Report the first failure in root order.
-        resolutionError = firstError
-        if firstError == nil {
-            revision.refresh = rootRevision.refresh
-            availability = .available(.init(root: elements, related: related))
-        }
-        finishWaiting()
+        lookups = next
+        publishIfReady()
     }
 
-    private func startLookup(_ id: ID) {
-        pending[id] = Task { @MainActor [weak self, resolve] in
-            guard !Task.isCancelled else { return }
-            let result: Result<Related, any Error>
-            do {
-                result = .success(try await resolve(id))
-            } catch {
-                result = .failure(error)
-            }
-            guard let self, !Task.isCancelled else { return }
-            pending[id] = nil
-            results[id] = result
-            if pending.isEmpty { reconcile() }
+    private func startLookup(_ id: ID) -> Lookup {
+        Lookup(id: id, resolve: resolve) { [weak self] lookup in
+            guard let self, lookups[id: id] === lookup else { return }
+            pendingCount -= 1
+            publishIfReady()
         }
+    }
+
+    private func publishIfReady() {
+        guard let elements, pendingCount == 0, observation.change.isCurrent else { return }
+        // Preserve the last complete pair if any lookup failed. Iterating in
+        // root order makes the reported error independent of completion order.
+        do {
+            var related = [ID: Related](minimumCapacity: lookups.count)
+            for lookup in lookups {
+                guard let result = lookup.result else { return }
+                related.updateValue(try result.get(), forKey: lookup.id)
+            }
+            revision.refresh = rootRevision.refresh
+            latest = .init(value: .available(.init(root: elements, related: related)))
+        } catch {
+            latest = .init(value: latest.value, error: error)
+        }
+        finishWaiting()
     }
 
     private func finishWaiting() {
         for waiter in waiters.values { waiter.finish() }
         waiters.removeAll()
     }
-
-    deinit {
-        for task in pending.values { task.cancel() }
-    }
 }
 
-public extension Input {
-    /// Resolves each distinct ID in this array and publishes the root and related values together.
+public extension Input where Value: Collection {
+    /// Resolves each distinct ID in this collection and publishes the root and related values together.
     ///
     /// The input observes the root. Reads inside `resolve` do not establish dependencies.
     /// Pages and edits reuse results for IDs still present. A successful full remote
     /// refresh resolves all IDs again. Resetting the root discards the pair.
     ///
-    /// A failed lookup preserves the last complete pair. Load the composition to retry
-    /// failed IDs. Load policies and `loads: false` only control loading the root.
+    /// A failed lookup preserves the last complete pair. The first failure in
+    /// root order contributes to the composition's errors. Loading the composition
+    /// retries failed attempts that are still current after the root loads.
+    /// Load policies and `loads: false` only control loading the root.
     ///
     /// - Parameters:
     ///   - key: The related ID on each root element.
     ///   - resolve: Returns a value for one ID. Distinct lookups can run concurrently.
-    func resolving<Element, ID, Related>(
-        _ key: KeyPath<Element, ID>,
+    func resolving<ID, Related>(
+        _ key: KeyPath<Value.Element, ID>,
         _ resolve: @escaping @MainActor @Sendable (ID) async throws -> Related
-    ) -> Input<ResolvedSnapshot<Element, ID, Related>> where Value == [Element] {
+    ) -> Input<ResolvedSnapshot<Value, ID, Related>> {
         let relationship = RelationshipInput(root: self, key: key, resolve: resolve)
-        return Input<ResolvedSnapshot<Element, ID, Related>>(
-            read: relationship.read,
-            loadSource: relationship
+        return Input<ResolvedSnapshot<Value, ID, Related>>(
+            readValue: relationship.readValue,
+            errors: relationship.errors,
+            loadSource: SourceLoad(relationship, perform: relationship.load)
         )
     }
 }

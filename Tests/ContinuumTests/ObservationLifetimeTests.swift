@@ -55,6 +55,34 @@ struct ObservationLifetimeTests {
         #expect(await releases.next() != nil)
     }
 
+    @Test("Dropping an iterator releases its buffer while the source stays live", arguments: [false, true])
+    func releasesBuffer(composed: Bool) async throws {
+        final class Payload: Sendable {}
+        let bucket = ValueBucket(
+            Payload.self,
+            local: .inMemory(initialValue: .available(Payload())),
+            mutate: writeValue
+        )
+        let composition = Composition { Input(bucket) } transform: { $0 }
+        var iterator = Optional(composed ? composition.makeAsyncIterator() : bucket.makeAsyncIterator())
+        #expect(await iterator?.next() != nil)
+
+        weak var buffered: Payload?
+        do {
+            let value = Payload()
+            buffered = value
+            try await bucket.mutate(.available(value))
+            await composition.load()
+        }
+        try await bucket.mutate(.available(Payload()))
+        await composition.load()
+        #expect(buffered != nil)
+        iterator = nil
+        for _ in 0..<20 { await Task.yield() }
+        #expect(buffered == nil)
+        #expect(composition.latest.value.isAvailable)
+    }
+
     @Test("A slow consumer retains each result already emitted by observation")
     func slowConsumerBuffersResults() async throws {
         let bucket = ValueBucket(Int.self, local: LocalSource.testStore { 1 }, mutate: writeValue)

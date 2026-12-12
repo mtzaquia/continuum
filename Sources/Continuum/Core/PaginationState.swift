@@ -29,7 +29,7 @@ enum PageDirection: String, Sendable {
 
 /// The current navigation state of one paginated bucket.
 ///
-/// Initial and refresh progress is available through ``LoadState``.
+/// Read `isLoading` on the bucket for initial loads and refreshes.
 public struct PaginationState<Remote: PaginatedRemoteKind>: Sendable {
     /// Whether the next page is currently loading.
     public var isLoadingNextPage: Bool { loading == .next }

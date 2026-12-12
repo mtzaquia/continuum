@@ -7,12 +7,12 @@ struct MutationTests {
     @Test("A typed handler edits loaded snapshots and persists authoritative entries")
     func typedHandler() async throws {
         let service = CardService()
-        let cards = IndexedBucket(
-            id: \Card.id,
+        let cards = Bucket(
+            IdentifiedArrayOf<Card>.self,
             local: LocalSource.optionalFixture { [Card(id: 1, name: "Old"), Card(id: 2, name: "Other")] } persist: {
-                await service.persist($0)
+                await service.persist($0?.elements)
             },
-            remote: RemoteSource { [Card]() },
+            remote: RemoteSource { IdentifiedArrayOf<Card>() },
             mutate: { (operation: CardOperation) in
                 switch operation {
                 case let .rename(id, name):
@@ -46,7 +46,7 @@ struct MutationTests {
         let optimistic = Card(id: 1, name: "Travel")
         let confirmed = Card(id: 1, name: "TRAVEL")
         let sibling = Card(id: 2, name: "Other")
-        #expect(cards.values == [confirmed])
+        #expect(try cards.value.get().elements == [confirmed])
         #expect(await service.events == [
             .rename(1, "Unloaded"),
             .request,
@@ -66,9 +66,9 @@ struct MutationTests {
         let initial = [1, 2, 3, 4].map { Card(id: $0, name: "Original \($0)") }
         let temporary = Card(id: -2, name: "Temporary")
         let replacement = Card(id: destination, name: "Replacement")
-        let cards = IndexedBucket(
-            id: \Card.id,
-            local: LocalSource.optionalFixture { initial } persist: { await service.persist($0) },
+        let cards = Bucket(
+            IdentifiedArrayOf<Card>.self,
+            local: LocalSource.optionalFixture { .init(uniqueElements: initial) } persist: { await service.persist($0?.elements) },
             mutate: { (edit: IndexedEdit) in
                 switch edit {
                 case .optimistic:
@@ -85,7 +85,7 @@ struct MutationTests {
         try await cards.mutate(edit)
 
         let expectedIDs = destination == 99 ? [1, 99, 3, 4] : [1, 3, 4]
-        #expect(cards.keys == expectedIDs)
+        #expect(try Array(cards.value.get().ids) == expectedIDs)
         #expect(cards[destination] == .available(replacement))
         let persistedIDs: [[Int]] = await service.events.compactMap { event in
             guard case .persist(let snapshot) = event else { return nil }
@@ -522,12 +522,12 @@ struct MutationTests {
 
     @Test("A committed snapshot clear discards the pagination cursor", arguments: SnapshotClear.allCases)
     func clearDiscardsPagination(_ clear: SnapshotClear) async throws {
-        let bucket = IndexedBucket(
-            id: \Int.self,
+        let bucket = Bucket(
+            IdentifiedArray<Int, Int>.self,
             remote: RemoteSource {
-                Page(values: [1], next: 2)
+                Page(value: indexedInts([1]), next: 2)
             } nextPage: { cursor in
-                Page(values: [cursor], next: nil)
+                Page(value: indexedInts([cursor]), next: nil)
             },
             mutate: { (clear: SnapshotClear) in
                 switch clear {
@@ -554,7 +554,7 @@ struct MutationTests {
 
         try await bucket.load(using: .remote)
         try await bucket.loadNext()
-        #expect(bucket.values == [1, 2])
+        #expect(try bucket.value.get().elements == [1, 2])
     }
 
     @Test("An optimistic clear can resume pagination on rollback or replacement", arguments: [false, true])
@@ -563,12 +563,12 @@ struct MutationTests {
         let (resume, allowRequestToFinish) = AsyncStream<Void>.makeStream()
         defer { allowRequestToFinish.finish() }
 
-        let bucket = IndexedBucket(
-            id: \Int.self,
+        let bucket = Bucket(
+            IdentifiedArray<Int, Int>.self,
             remote: RemoteSource {
-                Page(values: [1], next: 2)
+                Page(value: indexedInts([1]), next: 2)
             } nextPage: { cursor in
-                Page(values: [cursor], next: nil)
+                Page(value: indexedInts([cursor]), next: nil)
             },
             mutate: { (reject: Bool) in
                 .update { _ in .unavailable } remote: {
@@ -593,7 +593,7 @@ struct MutationTests {
         }
         #expect(bucket.pagination.hasNextPage)
         try await bucket.loadNext()
-        #expect(bucket.values == [reject ? 1 : 3, 2])
+        #expect(try bucket.value.get().elements == [reject ? 1 : 3, 2])
     }
 
     @Test("Each selected partition owns the handler and its snapshot")
@@ -624,9 +624,9 @@ struct MutationTests {
         let (started, didStartRequest) = AsyncStream<Void>.makeStream()
         let (resume, allowRequestToFinish) = AsyncStream<Void>.makeStream()
         let original = Card(id: 1, name: "Original")
-        let bucket = IndexedBucket(
-            id: \Card.id,
-            local: LocalSource.optionalFixture { [original] } persist: { await service.persist($0) },
+        let bucket = Bucket(
+            IdentifiedArrayOf<Card>.self,
+            local: LocalSource.optionalFixture { [original] } persist: { await service.persist($0?.elements) },
             mutate: { (operation: ConfirmedRename) in
                 return .remote(id: operation.id) {
                     if operation.reject { throw Failure.edit }
@@ -646,25 +646,25 @@ struct MutationTests {
         await #expect(throws: Failure.edit) {
             try await bucket.mutate(ConfirmedRename(id: 1, reject: true))
         }
-        #expect(bucket.values == [original])
+        #expect(try bucket.value.get().elements == [original])
         #expect(await service.events.isEmpty)
 
         try await bucket.mutate(ConfirmedRename(id: 2))
-        #expect(bucket.values == [original])
+        #expect(try bucket.value.get().elements == [original])
         #expect(await service.events.isEmpty)
 
         try await bucket.mutate(ConfirmedRename(id: 1, skip: true))
-        #expect(bucket.values == [original])
+        #expect(try bucket.value.get().elements == [original])
         #expect(await service.events.isEmpty)
 
         try await bucket.mutate(ConfirmedRename(id: 1))
         let confirmed = Card(id: 1, name: "Confirmed")
-        #expect(bucket.values == [confirmed])
+        #expect(try bucket.value.get().elements == [confirmed])
         #expect(await service.events == [.persist([confirmed])])
 
         let mutation = Task { try await bucket.mutate(ConfirmedRename(id: 1, wait: true)) }
         for await _ in started {}
-        #expect(bucket.values == [confirmed])
+        #expect(try bucket.value.get().elements == [confirmed])
         #expect(await service.events == [.persist([confirmed])])
         try await bucket.reset()
         allowRequestToFinish.finish()

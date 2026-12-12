@@ -20,8 +20,8 @@
 //  SOFTWARE.
 //
 
+import Foundation
 import Observation
-import os
 
 /// A failure to retrieve a value from ``Availability``.
 nonisolated public enum AvailabilityError: Error {
@@ -99,7 +99,7 @@ public protocol UpdateSource<Snapshot>: AnyObject, Observable {
     var latest: Update<Snapshot> { get }
     /// The availability from ``latest``. Sources with separate storage can
     /// provide this property for observation that tracks only the value.
-    var availability: Availability<Snapshot> { get }
+    var value: Availability<Snapshot> { get }
     /// The current error from ``latest``.
     var error: (any Error)? { get }
 
@@ -112,14 +112,10 @@ public protocol UpdateSource<Snapshot>: AnyObject, Observable {
 }
 
 public extension UpdateSource {
-    var availability: Availability<Snapshot> { latest.value }
+    var value: Availability<Snapshot> { latest.value }
     var error: (any Error)? { latest.error }
 
-    func loadForComposition(using policy: CompositionLoadPolicy) async {
-        if let source = self as? any LoadableSource {
-            await SourceLoadContext.load(source, using: policy)
-        }
-    }
+    func loadForComposition(using policy: CompositionLoadPolicy) async {}
 }
 
 // Preserve resets and successful snapshot refreshes across coalesced observations.
@@ -134,136 +130,66 @@ protocol CompositionRevisionSource: AnyObject {
     var inputRevision: InputRevision { get }
 }
 
-/// A participant in a composition load.
 @MainActor
-protocol LoadableSource: AnyObject, Sendable {
-    var loadIdentity: ObjectIdentifier { get }
-    func load(in context: SourceLoadContext) async
-}
+final class UpdateSubscribers<Snapshot: Sendable> {
+    private typealias Continuation = AsyncStream<Update<Snapshot>>.Continuation
+    private var subscribers: [UUID: Continuation] = [:]
+    private var observation: ObservationSubscription?
+    private var lastReset: UInt = 0
+    private var wasIdle = true
 
-extension LoadableSource {
-    var loadIdentity: ObjectIdentifier { ObjectIdentifier(self) }
-}
-
-/// Shares dependent loads for the duration of a single top-level load.
-final class SourceLoadContext: Sendable {
-    private struct State: Sendable {
-        var isCancelled = false
-        var loads: [ObjectIdentifier: Task<Void, Never>] = [:]
-    }
-
-    let policy: CompositionLoadPolicy
-    private let state = OSAllocatedUnfairLock(initialState: State())
-
-    private init(policy: CompositionLoadPolicy) { self.policy = policy }
-
-    @MainActor
-    static func load(_ source: any LoadableSource, using policy: CompositionLoadPolicy) async {
-        let context = Self(policy: policy)
-        await withTaskCancellationHandler {
-            await source.load(in: context)
-        } onCancel: {
-            context.cancel()
+    nonisolated func makeIterator<Source: UpdateSource<Snapshot> & CompositionRevisionSource & Sendable>(
+        for source: Source, observing: Bool = false
+    ) -> AsyncStream<Update<Snapshot>>.Iterator {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<Update<Snapshot>>.makeStream()
+        let registration = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            // Flush pending changes to existing subscribers before joining.
+            if observing, observation?.change.isCurrent != true { observe(source) }
+            let current = source.latest
+            if subscribers.isEmpty {
+                lastReset = source.inputRevision.reset
+                wasIdle = current.isIdle
+            }
+            subscribers[id] = continuation
+            if !current.isIdle { continuation.yield(current) }
         }
-    }
-
-    @MainActor
-    func loadAll(_ sources: [any LoadableSource]) async {
-        await withTaskGroup(of: Void.self) { group in
-            for source in sources {
-                group.addTask { await self.load(source) }
+        // The stream retains its source until cancellation or iterator release.
+        continuation.onTermination = { [weak self, source] _ in
+            withExtendedLifetime(source) { registration.cancel() }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.subscribers[id] = nil
+                if self.subscribers.isEmpty { self.observation = nil }
             }
         }
+        return stream.makeAsyncIterator()
     }
 
-    @MainActor
-    func load(_ source: any LoadableSource) async {
-        guard !Task.isCancelled else { return }
-        let id = source.loadIdentity
-        let task = state.withLock { state -> Task<Void, Never>? in
-            guard !state.isCancelled else { return nil }
-            if let task = state.loads[id] { return task }
-            let task = Task { @MainActor in
-                guard !Task.isCancelled else { return }
-                await source.load(in: self)
-            }
-            state.loads[id] = task
-            return task
+    // Buckets expose their state through Observation. Compositions already
+    // evaluate on change and publish directly so no evaluated result is lost.
+    private func observe<Source: UpdateSource<Snapshot> & CompositionRevisionSource & Sendable>(_ source: Source) {
+        let observation = self.observation ?? ObservationSubscription()
+        self.observation = observation
+        let (update, reset) = observation.track {
+            (source.latest, source.inputRevision.reset)
+        } onChange: { [weak self, weak source] in
+            guard let source else { return }
+            self?.observe(source)
         }
-        await task?.value
+        publish(update, reset: reset)
     }
 
-    private func cancel() {
-        // The top-level call owns shared work, even if an individual branch stops waiting.
-        let tasks = state.withLock { state in
-            state.isCancelled = true
-            return state.loads.values
+    func publish(_ update: Update<Snapshot>, reset: UInt) {
+        guard !subscribers.isEmpty else { return }
+        if !wasIdle && (update.isIdle || reset != lastReset) {
+            for subscriber in subscribers.values { subscriber.yield(.init(value: .unavailable)) }
         }
-        for task in tasks { task.cancel() }
+        if !update.isIdle {
+            for subscriber in subscribers.values { subscriber.yield(update) }
+        }
+        lastReset = reset
+        wasIdle = update.isIdle
     }
-}
-
-func makeSourceObservation<Source: UpdateSource & Sendable>(
-    _ source: Source
-) -> (stream: AsyncStream<Update<Source.Snapshot>>, cancel: @Sendable () -> Void) {
-    let (stream, continuation) = AsyncStream<Update<Source.Snapshot>>.makeStream(
-        bufferingPolicy: .unbounded
-    )
-    let producer = Task { @MainActor in
-        let (changes, changeContinuation) = AsyncStream<UInt>.makeStream(
-            bufferingPolicy: .unbounded
-        )
-        var changeIterator = changes.makeAsyncIterator()
-        var observationID: UInt = 0
-        var emittedUpdate = false
-
-        @MainActor func read(_ id: UInt) -> Update<Source.Snapshot> {
-            withObservationTracking {
-                source.latest
-            } onChange: {
-                changeContinuation.yield(id)
-            }
-        }
-
-        defer {
-            changeContinuation.finish()
-            continuation.finish()
-        }
-
-        while Task.isCancelled == false {
-            observationID &+= 1
-            var observedID = observationID
-            var update = read(observedID)
-
-            if update.isIdle, emittedUpdate {
-                await Task.yield()
-                observationID &+= 1
-                observedID = observationID
-                update = read(observedID)
-            }
-
-            if !update.isIdle || emittedUpdate {
-                emittedUpdate = !update.isIdle
-                if case .terminated = continuation.yield(update) {
-                    return
-                }
-            }
-
-            var observedChange = false
-            while let changedObservationID = await changeIterator.next() {
-                if changedObservationID >= observedID {
-                    observedChange = true
-                    break
-                }
-            }
-            guard observedChange else { return }
-        }
-    }
-    continuation.onTermination = { @Sendable _ in
-        producer.cancel()
-    }
-    return (stream, {
-        continuation.finish()
-        producer.cancel()
-    })
 }
