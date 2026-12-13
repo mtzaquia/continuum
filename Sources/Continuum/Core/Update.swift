@@ -95,26 +95,21 @@ public protocol UpdateSource<Snapshot>: AnyObject, Observable {
     /// The value published when the source succeeds.
     associatedtype Snapshot: Sendable
 
-    /// The current snapshot availability and error.
-    var latest: Update<Snapshot> { get }
-    /// The availability from ``latest``. Sources with separate storage can
-    /// provide this property for observation that tracks only the value.
+    /// The current snapshot, or `.unavailable` when no value is established.
     var value: Availability<Snapshot> { get }
-    /// The current error from ``latest``.
+
+    /// The current failure, which can coexist with an available snapshot.
     var error: (any Error)? { get }
 
     /// Loads or refreshes the source as an input to a composition.
     ///
     /// The default for external sources is a no-op. Implement this method to
     /// participate in composition loads. Honor the policy using the sources
-    /// available to this input. Include failures in the error field of ``latest``.
+    /// available to this input. Report failures through ``error``.
     func loadForComposition(using policy: CompositionLoadPolicy) async
 }
 
 public extension UpdateSource {
-    var value: Availability<Snapshot> { latest.value }
-    var error: (any Error)? { latest.error }
-
     func loadForComposition(using policy: CompositionLoadPolicy) async {}
 }
 
@@ -147,7 +142,7 @@ final class UpdateSubscribers<Snapshot: Sendable> {
             guard !Task.isCancelled else { return }
             // Flush pending changes to existing subscribers before joining.
             if observing, observation?.change.isCurrent != true { observe(source) }
-            let current = source.latest
+            let current = Update(value: source.value, error: source.error)
             if subscribers.isEmpty {
                 lastReset = source.inputRevision.reset
                 wasIdle = current.isIdle
@@ -173,7 +168,7 @@ final class UpdateSubscribers<Snapshot: Sendable> {
         let observation = self.observation ?? ObservationSubscription()
         self.observation = observation
         let (update, reset) = observation.track {
-            (source.latest, source.inputRevision.reset)
+            (Update(value: source.value, error: source.error), source.inputRevision.reset)
         } onChange: { [weak self, weak source] in
             guard let source else { return }
             self?.observe(source)

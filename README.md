@@ -22,6 +22,8 @@ For the 3.0 prerelease, select **Exact Version** in Xcode or pin the package in 
 .package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.3")
 ```
 
+The examples below and the topic guides follow the current checkout. If you use beta.3, see the [beta.3 documentation](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme) or review the [unreleased loading changes](CHANGELOG.md#unreleased).
+
 ## Five-minute start
 
 This example uses 3.0.0-beta.3. For the stable release, see the [2.1.0 examples](https://github.com/mtzaquia/continuum/tree/v2.1.0#five-minute-start).
@@ -53,7 +55,7 @@ func showPostTitles() async {
 }
 ```
 
-The composition loads `posts` and derives the titles from its snapshot. Retain the bucket in your repository and the composition for as long as you need the derived value. Read `latest` with Swift Observation or iterate the bucket or composition with `for await`. [Source configuration and loading state](docs/loading.md)
+The composition loads `posts` and derives the titles from its snapshot. Retain the bucket in your repository and the composition for as long as you need the derived value. Observe `value` and `error` directly or iterate the bucket or composition with `for await` to receive both in each `Update`. [Source configuration and loading state](docs/loading.md)
 
 ## Documentation
 

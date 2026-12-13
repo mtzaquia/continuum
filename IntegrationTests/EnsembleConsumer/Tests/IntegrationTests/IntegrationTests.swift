@@ -6,7 +6,8 @@ import Testing
 @MainActor @Observable
 final class Source: UpdateSource {
     var update: Update<Int> = .init(value: .unavailable)
-    var latest: Update<Int> { update }
+    var value: Availability<Int> { update.value }
+    var error: (any Error)? { update.error }
 }
 
 enum Failure: Error { case test, edit }
@@ -25,13 +26,13 @@ struct IntegrationTests {
                 }
             }
         )
-        let model = Consumer(bucket) { _ = try? await bucket.load(using: .remote) }
+        let model = Consumer(bucket) { await bucket.load(using: .remote) }
         let data = model.data
         var received = model.updates.makeAsyncIterator()
         data.connect()
         for _ in 0..<10 { await Task.yield() }
         #expect(data.phase.kind == .empty)
-        try await bucket.load()
+        await bucket.load()
         if case .available(7)? = (await received.next())?.value {} else {
             Issue.record("The initial snapshot must be the first update")
         }
@@ -43,7 +44,7 @@ struct IntegrationTests {
         }
         #expect(bucket.error is Failure)
         if case .success = data.phase {} else { Issue.record("The refresh must leave ViewData successful") }
-        try await bucket.load()
+        await bucket.load()
         #expect(bucket.value == .available(7))
         #expect(bucket.error is Failure)
 
@@ -90,7 +91,7 @@ struct IntegrationTests {
             local: .inMemory(initialValue: .available(7)),
             remote: .snapshot { throw Failure.test }
         )
-        try await bucket.load()
+        await bucket.load()
         let sibling = Source()
         sibling.update = .init(value: .available(1))
         let composition = Composition {

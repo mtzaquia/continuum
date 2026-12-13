@@ -51,7 +51,7 @@ Call reset, pagination, and mutations on the source that owns the data. [Bucket 
 
 ## Observe outcomes and resets
 
-Read `latest` under Swift Observation or iterate a bucket or composition with `for await`.
+Read `value` and `error` under Swift Observation. When you iterate a bucket or composition with `for await`, each `Update` contains both fields.
 
 ```swift
 for await update in overview {
@@ -69,7 +69,7 @@ When a required Continuum source resets, active iterators receive a clearing eve
 
 ## Observe composition errors
 
-`Composition.error` exposes the same mapped error as `latest.error`. It includes errors from required and optional inputs in declaration order. Nested compositions contribute their underlying errors in place, followed by any error thrown by the current transform.
+`Composition.error` includes errors from required and optional inputs in declaration order. Nested compositions contribute their underlying errors in place, followed by any error thrown by the current transform.
 
 A failed refresh can leave a bucket's value available. The composition runs `transform` again with that value and publishes the result alongside the error. A change to an observed property can also cause a computed input to report the same value and error again. Keep `transform` free of side effects.
 
@@ -118,7 +118,10 @@ import Observation
 @MainActor
 @Observable
 final class UnreadCountSource: UpdateSource {
-  private(set) var latest = Update<Int>(value: .unavailable)
+  var value: Availability<Int> { current.value }
+  var error: (any Error)? { current.error }
+
+  private var current = Update<Int>(value: .unavailable)
   private let fetch: @MainActor (CompositionLoadPolicy) async -> Update<Int>
 
   init(fetch: @escaping @MainActor (CompositionLoadPolicy) async -> Update<Int>) {
@@ -128,7 +131,7 @@ final class UnreadCountSource: UpdateSource {
   func loadForComposition(using policy: CompositionLoadPolicy) async {
     let update = await fetch(policy)
     guard !Task.isCancelled else { return }
-    latest = update
+    current = update
   }
 }
 
@@ -138,4 +141,4 @@ func makeBadge(from unreadCount: UnreadCountSource) -> Composition<String> {
 }
 ```
 
-`value` and `error` default to the corresponding fields of `latest`. If the source stores them separately, expose those properties directly so observers can track the value without tracking errors. Build `latest` from the same fields. On reset, publish `.unavailable` with no error.
+Custom sources provide both `value` and `error`. This example stores an `Update` privately. Sources that store the two properties separately can expose them directly. A source that never fails can return `nil` for `error`. On reset, publish `.unavailable` with no error.

@@ -203,11 +203,11 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
         value.isAvailable
     }
 
-    /// The latest snapshot or page load failure, including persistence errors.
+    /// The latest snapshot load failure, including persistence errors.
     ///
     /// Publishing a local hit clears a local read error and preserves a remote
-    /// load error. A successful remote snapshot or page load clears the error.
-    /// Clearing the snapshot clears the error.
+    /// load error. A successful remote refresh or a reset clears the error.
+    /// Loading a subsequent page leaves it unchanged.
     /// Mutation failures throw to the caller or appear in the mutation result.
     /// Compositions report this failure through ``Composition/error``.
     public var error: (any Error)? {
@@ -215,9 +215,6 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
         access(keyPath: \.error)
         return publication.loadFailure?.error
     }
-
-    /// The current snapshot value and load error.
-    public var latest: Update<Snapshot> { .init(value: value, error: error) }
 
     /// The snapshot value, tracked separately from load errors.
     public private(set) var value: Availability<Snapshot> {
@@ -240,11 +237,11 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
     /// reads the local source first and fetches remotely on a miss or when
     /// validation is due, if a remote source exists.
     ///
-    /// Read ``value`` after loading. A published local miss clears the snapshot
-    /// and load error. An empty collection is a present snapshot.
-    /// - Throws: A source, persistence, or cancellation error.
-    public func load() async throws {
-        try await loadSnapshot(using: .automatic)
+    /// Observe ``value`` for the snapshot and ``error`` for read, fetch or
+    /// persistence failures. A published local miss clears both. An empty
+    /// collection is a present snapshot. Cancelling a caller leaves shared work running.
+    public func load() async {
+        await loadSnapshot(using: .automatic)
     }
 
     /// Loads the snapshot with the policy selected by a composition.
@@ -254,8 +251,7 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
         case .local: .local
         case .remoteWhenAvailable: hasRemoteSource ? .remote : .local
         }
-        // The bucket publishes operation failures for observers.
-        try? await loadSnapshot(using: policy)
+        await loadSnapshot(using: policy)
     }
 
     private var hasRemoteSource: Bool { remoteSource != nil }
@@ -325,12 +321,14 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
 extension Bucket: UpdateSource, CompositionRevisionSource {}
 
 public extension Bucket where Remote == RemoteKind.None {
-    /// Use `.local` to pick up changes made outside this bucket.
+    /// Loads the snapshot from memory or local storage.
+    ///
+    /// Use `.local` to pick up changes made outside this bucket. Read
+    /// ``error`` for a local read failure.
     ///
     /// - Parameter policy: Whether to reuse the publication or read local storage.
-    /// - Throws: A local read or cancellation error.
-    func load(using policy: LocalLoadPolicy) async throws {
-        try await loadSnapshot(using: policy == .local ? .local : .automatic)
+    func load(using policy: LocalLoadPolicy) async {
+        await loadSnapshot(using: policy == .local ? .local : .automatic)
     }
 }
 
@@ -343,12 +341,12 @@ public extension Bucket where Remote: RemoteLoadingKind {
     /// replace a page's base, a newer snapshot or an unpersisted confirmation.
     /// A forced refresh joins a snapshot fetch and supersedes a page fetch.
     /// Once the load reserves its local write, a forced refresh waits for
-    /// the commit and starts a separate load.
+    /// the commit and starts a separate load. Observe ``value`` for the
+    /// published snapshot and ``error`` for any load failure.
     ///
     /// - Parameter policy: How to select and refresh the snapshot.
-    /// - Throws: A source, persistence, or cancellation error.
-    func load(using policy: LoadPolicy) async throws {
-        try await loadSnapshot(using: policy)
+    func load(using policy: LoadPolicy) async {
+        await loadSnapshot(using: policy)
     }
 }
 
@@ -372,10 +370,13 @@ public extension Bucket where Remote == RemoteKind.Paginated {
     ///
     /// Load the initial remote page with ``load(using:)`` before calling this
     /// method. A local-only initial load does not establish a remote cursor.
+    /// This method waits for an automatic initial load or a remote snapshot
+    /// fetch, then checks the published cursor even if the refresh failed.
     ///
     /// - Throws: ``ContinuumError/initialPageNotLoaded(namespace:)`` before an initial
-    ///   remote page, or an error raised while loading or persisting
-    ///   the next page.
+    ///   remote page, `CancellationError` for cancellation or supersession,
+    ///   or a page fetch or persistence error. Page failures leave ``error``
+    ///   and the cursor unchanged so the caller can retry.
     func loadNext() async throws {
         try await ContinuumLogContext.withOperation {
             continuumDebug(.paginationRequested(logIdentity))
@@ -617,9 +618,9 @@ extension Bucket {
 
     // MARK: - Load policy
 
-    private func loadSnapshot(using policy: LoadPolicy) async throws {
-        try Task.checkCancellation()
-        try await ContinuumLogContext.withOperation {
+    private func loadSnapshot(using policy: LoadPolicy) async {
+        // Snapshot tasks publish their failures. Cancellation and supersession are silent.
+        try? await ContinuumLogContext.withOperation {
             continuumDebug(
                 .loadRequested(
                     logIdentity,
@@ -697,14 +698,12 @@ extension Bucket {
             // A page owns its base until it finishes. A snapshot fetch can
             // accept a local publication until it reserves its write.
             guard read.mayPublish, !isCommitting, remoteLoad?.request != .nextPage else {
-                _ = try result.get()
                 return
             }
             switch result {
             case .failure(let error):
                 setLoadFailure(.local(error))
                 logFailure(error, operation: "load")
-                throw error
             case .success(let local):
                 let refresh = read.automatic && hasRemoteSource
                     && (!local.isAvailable || snapshotFreshness.requiresRemoteValidation)
@@ -787,6 +786,7 @@ extension Bucket {
                 if request == .snapshot { inputRevision.refresh &+= 1 }
                 publish(Publication(
                     value: .available(snapshot),
+                    loadFailure: request == .snapshot ? nil : publication.loadFailure,
                     remote: RemoteCheckpoint(validatedAt: base?.validatedAt ?? now(), next: response.next)
                 ))
                 switch request {
@@ -801,9 +801,11 @@ extension Bucket {
                 }
             } catch {
                 try Task.checkCancellation()
-                setLoadFailure(.remote(error))
                 logFailure(error, operation: request.operation)
-                throw error
+                switch request {
+                case .snapshot: setLoadFailure(.remote(error))
+                case .nextPage: throw error
+                }
             }
         }
         let load = RemoteLoad(request: request, operationID: currentOperationID, task: task)

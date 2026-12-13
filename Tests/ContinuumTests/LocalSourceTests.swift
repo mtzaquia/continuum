@@ -4,7 +4,7 @@ import Testing
 @Suite("Local source", .timeLimit(.minutes(1)))
 struct LocalSourceTests {
     @Test("A forced load publishes the store result without a separate read")
-    func committedRemoteSnapshot() async throws {
+    func committedRemoteSnapshot() async {
         let local = LocalSource<Int?>.read {
             Issue.record("A forced load should use the write result")
             return .unavailable
@@ -13,7 +13,7 @@ struct LocalSourceTests {
             return .available(nil)
         }
         let bucket = Bucket(Int?.self, local: local, remote: .snapshot { 42 })
-        try await bucket.load(using: .remote)
+        await bucket.load(using: .remote)
         #expect(bucket.value == .available(nil))
         #expect(bucket.isLoaded)
     }
@@ -49,7 +49,7 @@ struct LocalSourceTests {
                 return Page(value: indexedInts([2, -2]), next: Optional<Int>.none)
             }
         )
-        try await bucket.load()
+        await bucket.load()
         #expect(try bucket.value.get().elements == [1, 3])
         #expect(bucket.pagination.hasNextPage)
         try await bucket.loadNext()
@@ -88,7 +88,7 @@ struct LocalSourceTests {
                 .remote { items } apply: { _, response in .update(.available(response)) }
             }
         )
-        try await bucket.load()
+        await bucket.load()
         guard case .completedWithPersistenceFailure = try await bucket.mutate([2, 1]) else {
             Issue.record("Expected the confirmation to remain in memory")
             return
@@ -145,12 +145,12 @@ struct LocalSourceTests {
             remote: .initial { Page(value: 1, next: 2) } next: { Page(value: $0, next: nil) },
             mutate: { (value: Int) in .update { _ in .available(value) } }
         )
-        try await bucket.load(using: .remote)
+        await bucket.load(using: .remote)
         try await bucket.loadNext()
         #expect(bucket.value == .available(2))
         try await bucket.mutate(3)
         #expect(bucket.value == .available(3))
-        try await bucket.load(using: .remote)
+        await bucket.load(using: .remote)
         #expect(bucket.value == .available(1))
         #expect(bucket.pagination.hasNextPage)
         try await bucket.reset()
@@ -180,7 +180,7 @@ struct LocalSourceTests {
                 return Page(value: cursor, next: nil)
             }
         )
-        try await bucket.load()
+        await bucket.load()
         #expect(!bucket.pagination.hasNextPage)
         try await bucket.loadNext()
         #expect(bucket.value == .available(1))
@@ -206,10 +206,10 @@ struct LocalSourceTests {
         )
         #expect(feed.value == .available(seed))
         #expect(!feed.pagination.hasNextPage)
-        try await feed.load()
+        await feed.load()
         #expect(feed.value == .available(Feed(posts: [1])))
         try await feed.loadNext()
-        try await feed.load()
+        await feed.load()
         var updates = feed.makeAsyncIterator()
         #expect(await updates.next()?.value == .available(Feed(posts: [1, 2])))
         signal.yield(())
@@ -224,7 +224,7 @@ struct LocalSourceTests {
             local: .inMemory(invalidationSignal: { events }),
             remote: .initial { Page(value: [1], next: 2) } next: { Page(value: [$0], next: nil) }
         )
-        try await bucket.load()
+        await bucket.load()
         var updates = bucket.makeAsyncIterator()
         #expect(await updates.next()?.value == .available([1]))
         #expect(bucket.pagination.hasNextPage)
@@ -232,7 +232,7 @@ struct LocalSourceTests {
         #expect(await updates.next()?.value == .unavailable)
         #expect(!bucket.pagination.hasNextPage)
         await #expect(throws: ContinuumError.self) { try await bucket.loadNext() }
-        try await bucket.load()
+        await bucket.load()
         #expect(bucket.value == .available([1]))
         #expect(bucket.pagination.hasNextPage)
         signal.finish()
@@ -261,7 +261,7 @@ struct LocalSourceTests {
                 }
             }
         )
-        try await bucket.load()
+        await bucket.load()
         try await bucket.mutate(11)
         #expect(bucket.value == .available(10))
         try await bucket.mutate(-1)
@@ -283,7 +283,7 @@ struct LocalSourceTests {
             local: .read { .available(Record(1)) } write: { _ in .available(stored) },
             mutate: { (value: Record) in .update { _ in .available(value) } }
         )
-        try await bucket.load()
+        await bucket.load()
         try await bucket.mutate(Record(2))
         #expect(try bucket.value.get() === stored)
     }
@@ -310,7 +310,7 @@ struct LocalSourceTests {
                 }
             }
         )
-        try await bucket.load()
+        await bucket.load()
         try await bucket.mutate(Entry(id: 1, name: "pending"))
         #expect(try bucket.value.get().map(\.name) == ["confirmed"])
         #expect(await store.value?.map(\.name) == ["confirmed"])
@@ -327,9 +327,12 @@ struct LocalSourceTests {
             },
             remote: .snapshot { 2 }
         )
-        try await bucket.load()
-        await #expect(throws: ContinuumError.self) {
-            if clear { try await bucket.reset() } else { try await bucket.load(using: .remote) }
+        await bucket.load()
+        if clear {
+            await #expect(throws: ContinuumError.self) { try await bucket.reset() }
+        } else {
+            await bucket.load(using: .remote)
+            #expect(bucket.error is ContinuumError)
         }
         #expect(bucket.value == .available(1))
     }
@@ -337,20 +340,20 @@ struct LocalSourceTests {
     @Test("An omitted local source stores writes and clears on reset")
     func defaultInMemory() async throws {
         let bucket = Bucket(Int.self, remote: .snapshot { 3 }, mutate: writeValue)
-        try await bucket.load(using: .local)
-        #expect(bucket.latest.value == .unavailable)
+        await bucket.load(using: .local)
+        #expect(bucket.value == .unavailable)
         #expect(bucket.error == nil)
-        try await bucket.load()
-        #expect(bucket.latest.value == .available(3))
+        await bucket.load()
+        #expect(bucket.value == .available(3))
         try await bucket.mutate(.available(4))
-        try await bucket.load(using: .local)
-        #expect(bucket.latest.value == .available(4))
+        await bucket.load(using: .local)
+        #expect(bucket.value == .available(4))
         try await bucket.reset()
-        try await bucket.load(using: .local)
-        #expect(bucket.latest.value == .unavailable)
+        await bucket.load(using: .local)
+        #expect(bucket.value == .unavailable)
         #expect(bucket.error == nil)
-        try await bucket.load()
-        #expect(bucket.latest.value == .available(3))
+        await bucket.load()
+        #expect(bucket.value == .available(3))
     }
 
     @Test("In-memory local reads see the published snapshot during and after refresh")
@@ -366,40 +369,40 @@ struct LocalSourceTests {
                 throw Failure.rejected
             }
         )
-        let refresh = Task { try await bucket.load(using: .remote) }
+        let refresh = Task { await bucket.load(using: .remote) }
         for await _ in started {}
-        try await bucket.load(using: .local)
+        await bucket.load(using: .local)
         #expect(bucket.value == .available(1))
 
         deliver.yield(3)
         deliver.finish()
-        try await refresh.value
+        await refresh.value
         #expect(bucket.value == .available(3))
-        try await bucket.load(using: .local)
+        await bucket.load(using: .local)
         #expect(bucket.value == .available(3))
     }
 
     @Test("A load leaves a missing snapshot unavailable")
-    func noSnapshot() async throws {
+    func noSnapshot() async {
         let bucket = Bucket(Int.self)
-        try await bucket.load()
-        #expect(bucket.latest.value == .unavailable)
+        await bucket.load()
+        #expect(bucket.value == .unavailable)
         #expect(!bucket.isLoaded)
         #expect(bucket.error == nil)
-        if case .unavailable = bucket.latest.value, bucket.latest.error == nil {} else { Issue.record("Expected an unloaded bucket") }
+        if case .unavailable = bucket.value, bucket.error == nil {} else { Issue.record("Expected an unloaded bucket") }
     }
 
     @Test("An optional nil value is a present snapshot")
-    func presentOptionalSnapshot() async throws {
+    func presentOptionalSnapshot() async {
         let bucket = Bucket(Int?.self, remote: .snapshot { nil as Int? })
-        try await bucket.load()
-        guard case .available(nil) = bucket.latest.value else {
+        await bucket.load()
+        guard case .available(nil) = bucket.value else {
             Issue.record("Expected an available nil payload")
             return
         }
-        let fetched = bucket.latest.value
-        try await bucket.load(using: .local)
-        let stored = bucket.latest.value
+        let fetched = bucket.value
+        await bucket.load(using: .local)
+        let stored = bucket.value
         #expect(fetched == .available(nil))
         #expect(stored == .available(nil))
         #expect(bucket.isLoaded)
@@ -418,22 +421,20 @@ struct LocalSourceTests {
                 }
             }
         )
-        try await bucket.load()
+        await bucket.load()
         #expect(bucket.value == .available(1))
         try await bucket.mutate(nil)
         #expect(bucket.value == .available(nil))
 
-        try await bucket.load()
+        await bucket.load()
         #expect(bucket.value == .available(nil))
-        #expect(bucket.latest.value == .available(nil))
         #expect(bucket.isLoaded)
         try await bucket.mutate(2)
         #expect(bucket.value == .available(2))
 
         try await bucket.reset()
-        try await bucket.load()
+        await bucket.load()
         #expect(bucket.value == .unavailable)
-        #expect(bucket.latest.value == .unavailable)
         #expect(!bucket.isLoaded)
     }
 
@@ -454,12 +455,12 @@ struct LocalSourceTests {
 
         #expect(bucket.isLoaded)
         #expect(try bucket.value.get().elements == [1, 2])
-        try await bucket.load()
-        #expect(bucket.latest.value == .available(indexedInts([1, 2])))
+        await bucket.load()
+        #expect(bucket.value == .available(indexedInts([1, 2])))
         try await bucket.reset()
         #expect(!bucket.isLoaded)
-        try await bucket.load()
-        #expect(bucket.latest.value == .unavailable)
+        await bucket.load()
+        #expect(bucket.value == .unavailable)
     }
 
     @Test("Reusing an in-memory definition gives each partition its own store")
@@ -474,13 +475,13 @@ struct LocalSourceTests {
         }
         #expect(buckets["first"].value == .available(1))
         try await buckets["first"].mutate(.available(9))
-        try await buckets["first"].load()
-        #expect(buckets["first"].latest.value == .available(9))
+        await buckets["first"].load()
+        #expect(buckets["first"].value == .available(9))
         #expect(buckets["second"].value == .available(1))
     }
 
     @Test("An in-memory signal clears the snapshot and fences an active remote fetch")
-    func invalidateInMemory() async throws {
+    func invalidateInMemory() async {
         let (events, signal) = AsyncStream<Void>.makeStream()
         let (started, request) = AsyncStream<Void>.makeStream()
         let (response, deliver) = AsyncStream<Int>.makeStream()
@@ -499,15 +500,15 @@ struct LocalSourceTests {
         if case .available(1)? = (await updates.next())?.value {} else {
             Issue.record("Expected the initial seed from observation")
         }
-        let refresh = Task { try await bucket.load(using: .remote) }
+        let refresh = Task { await bucket.load(using: .remote) }
         for await _ in started {}
         signal.yield(())
         if let update = await updates.next(), case .unavailable = update.value, update.error == nil {} else { Issue.record("Expected an observable reset") }
         deliver.yield(2)
         deliver.finish()
-        await #expect(throws: CancellationError.self) { try await refresh.value }
-        try await bucket.load(using: .local)
-        #expect(bucket.latest.value == .unavailable)
+        await refresh.value
+        await bucket.load(using: .local)
+        #expect(bucket.value == .unavailable)
         #expect(bucket.error == nil)
         signal.finish()
     }
@@ -532,8 +533,8 @@ struct LocalSourceTests {
         #expect(!bucket.isLoaded)
         #expect(await store.value == 7)
 
-        try await bucket.load()
-        #expect(bucket.latest.value == .available(7))
+        await bucket.load()
+        #expect(bucket.value == .available(7))
         try await bucket.mutate(2)
         #expect(edits == 1)
         #expect(bucket.value == .available(9))
@@ -547,7 +548,7 @@ struct LocalSourceTests {
     }
 
     @Test("A fresh publication skips the getter and leaves the composition unchanged")
-    func freshPublicationSkipsStorage() async throws {
+    func freshPublicationSkipsStorage() async {
         let store = Store<[Int]>([])
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
@@ -565,14 +566,14 @@ struct LocalSourceTests {
 
         await composition.load()
         await store.write([2])
-        try await bucket.load()
+        await bucket.load()
         await composition.load()
         #expect(composition.value == .available(indexedInts([])))
         #expect(await store.reads == 1)
         #expect(transforms == 1)
 
         await composition.load(using: .local)
-        #expect(composition.latest.value == .available(indexedInts([2])))
+        #expect(composition.value == .available(indexedInts([2])))
         #expect(await store.reads == 2)
         #expect(transforms == 2)
     }
@@ -584,20 +585,20 @@ struct LocalSourceTests {
             guard let value = await store.value else { throw Failure.rejected }
             return value
         })
-        try await bucket.load()
+        await bucket.load()
         await store.write(nil)
-        await #expect(throws: Failure.rejected) { try await bucket.load(using: .local) }
+        await bucket.load(using: .local)
         await store.write(2)
-        try await bucket.load()
+        await bucket.load()
         #expect(bucket.value == .available(1))
         #expect(bucket.error as? Failure == .rejected)
-        try await bucket.load(using: .local)
+        await bucket.load(using: .local)
         #expect(bucket.value == .available(2))
         #expect(bucket.error == nil)
     }
 
     @Test("Local-only buckets reuse fresh snapshots until an explicit local read", arguments: [false, true])
-    func localOnlyLoad(inMemory: Bool) async throws {
+    func localOnlyLoad(inMemory: Bool) async {
         let store = Store(1)
         let local: LocalSource<Int> = if inMemory {
             .inMemory(initialValue: .available(1))
@@ -606,15 +607,14 @@ struct LocalSourceTests {
         }
         let bucket = Bucket(Int.self, local: local)
 
-        try await bucket.load()
-        #expect(bucket.latest.value == .available(1))
+        await bucket.load()
+        #expect(bucket.value == .available(1))
         await store.write(2)
-        try await bucket.load()
-        #expect(bucket.latest.value == .available(1))
-        try await bucket.load(using: .automatic)
-        #expect(bucket.latest.value == .available(1))
-        try await bucket.load(using: .local)
-        #expect(bucket.latest.value == .available((inMemory ? 1 : 2)))
+        await bucket.load()
+        #expect(bucket.value == .available(1))
+        await bucket.load(using: .automatic)
+        #expect(bucket.value == .available(1))
+        await bucket.load(using: .local)
         #expect(bucket.value == .available((inMemory ? 1 : 2)))
         #expect(bucket.error == nil)
     }
@@ -633,18 +633,17 @@ struct LocalSourceTests {
             }
         )
 
-        if alreadyLoaded { try await bucket.load() }
-        await #expect(throws: Failure.rejected) { try await bucket.load(using: .remote) }
+        if alreadyLoaded { await bucket.load() }
+        await bucket.load(using: .remote)
         await local.write(2)
-        try await bucket.load(using: policy)
+        await bucket.load(using: policy)
         let expected = alreadyLoaded && policy == .automatic ? 1 : 2
-        #expect(bucket.latest.value == .available(expected))
         #expect(bucket.value == .available(expected))
         #expect(bucket.error as? Failure == .rejected)
 
         await remote.write(3)
-        try await bucket.load(using: .remote)
-        #expect(bucket.latest.value == .available(3))
+        await bucket.load(using: .remote)
+        #expect(bucket.value == .available(3))
         #expect(bucket.error == nil)
     }
 
@@ -665,43 +664,42 @@ struct LocalSourceTests {
         )
 
         await store.write(nil)
-        await #expect(throws: Failure.rejected) { try await bucket.load(using: failedPolicy) }
+        await bucket.load(using: failedPolicy)
         #expect(bucket.value == .unavailable)
         #expect(bucket.error as? Failure == .rejected)
 
         await store.write(2)
-        try await bucket.load(using: recoveryPolicy)
-        #expect(bucket.latest.value == .available(2))
+        await bucket.load(using: recoveryPolicy)
         #expect(bucket.value == .available(2))
         #expect(bucket.error == nil)
     }
 
     @Test("Local loading reads custom storage and skips remote validation")
-    func readsCustomSource() async throws {
+    func readsCustomSource() async {
         let store = Store(1)
         let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await store.value } write: { await store.write($0) },
             remote: .snapshot(staleAfter: .zero) { 9 }
         )
-        try await bucket.load(using: .local)
-        #expect(bucket.latest.value == .available(1))
+        await bucket.load(using: .local)
+        #expect(bucket.value == .available(1))
         await store.write(2)
         #expect(bucket.value == .available(1))
-        try await bucket.load(using: .local)
-        #expect(bucket.latest.value == .available(2))
+        await bucket.load(using: .local)
+        #expect(bucket.value == .available(2))
         await store.write(nil)
-        try await bucket.load(using: .local)
-        #expect(bucket.latest.value == .unavailable)
+        await bucket.load(using: .local)
+        #expect(bucket.value == .unavailable)
         #expect(!bucket.isLoaded)
         #expect(bucket.error == nil)
-        try await bucket.load()
-        #expect(bucket.latest.value == .available(9))
+        await bucket.load()
+        #expect(bucket.value == .available(9))
         #expect(await store.value == 9)
     }
 
     @Test("Automatic callers share an explicit local read and fetch only on a miss", arguments: [false, true])
-    func automaticJoinsLocalRead(hit: Bool) async throws {
+    func automaticJoinsLocalRead(hit: Bool) async {
         let (reads, didRead) = AsyncStream<Void>.makeStream()
         let (gate, release) = AsyncStream<Void>.makeStream()
         let (loading, didRequestLoad) = AsyncStream<Void>.makeStream()
@@ -717,22 +715,22 @@ struct LocalSourceTests {
             remote: .snapshot { 2 }
         )
 
-        let local = Task { try await bucket.load(using: .local) }
+        let local = Task { await bucket.load(using: .local) }
         for await _ in reads {}
         let automatic = Task {
             didRequestLoad.finish()
-            try await bucket.load()
+            await bucket.load()
         }
         for await _ in loading {}
         release.finish()
-        try await local.value
-        try await automatic.value
+        await local.value
+        await automatic.value
         #expect(await store.reads == 1)
         #expect(bucket.value == .available(hit ? 1 : 2))
     }
 
     @Test("An earlier local read cannot publish once a refresh has reserved its write")
-    func lateLocalReadDuringCommit() async throws {
+    func lateLocalReadDuringCommit() async {
         let (reading, startRead) = AsyncStream<Void>.makeStream()
         let (releaseRead, finishRead) = AsyncStream<Void>.makeStream()
         let (writing, startWrite) = AsyncStream<Void>.makeStream()
@@ -749,18 +747,18 @@ struct LocalSourceTests {
             return snapshot
         }
         let bucket = Bucket(local: local, remote: .snapshot { 2 })
-        let read = Task { try await bucket.load(using: .local) }
+        let read = Task { await bucket.load(using: .local) }
         for await _ in reading {}
-        let refresh = Task { try await bucket.load(using: .remote) }
+        let refresh = Task { await bucket.load(using: .remote) }
         while !bucket.isCommitting { await Task.yield() }
         finishRead.finish()
         for await _ in writing {}
-        try await read.value
+        await read.value
         #expect(bucket.value == .unavailable)
         #expect(bucket.isLoading)
 
         finishWrite.finish()
-        try await refresh.value
+        await refresh.value
         #expect(bucket.value == .available(2))
         #expect(!bucket.isLoading)
     }
@@ -784,19 +782,19 @@ struct LocalSourceTests {
             }
         )
 
-        try await bucket.load(using: .local)
-        #expect(bucket.latest.value == .available(1))
+        await bucket.load(using: .local)
+        #expect(bucket.value == .available(1))
         await store.write(3)
-        let refresh = Task { try await bucket.load() }
+        let refresh = Task { await bucket.load() }
         for await _ in started {}
         #expect(await store.reads == 1)
         #expect(bucket.value == .available(1))
-        try await bucket.load(using: .local)
+        await bucket.load(using: .local)
         #expect(await store.reads == 2)
-        #expect(bucket.latest.value == .available(3))
+        #expect(bucket.value == .available(3))
         deliver.yield(4)
         deliver.finish()
-        try await refresh.value
+        await refresh.value
         #expect(bucket.value == .available(4))
         #expect(await store.value == 4)
     }
@@ -819,13 +817,13 @@ struct LocalSourceTests {
             }
         )
 
-        try await bucket.load()
-        #expect(bucket.latest.value == .available(indexedInts([1])))
+        await bucket.load()
+        #expect(bucket.value == .available(indexedInts([1])))
         let oldPage = Task { try await bucket.loadNext() }
         for await _ in started {}
         await store.write([10])
-        try await bucket.load()
-        #expect(bucket.latest.value == .available(indexedInts([1])))
+        await bucket.load()
+        #expect(bucket.value == .available(indexedInts([1])))
         release.finish()
         try await oldPage.value
         #expect(await store.value == [10, 2])
@@ -844,18 +842,18 @@ struct LocalSourceTests {
                 }
             }
         )
-        try await bucket.load()
-        #expect(bucket.latest.value == .available(1))
+        await bucket.load()
+        #expect(bucket.value == .available(1))
         await store.write(2)
         await #expect(throws: Failure.rejected) {
             try await bucket.mutate(3)
         }
         #expect(bucket.value == .available(1))
         #expect(await store.value == 2)
-        try await bucket.load()
-        #expect(bucket.latest.value == .available(1))
-        try await bucket.load(using: .local)
-        #expect(bucket.latest.value == .available(2))
+        await bucket.load()
+        #expect(bucket.value == .available(1))
+        await bucket.load(using: .local)
+        #expect(bucket.value == .available(2))
     }
 
     private nonisolated struct Entry: Identifiable, Sendable {

@@ -24,8 +24,10 @@ let posts = Bucket(
   }
 )
 
-try await posts.load()
-try await posts.mutate(.rename(postID, title: "Draft"))
+await posts.load()
+if posts[postID].isAvailable {
+  try await posts.mutate(.rename(postID, title: "Draft"))
+}
 ```
 
 When an edit runs, Continuum shows it immediately, then adopts the local write result before calling `remote:`. An edit or storage failure throws before the endpoint starts. Return `.acknowledged` to keep the stored result or `.updated(value)` to publish the confirmed value and attempt a second write. Entry confirmations apply to the stored collection, preserving any changes the store made to other members. For whole-snapshot edits, pass the snapshot's availability to `.updated`.

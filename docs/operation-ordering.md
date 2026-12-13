@@ -21,15 +21,15 @@ The same applies when the local read starts first. Once the remote has reserved 
 
 ## Finish persistence in order
 
-Local I/O is serialized across suspension points. Forced refreshes and subsequent pages go straight to `write:` after fetching. A failed write must leave storage unchanged. A page keeps its cursor for retry, including when a [pending confirmation](persistence.md#know-when-writes-happen) must be saved first. If another refresh arrives during its commit, each caller receives the outcome of its own refresh. [Commit ordering](persistence.md#commit-ordering)
+Local I/O is serialized across suspension points. Forced refreshes and subsequent pages go straight to `write:` after fetching. A failed write must leave storage unchanged. A page keeps its cursor for retry, including when a [pending confirmation](persistence.md#know-when-writes-happen) must be saved first. If another refresh arrives during a commit, it starts a separate fetch after the commit finishes. [Commit ordering](persistence.md#commit-ordering)
 
 Source closures and the closures in a mutation plan must finish for queued work to advance. Awaiting another queued operation on the same bucket from one of those closures can deadlock.
 
 ## Understand cancellation
 
-Cancelling a caller leaves shared snapshot and page loads running. Once the shared load settles, the cancelled caller throws `CancellationError`.
+Cancelling a caller leaves shared loads running. After the shared work settles, `load()` and `load(using:)` return normally. Check `Task.isCancelled` before starting follow-up work. A cancelled `loadNext()` caller receives `CancellationError` even if the page was published.
 
-Joined callers receive the same result or error. If another operation supersedes their work, every caller of the superseded operation receives `CancellationError`. A late response cannot publish a value or error. Resetting or editing the snapshot cancels both active reads.
+Resetting or editing the snapshot cancels both active reads. Superseded snapshot loads return silently and superseded page calls throw `CancellationError`. A late response cannot publish a value or error.
 
 Cancelling a mutation rolls back unconfirmed edits while the mutation owns the snapshot. A failed or cancelled reset that interrupts an optimistic edit restores the last committed publication and attempts to restore its corresponding stored value. If a second reset supersedes the first before its write starts, it inherits the original rollback point. Acknowledged and confirmed edits survive that rollback. An endpoint already in progress can still produce a server side effect. Refresh explicitly if its late response might have changed server state.
 

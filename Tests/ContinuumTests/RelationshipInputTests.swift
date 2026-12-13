@@ -19,7 +19,7 @@ struct RelationshipInputTests {
         } transform: { $0 }
 
         await rows.load()
-        let pair = try rows.latest.value.get()
+        let pair = try rows.value.get()
         #expect(reads == 1)
         #expect(calls == 1)
         #expect(pair.root == [1, 1])
@@ -51,12 +51,12 @@ struct RelationshipInputTests {
         #expect(rows.error != nil)
         await rows.load()
         #expect(calls == 3)
-        #expect(rows.latest.value == .available([1]))
+        #expect(rows.value == .available([1]))
         #expect(rows.error == nil)
     }
 
     @Test("A full refresh replaces an in-flight lookup for the same ID")
-    func replacedLookup() async throws {
+    func replacedLookup() async {
         let first = OperationGate<String>()
         let replacement = OperationGate<String>()
         let (returned, didReturn) = AsyncStream<Void>.makeStream()
@@ -83,10 +83,10 @@ struct RelationshipInputTests {
         await first.finish("obsolete")
         for await _ in returned {}
         #expect(rows.isLoading)
-        #expect(!rows.latest.value.isAvailable)
+        #expect(!rows.value.isAvailable)
         await replacement.finish("current")
         await refresh.value
-        #expect(rows.latest.value == .available("current"))
+        #expect(rows.value == .available("current"))
         #expect(calls == 2)
     }
 
@@ -114,7 +114,7 @@ struct RelationshipInputTests {
         await waitUntil { ((rows.error as? CompositionError)?.errors.first as? Missing)?.id == 1 }
         #expect(calls == 2)
         try await posts.mutate([])
-        await waitUntil { rows.latest.value == .available([]) }
+        await waitUntil { rows.value == .available([]) }
         #expect(rows.error == nil)
     }
 
@@ -135,7 +135,7 @@ struct RelationshipInputTests {
         #expect(screen.isLoading)
         await lookups.finish(2, with: .success("Two"))
         await load.value
-        #expect(screen.latest.value == .available("Two"))
+        #expect(screen.value == .available("Two"))
         #expect(screen.error == nil)
         #expect(await lookups.calls == [2])
     }
@@ -156,16 +156,16 @@ struct RelationshipInputTests {
         } transform: { pair in pair.root.compactMap { pair.related[$0] } }
 
         await screen.load()
-        #expect(screen.latest.value == .available([1]))
+        #expect(screen.value == .available([1]))
         try await posts.loadNext()
         await screen.load()
-        #expect(screen.latest.value == .available([1, 1, 2]))
+        #expect(screen.value == .available([1, 1, 2]))
         #expect(calls == [1, 2])
 
         await screen.load(using: .remoteWhenAvailable)
-        #expect(screen.latest.value == .available([3]))
-        try await posts.load(using: .remote)
-        await waitUntil { screen.latest.value == .available([4]) }
+        #expect(screen.value == .available([3]))
+        await posts.load(using: .remote)
+        await waitUntil { screen.value == .available([4]) }
         #expect(calls == [1, 2, 1, 1])
     }
 
@@ -183,13 +183,13 @@ struct RelationshipInputTests {
         } transform: { $0.related[1] }
 
         await screen.load()
-        #expect(screen.latest.value == .available(1))
+        #expect(screen.value == .available(1))
         await screen.load(using: .remoteWhenAvailable)
-        #expect(screen.latest.value == .available(1))
+        #expect(screen.value == .available(1))
         #expect((screen.error as? CompositionError)?.errors.first as? LookupFailure == .offline)
         #expect(posts.error == nil)
         await screen.load()
-        #expect(screen.latest.value == .available(3))
+        #expect(screen.value == .available(3))
         #expect(screen.error == nil)
     }
 
@@ -205,15 +205,15 @@ struct RelationshipInputTests {
         } transform: { $0.related.keys.sorted() }
 
         await screen.load()
-        #expect(screen.latest.value == .available([1, 2]))
+        #expect(screen.value == .available([1, 2]))
         try await posts.mutate([2])
-        await waitUntil { screen.latest.value == .available([2]) }
+        await waitUntil { screen.value == .available([2]) }
         try await posts.mutate([1, 2])
         await screen.load()
-        #expect(screen.latest.value == .available([1, 2]))
+        #expect(screen.value == .available([1, 2]))
         #expect(calls.sorted() == [1, 1, 2])
         try await posts.reset()
-        await waitUntil { !screen.latest.value.isAvailable }
+        await waitUntil { !screen.value.isAvailable }
         #expect(screen.error == nil)
     }
 
@@ -232,7 +232,7 @@ struct RelationshipInputTests {
         #expect(!screen.isLoading)
         await lookups.finish(1, with: .success("One"))
         await screen.load()
-        #expect(screen.latest.value == .available("One"))
+        #expect(screen.value == .available("One"))
         #expect(await lookups.calls == [1])
     }
 
@@ -254,13 +254,13 @@ struct RelationshipInputTests {
 
         await screen.load(using: .remoteWhenAvailable)
         #expect(await roots.count == 0)
-        #expect(screen.latest.value == .available(0))
-        try await posts.load()
+        #expect(screen.value == .available(0))
+        await posts.load()
         await waitUntil { screen.error != nil }
-        #expect(screen.latest.value == .available(0))
+        #expect(screen.value == .available(0))
         await screen.load(using: .remoteWhenAvailable)
         #expect(await roots.count == 1)
-        #expect(screen.latest.value == .available(1))
+        #expect(screen.value == .available(1))
         #expect(screen.error == nil)
     }
 
@@ -321,25 +321,25 @@ struct RelationshipInputTests {
         #expect(calls.sorted() == [2, 3])
         #expect(rootCalls == 1)
         #expect(child.isLoading)
-        #expect(snapshot(child.latest) == nil)
+        #expect(!child.value.isAvailable)
         await lookups.finish(2, with: .success("Two"))
         await lookups.finish(3, with: .success("Three"))
         await load.value
 
-        let result = try #require(snapshot(child.latest))
+        let result = try child.value.get()
         #expect(result.root.map(\.authorID) == [1, 2, 3, 2])
         #expect(result.related[1]?.name == "Local")
         #expect(result.related[2]?.name == "Two")
         #expect(result.related[3]?.name == "Three")
         #expect(try authors.value.get().map(\.id) == [1])
-        #expect(snapshot(screen.latest) == 7)
+        #expect(screen.value == .available(7))
 
         try await authors.mutate(Author(id: 1, name: "Edited"))
         await child.load()
-        #expect(snapshot(child.latest)?.related[1]?.name == "Local")
+        #expect((try? child.value.get())?.related[1]?.name == "Local")
         try await authors.reset()
         await child.load()
-        #expect(snapshot(child.latest)?.related[1]?.name == "Local")
+        #expect((try? child.value.get())?.related[1]?.name == "Local")
         let callsAfterEdit = await lookups.calls
         #expect(callsAfterEdit.sorted() == [2, 3])
     }
@@ -374,25 +374,25 @@ struct RelationshipInputTests {
         let loading = Task { await screen.load() }
         for await _ in refreshing {}
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { await waitUntil { snapshot(screen.latest) != nil } }
+            group.addTask { await waitUntil { screen.value.isAvailable } }
             group.addTask { try? await Task.sleep(for: .seconds(2)) }
             _ = await group.next()
             group.cancelAll()
         }
-        #expect(snapshot(screen.latest)?.root.map(\.authorID) == [1])
-        #expect(snapshot(screen.latest)?.related[1]?.name == "Local")
+        #expect((try? screen.value.get())?.root.map(\.authorID) == [1])
+        #expect((try? screen.value.get())?.related[1]?.name == "Local")
         #expect(screen.isLoading)
 
         allowRefreshToFinish.finish()
         await lookups.waitForCalls(1)
         #expect(await lookups.calls == [2])
-        #expect(snapshot(screen.latest)?.root.map(\.authorID) == [1])
+        #expect((try? screen.value.get())?.root.map(\.authorID) == [1])
         #expect(screen.isLoading)
         await lookups.finish(2, with: .success("Remote"))
         await loading.value
 
-        #expect(snapshot(screen.latest)?.root.map(\.authorID) == [2])
-        #expect(snapshot(screen.latest)?.related[2]?.name == "Remote")
+        #expect((try? screen.value.get())?.root.map(\.authorID) == [2])
+        #expect((try? screen.value.get())?.related[2]?.name == "Remote")
         #expect(!screen.isLoading)
     }
 
@@ -423,7 +423,7 @@ struct RelationshipInputTests {
             }
         } transform: { $0.root.count }
         await screen.load()
-        #expect(snapshot(screen.latest) == 1)
+        #expect(screen.value == .available(1))
 
         try await posts.loadNext()
         #expect(posts.value.map(\.count) == .available(3))
@@ -431,7 +431,7 @@ struct RelationshipInputTests {
         await lookups.finish(2, with: .success("Two"))
         await lookups.finish(3, with: .failure(.offline))
         await waitUntil { screen.error != nil }
-        #expect(snapshot(screen.latest) == 1)
+        #expect(screen.value == .available(1))
         #expect((screen.error as? CompositionError)?.errors.first as? LookupFailure == .offline)
         #expect(authors.error == nil)
         #expect(!posts.pagination.hasNextPage)
@@ -445,7 +445,7 @@ struct RelationshipInputTests {
         #expect(calls.sorted() == [2, 3, 3])
         await lookups.finish(3, with: .success("Three"))
         await retry.value
-        #expect(snapshot(screen.latest) == 3)
+        #expect(screen.value == .available(3))
         let pageCalls = await pages.count
         #expect(pageCalls == 1)
         #expect(screen.error == nil)
@@ -470,11 +470,11 @@ struct RelationshipInputTests {
         await lookups.waitForCalls(2)
         await lookups.finish(2, with: .success("Two"))
         #expect(screen.isLoading)
-        #expect(snapshot(screen.latest) == nil)
+        #expect(!screen.value.isAvailable)
         await lookups.finish(3, with: .success("Three"))
         await loading.value
 
-        #expect(snapshot(screen.latest) == 2)
+        #expect(screen.value == .available(2))
         #expect(await lookups.calls == [2, 3])
         #expect(!screen.isLoading)
     }
@@ -491,7 +491,7 @@ struct RelationshipInputTests {
         try await posts.reset()
         await lookups.finish(2, with: .success("Obsolete"))
         await loading.value
-        if case .unavailable = screen.latest.value, screen.latest.error == nil {} else { Issue.record("Expected reset after the obsolete lookup returned") }
+        if case .unavailable = screen.value, screen.error == nil {} else { Issue.record("Expected reset after the obsolete lookup returned") }
         #expect(screen.error == nil)
         #expect(!screen.isLoading)
     }
@@ -504,7 +504,8 @@ private enum LookupFailure: Error { case offline }
 
 @MainActor @Observable
 private final class DelayedRoot: UpdateSource {
-    let latest = Update(value: Availability.available([1]))
+    let value: Availability<[Int]> = .available([1])
+    let error: (any Error)? = nil
     let gate: OperationGate<Void>
 
     init(gate: OperationGate<Void>) { self.gate = gate }
@@ -546,10 +547,6 @@ private actor EntryLookups {
     }
 }
 
-private func snapshot<Value>(_ update: Update<Value>) -> Value? {
-    guard case .available(let value) = update.value else { return nil }
-    return value
-}
 
 private func waitUntil(_ predicate: @escaping @MainActor () -> Bool) async {
     while !Task.isCancelled {

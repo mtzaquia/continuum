@@ -1,6 +1,18 @@
 # Load snapshots
 
-Use `try await bucket.load()` to load a snapshot and read the result through `latest` or the bucket's value accessors.
+Call `await bucket.load()` to load a snapshot. Both `load()` and `load(using:)` are nonthrowing. Observe `bucket.value` for the snapshot and `bucket.error` for any load failure.
+
+```swift
+await posts.load()
+if case .available(let items) = posts.value {
+  showPosts(items)
+}
+if let error = posts.error {
+  showRefreshError(error)
+}
+```
+
+A refresh can fail while cached posts remain available. The two checks let the view show both. Both properties reflect the current state shared by all callers.
 
 ## Choose the snapshot
 
@@ -30,7 +42,7 @@ Swift infers the remote kind from `remote:`. Use that kind as the final generic 
 
 ## Select a load policy
 
-`load()` and `load(using: .automatic)` ensure the bucket has a fresh snapshot. They follow the same rules for in-memory and custom storage.
+`load()` and `load(using: .automatic)` reuse a fresh snapshot or attempt to load one. They follow the same rules for in-memory and custom storage.
 
 | Bucket state | Automatic behavior |
 | --- | --- |
@@ -43,7 +55,7 @@ Use `load(using: .local)` to read changes made outside the bucket, including on 
 
 Use `load(using: .remote)` to request a remote snapshot. It joins an active snapshot fetch or starts a new one, superseding any page fetch. When passing a policy as a variable, use `LocalLoadPolicy` for local-only buckets and `LoadPolicy` for remote-backed buckets.
 
-Both `.available([])` and `.available(nil)` are local hits for their respective payload types. A local read error throws. When the bucket publishes a local miss, the snapshot becomes unavailable and `error` clears. A `.local` read can publish during a remote snapshot fetch. It never replaces a newer publication, an active page’s base or a snapshot already committing. [Overlapping operations](operation-ordering.md#read-while-a-refresh-runs)
+Both `.available([])` and `.available(nil)` are local hits for their respective payload types. A failed local read publishes the error and ends that read without falling back to remote. When the bucket publishes a local miss, the snapshot becomes unavailable and `error` clears. A `.local` read can publish during a remote snapshot fetch. It never replaces a newer publication, an active page’s base or a snapshot already committing. [Overlapping operations](operation-ordering.md#read-while-a-refresh-runs)
 
 Continuum writes full remote results to custom stores and publishes the snapshot the store commits. A forced refresh can use the write result without a separate local read. In memory, publication also updates the local value.
 
@@ -92,17 +104,16 @@ To fetch a missing author for a post, use a [relationship resolver](composition.
 
 | Property | Use |
 | --- | --- |
-| `latest` | Read availability and the current error together. |
 | `value` | Read the snapshot as `Availability<Snapshot>` independently of load errors. |
 | `isLoaded` | Tell an established snapshot, including an empty array, from an unavailable one. |
 | `isLoading` | Track full snapshot loading, including refreshes. |
-| `error` | Observe snapshot and page load failures, including persistence during a load. |
+| `error` | Observe snapshot read, fetch and persistence failures. |
 | `pagination` | Track continuation progress and availability on a paginated bucket. |
 
-Use `try bucket[id].get()` when the caller requires an available entry. `get()` returns the payload as-is, so `.available(nil)` returns `nil` and `.unavailable` throws `AvailabilityError.unavailable`. Read `latest.error` for the bucket's load failure.
+Use `try bucket[id].get()` when the caller requires an available entry. `get()` returns the payload as-is, so `.available(nil)` returns `nil` and `.unavailable` throws `AvailabilityError.unavailable`. Read `bucket.error` for the bucket's load failure.
 
-A failed refresh or page load throws and keeps an established snapshot visible. Publishing a local hit clears a previous local read error and preserves a remote load error. A successful remote snapshot or page load clears the load error. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)
+A failed refresh keeps an established snapshot visible. Publishing a local hit clears a previous local read error and preserves a remote load error. A successful remote snapshot clears the load error. Handle subsequent page failures with `try await bucket.loadNext()`. Paging leaves the snapshot error unchanged. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)
 
-Switch on `latest.value` to distinguish `.available(snapshot)` from `.unavailable`. An optional snapshot can be `.available(nil)`. A failed first load leaves `latest.value` unavailable and sets `latest.error`. If a retry also fails, `latest` remains unavailable and carries the retry's error. Bucket iteration delivers the value and error together. When a reset, local miss, or mutation clears the snapshot, it publishes `.unavailable` with no error.
+Switch on `bucket.value` to distinguish `.available(snapshot)` from `.unavailable`. An optional snapshot can be `.available(nil)`. If a load fails before any snapshot is available, `bucket.value` remains unavailable and `bucket.error` describes the failure. If a retry also fails, `bucket.error` reports the new failure. Each `Update` emitted by `for await` pairs the value with its error. When a reset, local miss, or mutation clears the snapshot, it publishes `.unavailable` with no error.
 
 To load several sources together, use [`Composition.load(using:)`](composition.md#load-the-composition).

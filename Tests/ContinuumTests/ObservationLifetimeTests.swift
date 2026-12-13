@@ -80,13 +80,13 @@ struct ObservationLifetimeTests {
         iterator = nil
         for _ in 0..<20 { await Task.yield() }
         #expect(buffered == nil)
-        #expect(composition.latest.value.isAvailable)
+        #expect(composition.value.isAvailable)
     }
 
     @Test("A slow consumer retains each result already emitted by observation")
     func slowConsumerBuffersResults() async throws {
         let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutate: writeValue)
-        try await bucket.load()
+        await bucket.load()
         let (evaluated, acknowledgement) = AsyncStream<Int>.makeStream()
         let composition = Composition { Input(bucket) } transform: { value in
             acknowledgement.yield(value)
@@ -117,7 +117,8 @@ struct ObservationLifetimeTests {
 @Observable
 private final class LifetimeSource: UpdateSource {
     let release: AsyncStream<Void>.Continuation
-    var latest: Update<Int> { .init(value: .available(1)) }
+    let value: Availability<Int> = .available(1)
+    let error: (any Error)? = nil
 
     init(release: AsyncStream<Void>.Continuation) { self.release = release }
 

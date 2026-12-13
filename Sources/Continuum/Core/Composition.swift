@@ -65,14 +65,18 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     /// The availability and error delivered to each subscriber.
     public typealias Element = Update<Output>
 
-    /// The current output and its mapped input and transform errors.
-    public private(set) var latest = Element(value: .unavailable)
+    /// The current output, unavailable when a required input is missing or the transform fails.
+    public var value: Availability<Output> { current.value }
+
+    /// The mapped input and transform errors, even when an output is available.
+    public var error: (any Error)? { current.error }
 
     /// Whether any composition load is still waiting for its sources.
     public var isLoading: Bool { activeLoads > 0 }
 
     private(set) var inputRevision = InputRevision()
     private(set) var underlyingErrors: [any Error] = []
+    private var current = Element(value: .unavailable)
     private var activeLoads = 0
     @ObservationIgnored private let evaluate: @MainActor (Composition) -> Void
     @ObservationIgnored private let loadSources: [SourceLoad]
@@ -93,7 +97,7 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     ///   - mapFailures: Combines the full list of errors in declaration order,
     ///     followed by any thrown transform error. The default creates a
     ///     ``CompositionError``. Each evaluation maps the list once and shares
-    ///     the result between ``error`` and ``latest``. Keep the
+    ///     the result between ``error`` and the emitted update. Keep the
     ///     closure free of side effects.
     ///   - transform: Produces an output when all required inputs succeed.
     ///     Value and error changes can rerun this closure. Declare observable
@@ -146,7 +150,7 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     /// Each source loads once per call, including across nested compositions.
     /// Independent sources load concurrently. Cancellation propagates to
     /// participating sources. Buckets keep their shared fetches running.
-    /// Observe failures through ``error`` or ``latest``.
+    /// Observe failures through ``error``.
     ///
     /// - Parameter policy: How to load each input using its available sources.
     public func load(using policy: CompositionLoadPolicy = .automatic) async {
@@ -179,12 +183,12 @@ public final class Composition<Output: Sendable>: AsyncSequence {
             inputRevision.refresh &+= 1
         }
         if changes.contains(where: { $0.wasReset(since: $1) })
-            || (!latest.isIdle && update.isIdle) {
+            || (!current.isIdle && update.isIdle) {
             inputRevision.reset &+= 1
         }
         previousInputs = inputs
         underlyingErrors = errors
-        latest = update
+        current = update
         subscribers.publish(update, reset: inputRevision.reset)
     }
 

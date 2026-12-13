@@ -31,8 +31,8 @@ struct BucketTypeTests {
             Page(value: indexedInts([2, 1]), next: 3)
         } next: { Page(value: indexedInts([1, $0]), next: nil) })
 
-        try await value.load()
-        try await indexed.load()
+        await value.load()
+        await indexed.load()
         #expect(indexed[3] == .unavailable)
         try await value.loadNext()
         try await indexed.loadNext()
@@ -41,7 +41,7 @@ struct BucketTypeTests {
         #expect(indexed[3] == .available(3))
 
         try await indexed.reset()
-        try await indexed.load()
+        await indexed.load()
         #expect(indexed[3] == .unavailable)
         #expect(indexed.pagination.hasNextPage)
         #expect(!value.pagination.hasNextPage)
@@ -61,8 +61,8 @@ struct BucketTypeTests {
         let _: Bucket<IdentifiedArray<String, Item>, Never, RemoteKind.Paginated> = readOnly
         let _: Bucket<IdentifiedArray<String, Item>, String, RemoteKind.Paginated> = editable
 
-        try await readOnly.load()
-        try await editable.load()
+        await readOnly.load()
+        await editable.load()
         try await editable.mutate("edited")
         try await readOnly.loadNext()
         try await editable.loadNext()
@@ -85,8 +85,8 @@ struct BucketTypeTests {
             mutate: handler
         )
         let byID = Bucket(remote: .snapshot { IdentifiedArrayOf<Card>(uniqueElements: cards) })
-        try await byCode.load()
-        try await byID.load()
+        await byCode.load()
+        await byID.load()
         #expect(try byCode["a"].get().id == 1)
         try await byCode.mutate("a")
         #expect(try byCode.value.get().ids == ["c", "b"])
@@ -185,19 +185,19 @@ struct BucketTypeTests {
     }
 
     @Test("Repository properties infer bucket types from their sources")
-    func repositorySnapshots() async throws {
+    func repositorySnapshots() async {
         let repository: any BucketRepository = TestRepository()
-        try await repository.options.load()
+        await repository.options.load()
         #expect(repository.options.value == .available(true))
-        try await repository.optionsByRegion["eu"].load()
+        await repository.optionsByRegion["eu"].load()
         #expect(repository.optionsByRegion["eu"].value == .available(["eu"]))
-        try await repository.cards.load()
+        await repository.cards.load()
         #expect(repository.cards[1].map(\.code) == .available("standard"))
-        try await repository.cardsByRegion["eu"].load()
+        await repository.cardsByRegion["eu"].load()
         #expect(repository.cardsByRegion["eu"][2].map(\.code) == .available("eu"))
-        try await repository.cardsByCode.load()
+        await repository.cardsByCode.load()
         #expect(repository.cardsByCode["standard"].map(\.id) == .available(1))
-        try await repository.itemsByRegion["eu"].load()
+        await repository.itemsByRegion["eu"].load()
         #expect(repository.itemsByRegion["eu"]["eu"].map(\.code) == .available("eu"))
     }
 
@@ -208,11 +208,11 @@ struct BucketTypeTests {
             repository.cardsByRegion
         let cards: Bucket<IdentifiedArrayOf<Card>, CardOperation, RemoteKind.Snapshot> = repository.cards
 
-        try await cards.load()
-        try await indexed["eu"].load()
-        try await indexed["us"].load()
-        try await repository.option.load()
-        try await repository.optionsByRegion["eu"].load()
+        await cards.load()
+        await indexed["eu"].load()
+        await indexed["us"].load()
+        await repository.option.load()
+        await repository.optionsByRegion["eu"].load()
 
         try await cards.mutate(.clear)
         try await indexed["eu"].mutate(.clear)
@@ -339,11 +339,11 @@ extension BucketTypeTests {
             remote: .snapshot { Posts(uniqueElements: [post, changed]) }
         )
         #expect(bucket[11] == .available(post))
-        try await bucket.load(using: .remote)
+        await bucket.load(using: .remote)
         #expect(try bucket.value.get().ids == [1, 2])
         #expect(!bucket[11].isAvailable)
         try await bucket.reset()
-        try await bucket.load()
+        await bucket.load()
         #expect(bucket[1] == .available(post))
         #expect(bucket[2] == .available(changed))
     }
@@ -368,11 +368,11 @@ extension BucketTypeTests {
             remote: .snapshot { Posts(uniqueElements: [post]) },
             mutate: { (posts: Posts) in .update { _ in .available(posts) } }
         )
-        try await bucket.load()
+        await bucket.load()
         #expect(bucket[11] == .available(post))
-        try await bucket.load(using: .local)
+        await bucket.load(using: .local)
         #expect(bucket[2] == .available(changed))
-        try await bucket.load(using: .remote)
+        await bucket.load(using: .remote)
         #expect(bucket[11] == .available(post))
         try await bucket.mutate([post])
         #expect(bucket[11] == .available(post))

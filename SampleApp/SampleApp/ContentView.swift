@@ -121,9 +121,9 @@ struct ContentView: View {
     }
 
     private var snapshotCard: some View {
-        let update = catalog.products.latest
-        let hasSnapshot = update.value.isAvailable
-        let products = (try? update.value.get()) ?? []
+        let value = catalog.products.value
+        let hasSnapshot = value.isAvailable
+        let products = (try? value.get()) ?? []
         return DemoCard {
             CardHeading(
                 number: "02",
@@ -147,7 +147,7 @@ struct ContentView: View {
                 }
             }
 
-            if let error = update.error {
+            if let error = catalog.products.error {
                 ErrorBanner(
                     title: hasSnapshot ? "Snapshot preserved" : "Load failed",
                     message: error.localizedDescription

@@ -117,20 +117,20 @@ final class DemoCatalog {
             title: "Refresh requested",
             detail: "An automatic load with zero freshness publishes cached data, then validates it remotely."
         )
-        do {
-            try await products.load()
-            isFailureQueued = false
-            record(
-                .success,
-                title: "Remote snapshot established",
-                detail: "\((try? products.value.get().count) ?? 0) products were persisted locally before entering memory."
-            )
-        } catch {
-            isFailureQueued = false
+        await products.load()
+        isFailureQueued = await remote.shouldFailNextCatalogRequest
+        guard !Task.isCancelled else { return }
+        if let error = products.error {
             record(
                 .failure,
-                title: "Refresh failed safely",
-                detail: "The established snapshot stayed visible while the bucket exposed the error."
+                title: "Refresh failed",
+                detail: error.localizedDescription
+            )
+        } else if case .available(let snapshot) = products.value {
+            record(
+                .success,
+                title: "Catalog available",
+                detail: "The current snapshot contains \(snapshot.count) products."
             )
         }
     }
@@ -149,6 +149,7 @@ final class DemoCatalog {
                 detail: "The ordered snapshot now contains \((try? products.value.get().count) ?? 0) products."
             )
         } catch {
+            isFailureQueued = await remote.shouldFailNextCatalogRequest
             record(
                 .failure,
                 title: "Page request failed",
@@ -213,18 +214,20 @@ final class DemoCatalog {
             title: "\(shelf.title) partition requested",
             detail: "This shelf owns loading state and values independently."
         )
-        do {
-            try await recommendations[shelf].load()
+        let partition = recommendations[shelf]
+        await partition.load()
+        guard !Task.isCancelled else { return }
+        if let error = partition.error {
+            record(
+                .failure,
+                title: "\(shelf.title) partition failed",
+                detail: error.localizedDescription
+            )
+        } else if partition.isLoaded {
             record(
                 .success,
                 title: "\(shelf.title) partition established",
                 detail: "Switch shelves to see that the other partition remains untouched."
-            )
-        } catch {
-            record(
-                .failure,
-                title: "\(shelf.title) partition failed",
-                detail: "Failures remain scoped to the selected partition."
             )
         }
     }
@@ -235,7 +238,7 @@ final class DemoCatalog {
         record(
             .failure,
             title: "Failure queued",
-            detail: "Tap Refresh to observe stale-while-error behavior."
+            detail: "Refresh to see a snapshot error or fetch the next page to see a retryable page failure."
         )
     }
 
@@ -294,7 +297,7 @@ private actor DemoCache {
 }
 
 private actor DemoRemote {
-    private var shouldFailNextCatalogRequest = false
+    private(set) var shouldFailNextCatalogRequest = false
     private var products = [
         Product(id: 1, name: "Canvas notebook", detail: "Remote replacement for cached content", price: 14),
         Product(id: 3, name: "Desk organizer", detail: "First remote page", price: 22),

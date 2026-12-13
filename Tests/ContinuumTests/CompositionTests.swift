@@ -14,11 +14,11 @@ struct CompositionTests {
         }
 
         await composition.load()
-        #expect(success(composition.latest) == 4)
+        #expect(composition.value == .available(4))
         #expect(transforms == 1)
 
         await composition.load()
-        #expect(success(composition.latest) == 4)
+        #expect(composition.value == .available(4))
         #expect(transforms == 1)
     }
 
@@ -41,18 +41,18 @@ struct CompositionTests {
             transforms += 1
             return "\(value):\(language):\(incidental.language)"
         }
-        #expect(success(composition.latest) == "1:en:en")
+        #expect(composition.value == .available("1:en:en"))
 
         incidental.language = "nl"
         mapping.language = "de"
         await composition.load()
-        #expect(success(composition.latest) == "1:en:en")
+        #expect(composition.value == .available("1:en:en"))
         #expect(transforms == 1)
         #expect(mappings == 1)
 
         input.language = "fr"
         await composition.load()
-        #expect(success(composition.latest) == "1:fr:nl")
+        #expect(composition.value == .available("1:fr:nl"))
         #expect(transforms == 2)
         #expect(mappings == 2)
     }
@@ -91,7 +91,7 @@ struct CompositionTests {
         source.error = nil
         secondary.update = .init(value: .available(4))
         await composition.load()
-        #expect(success(composition.latest) == 5)
+        #expect(composition.value == .available(5))
         #expect(composition.error == nil)
     }
 
@@ -109,8 +109,8 @@ struct CompositionTests {
             )
         }
         let preferences = Preferences()
-        try await user.load()
-        try await partitioned["selected"].load()
+        await user.load()
+        await partitioned["selected"].load()
         let composition = Composition {
             Input(user)
             Input(favorites).optional()
@@ -123,12 +123,12 @@ struct CompositionTests {
             let count: Int = partition
             return "\(name):\(items?.count ?? 0):\(count):\(language)"
         }
-        #expect(success(composition.latest) == "Sam:0:42:en")
+        #expect(composition.value == .available("Sam:0:42:en"))
         var iterator = composition.makeAsyncIterator()
         #expect(success(await iterator.next()) == "Sam:0:42:en")
         preferences.language = "nl"
         #expect(success(await iterator.next()) == "Sam:0:42:nl")
-        try await favorites.load()
+        await favorites.load()
         #expect(success(await iterator.next()) == "Sam:1:42:nl")
         try await favorites.reset()
         #expect(success(await iterator.next()) == "Sam:0:42:nl")
@@ -195,8 +195,9 @@ struct CompositionTests {
         let required = Composition { Input(repository) } transform: { $0 ?? -2 }
         let optionalInput: Input<Int?> = Input(repository).optional()
         let optional = Composition { optionalInput } transform: { $0 ?? -1 }
-        #expect(isReset(required.latest))
-        #expect(success(optional.latest) == -1)
+        #expect(!required.value.isAvailable)
+        #expect(required.error == nil)
+        #expect(optional.value == .available(-1))
         var requiredUpdates = required.makeAsyncIterator()
         var optionalUpdates = optional.makeAsyncIterator()
         #expect(success(await optionalUpdates.next()) == -1)
@@ -240,7 +241,8 @@ struct CompositionTests {
         var starts = started.makeAsyncIterator()
         _ = await starts.next()
         #expect(composition.isLoading)
-        #expect(isFailure(composition.latest))
+        #expect(!composition.value.isAvailable)
+        #expect(composition.error != nil)
         #expect(((composition.error as? CompositionError)?.errors.first as? NumberedError)?.number == 1)
 
         unblock.yield(())
@@ -248,7 +250,7 @@ struct CompositionTests {
         var update: Update<Int>?
         repeat { update = await updates.next() } while isFailure(update)
         #expect(success(update) == 9)
-        #expect(success(composition.latest) == 9)
+        #expect(composition.value == .available(9))
         #expect(composition.error == nil)
     }
 
@@ -311,7 +313,7 @@ struct CompositionTests {
             let optionalInt: Int? = extra
             return "\(number + 1):\(text.uppercased()):\(optionalBool == nil):\(optionalInt == nil)"
         }
-        #expect(success(composition.latest) == (flag ? "2:FIRST:false:false" : "3:SECOND:true:true"))
+        #expect(composition.value == .available(flag ? "2:FIRST:false:false" : "3:SECOND:true:true"))
     }
 
     @Test("Bucket and optional partition inputs automatically use the composition load policy",
@@ -340,15 +342,19 @@ struct CompositionTests {
             Input(bucket)
             Input(partitioned["selected"]).optional()
         } transform: { "\($0):\($1 ?? "none")" }
-        #expect(isReset(composition.latest))
-        #expect(isReset(bucket.latest))
-        #expect(isReset(partitioned["selected"].latest))
+        #expect(!composition.value.isAvailable)
+        #expect(composition.error == nil)
+        #expect(!bucket.value.isAvailable)
+        #expect(bucket.error == nil)
+        #expect(!partitioned["selected"].value.isAvailable)
+        #expect(partitioned["selected"].error == nil)
 
         await composition.load(using: policy)
 
-        #expect(success(composition.latest) == (policy == .remoteWhenAvailable ? "2:remote-selected" : "1:local-selected"))
+        #expect(composition.value == .available(policy == .remoteWhenAvailable ? "2:remote-selected" : "1:local-selected"))
         #expect(await calls.keys == (policy == .remoteWhenAvailable ? [] : ["bucket", "selected"]))
-        #expect(isReset(partitioned["other"].latest))
+        #expect(!partitioned["other"].value.isAvailable)
+        #expect(partitioned["other"].error == nil)
         #expect(composition.error == nil)
     }
 
@@ -368,10 +374,11 @@ struct CompositionTests {
         } transform: { $0 + $1 + ($2 ?? 0) }
 
         await composition.load(using: .remoteWhenAvailable)
-        #expect(success(composition.latest) == 3)
+        #expect(composition.value == .available(3))
         #expect(local.value == .available(1))
         #expect(remote.value == .available(2))
-        #expect(isReset(missing.latest))
+        #expect(!missing.value.isAvailable)
+        #expect(missing.error == nil)
         #expect(composition.error == nil)
     }
 
@@ -392,10 +399,11 @@ struct CompositionTests {
             Input(optional).optional()
         } transform: { $0 + ($1 ?? 0) }
         await composition.load()
-        #expect(isFailure(composition.latest))
+        #expect(!composition.value.isAvailable)
+        #expect(composition.error != nil)
         #expect(siblingFinished)
         await composition.load(using: .remoteWhenAvailable)
-        #expect(success(composition.latest) == 1)
+        #expect(composition.value == .available(1))
         #expect((composition.error as? CompositionError)?.errors.count == 1)
     }
 
@@ -447,10 +455,11 @@ struct CompositionTests {
             Input(bucket)
         } transform: { $0 + 1 }
         await composition.load(using: .remoteWhenAvailable)
-        #expect(isFailure(composition.latest))
+        #expect(!composition.value.isAvailable)
+        #expect(composition.error != nil)
         var iterator = composition.makeAsyncIterator()
         #expect(isFailure(await iterator.next()))
-        try await bucket.load()
+        await bucket.load()
         while let update = await iterator.next() {
             if let value = success(update) {
                 #expect(value == 6)
@@ -471,8 +480,8 @@ struct CompositionTests {
         }
         let partition = bucket["selected"]
         let sibling = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutate: writeValue)
-        try await partition.load()
-        try await sibling.load()
+        await partition.load()
+        await sibling.load()
         let composition = Composition {
             Input(partition)
             Input(sibling, loads: false)
@@ -485,7 +494,7 @@ struct CompositionTests {
         #expect(sibling.error == nil)
         #expect((composition.error as? CompositionError)?.errors.count == 1)
         #expect((composition.error as? CompositionError)?.errors.first is TestError)
-        #expect(success(composition.latest) == 11)
+        #expect(composition.value == .available(11))
         #expect(success(try await firstUpdate(composition)) == 11)
 
         try await sibling.mutate(.available(2))
@@ -497,7 +506,7 @@ struct CompositionTests {
             }
             if value == 12 { break }
         }
-        #expect(success(composition.latest) == 12)
+        #expect(composition.value == .available(12))
     }
 
     @Test("Overlapping loads retain loading state and ignore obsolete source outcomes",
@@ -522,7 +531,8 @@ struct CompositionTests {
         unblock.yield(())
         await first.value
         #expect(!composition.isLoading)
-        #expect(isFailure(composition.latest))
+        #expect(!composition.value.isAvailable)
+        #expect(composition.error != nil)
         #expect(((composition.error as? CompositionError)?.errors.first as? NumberedError)?.number == 2)
     }
 
@@ -547,7 +557,8 @@ struct CompositionTests {
         await loading.value
         #expect(cancelled)
         #expect(!composition.isLoading)
-        #expect(isFailure(composition.latest))
+        #expect(!composition.value.isAvailable)
+        #expect(composition.error != nil)
         #expect((composition.error as? CompositionError)?.errors.first is TestError)
     }
 
@@ -556,7 +567,7 @@ struct CompositionTests {
         let (started, start) = AsyncStream<Void>.makeStream()
         var calls = 0
         var cancelled = false
-        let source = QuerySource(latest: .init(value: .available(1))) { _ in
+        let source = QuerySource(initial: .init(value: .available(1))) { _ in
             calls += 1
             start.yield(())
             do {
@@ -584,7 +595,7 @@ struct CompositionTests {
         #expect(!child.isLoading)
         #expect(!parent.isLoading)
         #expect(parent.error == nil)
-        #expect(success(parent.latest) == 2)
+        #expect(parent.value == .available(2))
     }
 
     @Test("Domain nil is a successful concrete value")
@@ -592,7 +603,7 @@ struct CompositionTests {
         let composition = Composition {
             Input { Optional<Int>.none }
         } transform: { value in value == nil }
-        #expect(success(composition.latest) == true)
+        #expect(composition.value == .available(true))
     }
 
     @Test("Optional-valued snapshots flatten only when the dependency is optional")
@@ -607,10 +618,10 @@ struct CompositionTests {
             let concrete: Int? = value
             return concrete ?? -1
         }
-        #expect(success(composition.latest) == -1)
+        #expect(composition.value == .available(-1))
         var iterator = composition.makeAsyncIterator()
         #expect(success(await iterator.next()) == -1)
-        try await bucket.load()
+        await bucket.load()
         #expect(success(await iterator.next()) == -1)
         try await bucket.mutate(.available(Optional.some(7)))
         #expect(success(await iterator.next()) == 7)
@@ -623,8 +634,9 @@ struct CompositionTests {
         let source = Source<Int?>()
         let required = Composition { Input(source) } transform: { $0 ?? -1 }
         let relaxed = Composition { Input(source).optional() } transform: { $0 ?? -1 }
-        #expect(isReset(required.latest))
-        #expect(success(relaxed.latest) == -1)
+        #expect(!required.value.isAvailable)
+        #expect(required.error == nil)
+        #expect(relaxed.value == .available(-1))
         var iterator = required.makeAsyncIterator()
         source.update = .init(value: .available(nil))
         #expect(success(await iterator.next()) == -1)
@@ -637,7 +649,7 @@ struct CompositionTests {
     @Test("Flattened optional inputs retain loading actions and suppress their errors")
     func flattenedLoading() async {
         var calls = 0
-        let source = QuerySource<String?>(latest: .init(value: .available("en"))) { policy in
+        let source = QuerySource<String?>(initial: .init(value: .available("en"))) { policy in
             if case .remoteWhenAvailable = policy { calls += 1 }
             throw TestError.failed
         }
@@ -645,10 +657,10 @@ struct CompositionTests {
         let optionalInput = input.optional()
         let _: Input<String?> = optionalInput
         let composition = Composition { optionalInput } transform: { $0 ?? "missing" }
-        #expect(success(composition.latest) == "en")
+        #expect(composition.value == .available("en"))
         await composition.load(using: .remoteWhenAvailable)
         #expect(calls == 1)
-        #expect(success(composition.latest) == "missing")
+        #expect(composition.value == .available("missing"))
     }
 
     @Test("Nested compositions preserve reset before failure through multiple levels")
@@ -664,7 +676,7 @@ struct CompositionTests {
         var iterator = outer.makeAsyncIterator()
         #expect(success(await iterator.next()) == 7)
         // The inner composition publishes both updates in a single synchronous
-        // evaluation; its latest property is already failure when parents read it.
+        // evaluation; its state already reflects the failure when parents read it.
         user.update = .init(value: .unavailable)
         permissions.update = .init(value: .unavailable, error: TestError.failed)
         #expect(isReset(await iterator.next()))
@@ -706,19 +718,21 @@ struct CompositionTests {
         let passive = Composition { Input(inner, loads: false) } transform: { $0 + 1 }
         await passive.load(using: policy)
         #expect(policies.isEmpty)
-        #expect(isReset(passive.latest))
+        #expect(!passive.value.isAvailable)
+        #expect(passive.error == nil)
         let middle = Composition { Input(inner) } transform: { $0 }
         let outer = Composition { Input(middle) } transform: { $0 + 1 }
         let first = Task {
             var iterator = outer.makeAsyncIterator()
             return await iterator.next()
         }
-        #expect(isReset(outer.latest))
+        #expect(!outer.value.isAvailable)
+        #expect(outer.error == nil)
         await outer.load(using: policy)
         #expect(success(await first.value) == 9)
-        #expect(success(outer.latest) == 9)
+        #expect(outer.value == .available(9))
         await passive.load(using: policy)
-        #expect(success(passive.latest) == 9)
+        #expect(passive.value == .available(9))
         #expect(policies == [policy])
 
     }
@@ -761,7 +775,7 @@ struct CompositionTests {
 
         await parent.load()
         #expect(policies == [.remoteWhenAvailable, .remoteWhenAvailable, .automatic])
-        #expect(success(parent.latest) == 3)
+        #expect(parent.value == .available(3))
     }
 
     @Test("External source loads are deduplicated by source identity across inputs")
@@ -781,11 +795,12 @@ struct CompositionTests {
         let passive = Composition { Input(source, loads: false) } transform: { $0 }
         await passive.load(using: .remoteWhenAvailable)
         #expect(policies.isEmpty)
-        #expect(isReset(passive.latest))
+        #expect(!passive.value.isAvailable)
+        #expect(passive.error == nil)
 
         await parent.load(using: .local)
         #expect(policies == [.local])
-        #expect(success(parent.latest) == 9)
+        #expect(parent.value == .available(9))
 
         await parent.load(using: .remoteWhenAvailable)
         #expect(policies == [.local, .remoteWhenAvailable])
@@ -807,7 +822,7 @@ struct CompositionTests {
         await first.load(in: context)
         await later.load(in: context)
         #expect(calls == 1)
-        #expect(success(later.latest) == (fails ? 0 : 7))
+        #expect(later.value == .available(fails ? 0 : 7))
         #expect((later.error != nil) == fails)
 
         let publicSource: any UpdateSource<Int> = later
@@ -840,7 +855,7 @@ struct CompositionTests {
         #expect(bucket.value == .available(3))
         #expect(!parent.isLoading)
         await child.load()
-        #expect(child.latest.value == .available(6))
+        #expect(child.value == .available(6))
         #expect(!child.isLoading)
         #expect(await calls.count(for: "fetch") == 1)
     }
@@ -858,7 +873,8 @@ struct CompositionTests {
         await request.value
         #expect(calls == 0)
         #expect(!composition.isLoading)
-        #expect(isReset(composition.latest))
+        #expect(!composition.value.isAvailable)
+        #expect(composition.error == nil)
     }
 
     @Test("A bucket still loads through the public source contract")
@@ -867,7 +883,7 @@ struct CompositionTests {
         let source: any UpdateSource<Int> = bucket
 
         await source.loadForComposition(using: .remoteWhenAvailable)
-        #expect(success(source.latest) == 5)
+        #expect(source.value == .available(5))
     }
 
     @Test("Built-in sources load once across direct and nested inputs per call")
@@ -908,7 +924,7 @@ struct CompositionTests {
             #expect(await bucketCalls.count(for: "bucket") == call)
             #expect(await partitionCalls.count(for: "selected") == call)
             #expect(await partitionCalls.count(for: "other") == call)
-            #expect(success(parent.latest) == 18)
+            #expect(parent.value == .available(18))
         }
     }
 
@@ -934,7 +950,7 @@ struct CompositionTests {
         query.reset()
         unblock.finish()
         await retry.value
-        #expect(isReset(composition.latest))
+        #expect(!composition.value.isAvailable)
         #expect(composition.error == nil)
     }
 
@@ -967,27 +983,29 @@ struct CompositionTests {
             )
         }
         let partition = partitions["one"]
-        #expect(isReset(bucket.latest))
-        #expect(isReset(partition.latest))
+        #expect(!bucket.value.isAvailable)
+        #expect(bucket.error == nil)
+        #expect(!partition.value.isAvailable)
+        #expect(partition.error == nil)
         let (changes, changed) = AsyncStream<Void>.makeStream()
-        withObservationTracking { _ = bucket.latest } onChange: { changed.yield(()) }
-        try await bucket.load()
+        withObservationTracking { _ = (bucket.value, bucket.error) } onChange: { changed.yield(()) }
+        await bucket.load()
         var observed = changes.makeAsyncIterator()
         #expect(await observed.next() != nil)
-        try await partition.load()
+        await partition.load()
         let composition = Composition { Input(bucket) } transform: { $0 + 2 }
-        #expect(success(bucket.latest) == 3)
-        #expect(success(partition.latest) == 4)
+        #expect(bucket.value == .available(3))
+        #expect(partition.value == .available(4))
         #expect(success(try await firstUpdate(bucket)) == 3)
         #expect(success(try await firstUpdate(partition)) == 4)
         #expect(success(try await firstUpdate(composition)) == 5)
     }
 
-    @Test("Every built-in update source exposes an observable latest outcome")
-    func builtInSourceObservation() async throws {
+    @Test("Every built-in update source exposes observable state")
+    func builtInSourceObservation() async {
         let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 })
-        #expect(try await observesSourceChange(bucket) {
-            try await bucket.load()
+        #expect(await observesSourceChange(bucket) {
+            await bucket.load()
         })
 
         let partitions = Partitioned { (_: String) in
@@ -997,14 +1015,14 @@ struct CompositionTests {
             )
         }
         let partition = partitions["one"]
-        #expect(try await observesSourceChange(partition) {
-            try await partition.load()
+        #expect(await observesSourceChange(partition) {
+            await partition.load()
         })
 
         let root = Bucket(Int.self, local: LocalSource.testStore { 3 })
         let composition = Composition { Input(root) } transform: { $0 + 1 }
-        #expect(try await observesSourceChange(composition) {
-            try await root.load()
+        #expect(await observesSourceChange(composition) {
+            await root.load()
         })
     }
 
@@ -1013,14 +1031,15 @@ struct CompositionTests {
         let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }, remote: .snapshot { 2 })
         let first = Task { try await firstUpdate(bucket) }
         for _ in 0..<10 { await Task.yield() }
-        try await bucket.load()
+        await bucket.load()
         #expect(success(try await first.value) == 1)
         var iterator = bucket.makeAsyncIterator()
         #expect(success(await iterator.next()) == 1)
         try await bucket.reset()
         #expect(isReset(await iterator.next()))
-        #expect(isReset(bucket.latest))
-        try await bucket.load(using: .remote)
+        #expect(!bucket.value.isAvailable)
+        #expect(bucket.error == nil)
+        await bucket.load(using: .remote)
         #expect(success(await iterator.next()) == 2)
     }
 
@@ -1032,7 +1051,7 @@ struct CompositionTests {
             remote: .snapshot { throw TestError.failed },
             mutate: writeValue
         )
-        try await bucket.load()
+        await bucket.load()
         var iterator = bucket.makeAsyncIterator()
         #expect(success(await iterator.next()) == 1)
         let (changes, observed) = AsyncStream<Void>.makeStream()
@@ -1042,22 +1061,22 @@ struct CompositionTests {
         } onChange: {
             observed.yield(())
         }
-        await #expect(throws: TestError.self) { try await bucket.load(using: .remote) }
+        await bucket.load(using: .remote)
         observed.finish()
         var valueChanges = changes.makeAsyncIterator()
         #expect(await valueChanges.next() == nil)
         let failedRefresh = await iterator.next()
         #expect(success(failedRefresh) == 1)
         #expect(failedRefresh?.error is TestError)
-        #expect(success(bucket.latest) == 1)
-        #expect(bucket.latest.error is TestError)
-        try await bucket.load(using: .automatic)
+        #expect(bucket.value == .available(1))
+        #expect(bucket.error is TestError)
+        await bucket.load(using: .automatic)
         #expect(bucket.value == .available(1))
         #expect(bucket.error is TestError)
         #expect(success(try await firstUpdate(bucket)) == 1)
         try await bucket.mutate(.available(2))
         #expect(success(await iterator.next()) == 2)
-        #expect(success(bucket.latest) == 2)
+        #expect(bucket.value == .available(2))
         #expect(bucket.error is TestError)
         try await bucket.reset()
         #expect(isReset(await iterator.next()))
@@ -1091,7 +1110,7 @@ struct CompositionTests {
     @Test("Direct bucket subscribers cancel independently")
     func directSubscribers() async throws {
         let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutate: writeValue)
-        try await bucket.load()
+        await bucket.load()
         var other = bucket.makeAsyncIterator()
         #expect(success(await other.next()) == 1)
         let (started, start) = AsyncStream<Void>.makeStream()
@@ -1110,9 +1129,9 @@ struct CompositionTests {
     }
 
     @Test("Releasing a direct iterator releases its retained bucket")
-    func directIteratorLifetime() async throws {
+    func directIteratorLifetime() async {
         var bucket: Bucket<Int, Never, RemoteKind.None>? = Bucket(Int.self, local: LocalSource.testStore { 1 })
-        try await bucket?.load()
+        await bucket?.load()
         weak var weakBucket = bucket
         var iterator = bucket?.makeAsyncIterator()
         #expect(success(await iterator?.next()) == 1)
@@ -1124,8 +1143,8 @@ struct CompositionTests {
         weakBucket = nil
     }
 
-    @Test("A single mapping of all input errors supplies latest and error")
-    func failureMapping() throws {
+    @Test("The error property and stream share one mapping of all input errors")
+    func failureMapping() async throws {
         let first = Source<Int>(.init(value: .unavailable, error: NumberedError(number: 1)))
         let second = Source<Int>(.init(value: .unavailable, error: NumberedError(number: 2)))
         let third = Source<Int>(.init(value: .unavailable, error: NumberedError(number: 3)))
@@ -1143,9 +1162,11 @@ struct CompositionTests {
         let mapped = try #require(composition.error as? MappedError)
         #expect(calls == 1)
         #expect(mapped.numbers == [1, 2, 3])
-        if case .unavailable = composition.latest.value, let error = composition.latest.error as? MappedError {
-            #expect(error === mapped)
-        } else { Issue.record("Expected required failures in latest") }
+        var updates = composition.makeAsyncIterator()
+        let update = try #require(await updates.next())
+        #expect(update.value == .unavailable)
+        #expect((update.error as? MappedError) === mapped)
+        #expect(calls == 1)
     }
 
     @Test("A new source error updates the shared failure while an input is blocked")
@@ -1187,7 +1208,7 @@ struct CompositionTests {
             Input(third).optional()
         } transform: { ($0 ?? 0) + ($1 ?? 0) }
 
-        #expect(success(parent.latest) == 0)
+        #expect(parent.value == .available(0))
         let aggregate = parent.error as? CompositionError
         #expect(aggregate?.errors.compactMap { ($0 as? NumberedError)?.number } == [1, 2, 3])
     }
@@ -1222,7 +1243,7 @@ struct CompositionTests {
         observedError.finish()
         var observed = errorChanges.makeAsyncIterator()
         #expect(await observed.next() != nil)
-        #expect(success(composition.latest) == 1)
+        #expect(composition.value == .available(1))
         #expect(childTransforms == 2)
         #expect(parentTransforms == 2)
 
@@ -1265,7 +1286,8 @@ struct CompositionTests {
 
         source.error = TestError.failed
         await composition.load()
-        #expect(isFailure(composition.latest))
+        #expect(!composition.value.isAvailable)
+        #expect(composition.error != nil)
         #expect((composition.error as? CompositionError)?.errors.first is TestError)
         #expect(isFailure(await updates.next()))
 
@@ -1302,7 +1324,7 @@ struct CompositionTests {
             Input(source!)
         } transform: { $0 + 1 }
         weak var weakComposition = composition
-        #expect(success(composition?.latest) == 2)
+        #expect(composition?.value == .available(2))
         composition = nil
         source = nil
         #expect(weakComposition == nil)
@@ -1340,12 +1362,14 @@ private final class RepositoryState<Value: Sendable>: UpdateSource {
 
     var phase: Phase = .idle
 
-    var latest: Update<Value> {
-        switch phase {
-        case .idle: .init(value: .unavailable)
-        case .loaded(let value): .init(value: .available(value))
-        case .failed(let error): .init(value: .unavailable, error: error)
-        }
+    var value: Availability<Value> {
+        guard case .loaded(let value) = phase else { return .unavailable }
+        return .available(value)
+    }
+
+    var error: (any Error)? {
+        guard case .failed(let error) = phase else { return nil }
+        return error
     }
 }
 
@@ -1353,9 +1377,8 @@ private final class RepositoryState<Value: Sendable>: UpdateSource {
 private final class Source<T: Sendable>: UpdateSource {
     var value: Availability<T>
     var error: (any Error)?
-    var latest: Update<T> { .init(value: value, error: error) }
     var update: Update<T> {
-        get { latest }
+        get { .init(value: value, error: error) }
         set {
             value = newValue.value
             error = newValue.error
@@ -1371,19 +1394,19 @@ private final class Source<T: Sendable>: UpdateSource {
 @MainActor @Observable
 private final class ResettableSource: UpdateSource, CompositionRevisionSource {
     var inputRevision = InputRevision()
-    var latest = Update<Int>(value: .available(1))
+    var value: Availability<Int> = .available(1)
+    let error: (any Error)? = nil
 
     func replaceAfterReset(_ value: Int) {
         inputRevision.reset &+= 1
-        latest = .init(value: .unavailable)
-        latest = .init(value: .available(value))
+        self.value = .unavailable
+        self.value = .available(value)
     }
 }
 
 @MainActor @Observable
 private final class FilteredErrorSource: UpdateSource {
     var value: Availability<Int> = .available(1)
-    var latest: Update<Int> { .init(value: value, error: error) }
     var failure: NumberedError?
     var error: (any Error)? { failure?.number == 0 ? nil : failure }
 }
@@ -1406,15 +1429,17 @@ private func isFailure<T>(_ update: Update<T>?) -> Bool {
 
 @MainActor @Observable
 private final class QuerySource<Value: Sendable>: UpdateSource {
-    private(set) var latest: Update<Value>
+    var value: Availability<Value> { update.value }
+    var error: (any Error)? { update.error }
+    private var update: Update<Value>
     private var generation: UInt = 0
     private let fetch: @MainActor (CompositionLoadPolicy) async throws -> Value
 
     init(
-        latest: Update<Value> = .init(value: .unavailable),
+        initial: Update<Value> = .init(value: .unavailable),
         fetch: @escaping @MainActor (CompositionLoadPolicy) async throws -> Value
     ) {
-        self.latest = latest
+        self.update = initial
         self.fetch = fetch
     }
 
@@ -1424,16 +1449,16 @@ private final class QuerySource<Value: Sendable>: UpdateSource {
         do {
             let value = try await fetch(policy)
             guard generation == request, !Task.isCancelled else { return }
-            latest = .init(value: .available(value))
+            update = .init(value: .available(value))
         } catch {
             guard generation == request, !Task.isCancelled, !(error is CancellationError) else { return }
-            latest = .init(value: .unavailable, error: error)
+            update = .init(value: .unavailable, error: error)
         }
     }
 
     func reset() {
         generation &+= 1
-        latest = .init(value: .unavailable)
+        update = .init(value: .unavailable)
     }
 }
 
@@ -1453,16 +1478,16 @@ where Source.Element == Update<Int> {
 @MainActor
 private func observesSourceChange<Source: UpdateSource>(
     _ source: Source,
-    change: @MainActor () async throws -> Void
-) async rethrows -> Bool {
+    change: @MainActor () async -> Void
+) async -> Bool {
     let (events, changed) = AsyncStream<Void>.makeStream()
     withObservationTracking {
-        _ = source.latest
+        _ = (source.value, source.error)
     } onChange: {
         changed.yield(())
         changed.finish()
     }
     var iterator = events.makeAsyncIterator()
-    try await change()
+    await change()
     return await iterator.next() != nil
 }

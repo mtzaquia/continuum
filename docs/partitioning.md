@@ -11,7 +11,7 @@ let postsByAccount = Partitioned { (accountID: Account.ID) in
 }
 
 let posts = postsByAccount[accountID]
-try await posts.load()
+await posts.load()
 ```
 
 The first subscript for a key runs the factory synchronously on the main actor. Concurrent requests for equal keys get the same instance. A caller outside the main actor can use `await postsByAccount[accountID]` with a sendable key. Keep the factory short and perform I/O in the source closures.

@@ -1,5 +1,7 @@
 # Migrate from 3.0.0-beta.2 to beta.3
 
+This guide targets beta.3. For changes after that tag, see the [unreleased migration notes](../CHANGELOG.md#unreleased).
+
 Pin `3.0.0-beta.3` in Swift Package Manager and keep `import Continuum`. Start with the snapshot type used by your store, then use that type in the remote source, mutation plan and composition.
 
 ## Convert a paginated bucket
