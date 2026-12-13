@@ -207,6 +207,7 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
     ///
     /// Publishing a local hit clears a local read error and preserves a remote
     /// load error. A successful remote refresh or a reset clears the error.
+    /// A snapshot source throwing `CancellationError` leaves the error unchanged.
     /// Loading a subsequent page leaves it unchanged.
     /// Mutation failures throw to the caller or appear in the mutation result.
     /// Compositions report this failure through ``Composition/error``.
@@ -394,6 +395,8 @@ extension Bucket {
     }
 
     private func setLoadFailure(_ failure: LoadFailure?) {
+        // A source can cancel its own request while the shared task is still active.
+        if let failure, failure.error is CancellationError { return }
         withMutation(keyPath: \.error) { publication.loadFailure = failure }
     }
 

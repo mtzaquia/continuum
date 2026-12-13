@@ -112,7 +112,9 @@ To fetch a missing author for a post, use a [relationship resolver](composition.
 
 Use `try bucket[id].get()` when the caller requires an available entry. `get()` returns the payload as-is, so `.available(nil)` returns `nil` and `.unavailable` throws `AvailabilityError.unavailable`. Read `bucket.error` for the bucket's load failure.
 
-A failed refresh keeps an established snapshot visible. Publishing a local hit clears a previous local read error and preserves a remote load error. A successful remote snapshot clears the load error. Handle subsequent page failures with `try await bucket.loadNext()`. Paging leaves the snapshot error unchanged. [Pagination](pagination.md) · [Operation ordering](operation-ordering.md)
+A failed refresh keeps an established snapshot visible. Publishing a local hit clears a previous local read error and preserves a remote load error. A successful remote snapshot clears the load error. If a snapshot source throws `CancellationError`, the current value and error stay unchanged. [Cancellation](operation-ordering.md#understand-cancellation)
+
+Handle subsequent page failures with `try await bucket.loadNext()`. Paging leaves the snapshot error unchanged. [Pagination](pagination.md)
 
 Switch on `bucket.value` to distinguish `.available(snapshot)` from `.unavailable`. An optional snapshot can be `.available(nil)`. If a load fails before any snapshot is available, `bucket.value` remains unavailable and `bucket.error` describes the failure. If a retry also fails, `bucket.error` reports the new failure. Each `Update` emitted by `for await` pairs the value with its error. When a reset, local miss, or mutation clears the snapshot, it publishes `.unavailable` with no error.
 

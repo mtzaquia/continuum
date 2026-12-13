@@ -823,6 +823,71 @@ struct BucketTests {
         #expect(labels[1].map(\.text) == .available("remote"))
     }
 
+    @Test("A cancelled local read leaves the bucket idle without falling back to remote")
+    func cancelledLocalRead() async {
+        let bucket = Bucket(
+            Int.self,
+            local: .read { throw CancellationError() } write: { $0 },
+            remote: .snapshot {
+                Issue.record("A cancelled read is not a cache miss")
+                return 1
+            }
+        )
+
+        await confirmation(expectedCount: 0) { changed in
+            withObservationTracking { _ = (bucket.value, bucket.error) } onChange: { changed() }
+            await bucket.load()
+        }
+        #expect(!bucket.isLoading)
+        #expect(bucket.value == .unavailable)
+        #expect(bucket.error == nil)
+    }
+
+    @Test("A cancelled fetch or write preserves the snapshot and any previous error",
+          arguments: [false, true], [false, true])
+    func cancelledSnapshotSource(duringWrite: Bool, priorFailure: Bool) async {
+        let attempts = Counter()
+        let bucket = Bucket(
+            Int.self,
+            local: .read { .available(1) } write: { _ in throw CancellationError() },
+            remote: .snapshot {
+                await attempts.increment()
+                if priorFailure, await attempts.value == 1 { throw TestError.refresh }
+                if !duringWrite { throw CancellationError() }
+                return 2
+            }
+        )
+        await bucket.load(using: .local)
+        if priorFailure { await bucket.load(using: .remote) }
+
+        await confirmation(expectedCount: 0) { changed in
+            withObservationTracking { _ = (bucket.value, bucket.error) } onChange: { changed() }
+            await bucket.load(using: .remote)
+        }
+        #expect(!bucket.isLoading)
+        #expect(bucket.value == .available(1))
+        if priorFailure {
+            #expect(bucket.error as? TestError == .refresh)
+        } else {
+            #expect(bucket.error == nil)
+        }
+        #expect(await attempts.value == (priorFailure ? 2 : 1))
+    }
+
+    @Test("A cancelled next-page fetch still throws and preserves the cursor")
+    func cancelledPageSource() async {
+        let bucket = Bucket(
+            [Int].self,
+            remote: .initial { Page(value: [1], next: 2) } next: { _ in throw CancellationError() }
+        )
+        await bucket.load()
+        await #expect(throws: CancellationError.self) { try await bucket.loadNext() }
+        #expect(bucket.value == .available([1]))
+        #expect(bucket.error == nil)
+        #expect(bucket.pagination.hasNextPage)
+        #expect(!bucket.pagination.isLoadingNextPage)
+    }
+
     @Test("A first load failure emits unavailability with the error")
     func remotePersistenceFailure() async {
         let response = SnapshotGate<Labels>()

@@ -8,6 +8,10 @@
 - Remove `try` from `await bucket.load()` and `await bucket.load(using:)`. Move snapshot failure handling from `catch` to `bucket.error`. Check `Task.isCancelled` before follow-up work that should stop on cancellation. [Loading snapshots](docs/loading.md)
 - Keep `try await bucket.loadNext()`. Handle page fetch and write failures at the call site. A failed page keeps its cursor for retry, and a successful page preserves any earlier snapshot error. Calling before the first remote page is established still throws `ContinuumError.initialPageNotLoaded`. [Pagination](docs/pagination.md)
 
+### Fixed
+
+- Snapshot loads preserve the current value and error when a local read, remote fetch or snapshot write throws `CancellationError`. Cancellation no longer appears as a load failure in buckets, compositions or async updates. [Cancellation](docs/operation-ordering.md#understand-cancellation)
+
 ## 3.0.0-beta.3
 
 Continuum 3.0 uses one snapshot type for storage, loading, observation and edits. The remote source determines which operations a bucket offers.

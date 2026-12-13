@@ -27,6 +27,8 @@ Source closures and the closures in a mutation plan must finish for queued work 
 
 ## Understand cancellation
 
+If a local read, remote fetch or snapshot write throws `CancellationError`, the bucket finishes loading without publishing a failure or retrying. It keeps the value and error visible at that point, including any cached value published before a remote refresh. A cancelled local read does not trigger a remote fetch. Translate transport-specific cancellation errors into `CancellationError` in your source if they should be silent.
+
 Cancelling a caller leaves shared loads running. After the shared work settles, `load()` and `load(using:)` return normally. Check `Task.isCancelled` before starting follow-up work. A cancelled `loadNext()` caller receives `CancellationError` even if the page was published.
 
 Resetting or editing the snapshot cancels both active reads. Superseded snapshot loads return silently and superseded page calls throw `CancellationError`. A late response cannot publish a value or error.
