@@ -47,7 +47,7 @@ For a [local page query](pagination.md#read-pages-from-a-database), `.automatic`
 
 `isLoading` stays true while one or more calls are active. Before returning, `load` processes pending observations of the composition's inputs. A cache hit that leaves all inputs untouched skips the transform.
 
-Cancelling a composition load propagates cancellation to its child tasks. External sources can check `Task.isCancelled`. A bucket keeps its shared fetch running, so the cancelled call can still wait for that fetch to settle. Relationship lookups continue while the input observes its root. [Cancellation and shared reads](operation-ordering.md#understand-cancellation)
+Cancelling a composition load propagates cancellation to its child tasks. The composition stops waiting for buckets and relationship lookups. A bucket can still publish a result and update the composition after the cancelled call returns. Relationship lookups continue while the input observes its root. External load closures run in the composition's task group, so the call still waits for them to return. Check `Task.isCancelled` in custom work that should stop promptly. [Cancellation and shared reads](operation-ordering.md#understand-cancellation)
 
 Call reset, pagination, and mutations on the source that owns the data. [Bucket loading policies](loading.md)
 

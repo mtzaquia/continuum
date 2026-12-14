@@ -20,7 +20,6 @@
 //  SOFTWARE.
 //
 
-import Foundation
 import IdentifiedCollections
 import Observation
 
@@ -85,7 +84,7 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
     @ObservationIgnored private var elements: Root?
     @ObservationIgnored private var lookups: IdentifiedArrayOf<Lookup> = []
     @ObservationIgnored private var pendingCount = 0
-    @ObservationIgnored private var waiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+    @ObservationIgnored private var completion: OperationCompletion?
 
     init(
         root: Input<Root>,
@@ -121,11 +120,8 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
 
         // A page can add more IDs while this load waits. Cancelling a caller
         // ends only its wait, leaving the observed input alive.
-        let id = UUID()
-        let (stream, continuation) = AsyncStream<Void>.makeStream()
-        waiters[id] = continuation
-        defer { waiters[id] = nil }
-        for await _ in stream {}
+        if completion == nil { completion = OperationCompletion() }
+        try? await completion?.waitUnlessCancelled()
     }
 
     private func observeRoot() {
@@ -187,8 +183,8 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
     }
 
     private func finishWaiting() {
-        for waiter in waiters.values { waiter.finish() }
-        waiters.removeAll()
+        completion?.finish()
+        completion = nil
     }
 }
 

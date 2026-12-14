@@ -127,6 +127,8 @@ For remote feeds, [freshness](loading.md#refresh-stale-snapshots) affects `load(
 
 Read `bucket.isLoading` for full loads and refreshes. Use `bucket.pagination.isLoadingNextPage` for page progress and `bucket.pagination.hasNextPage` for cursor availability. Concurrent `loadNext()` calls share the fetch and commit.
 
+[Cancelling a caller](operation-ordering.md#understand-cancellation) ends its wait with `CancellationError`. A page already in progress can still advance the cursor. Let the bucket publish the result before deciding whether another page is needed.
+
 Catch a failed page fetch or write where you call `loadNext()`. The bucket keeps its cursor, so a retry requests the same page. For example, a list footer can offer a retry while the loaded rows stay visible.
 
 ```swift

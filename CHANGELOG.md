@@ -8,6 +8,7 @@
 
 ### Changed
 
+- Cancelling a caller now ends its [wait for a bucket load](docs/operation-ordering.md#understand-cancellation) promptly. Snapshot loads return normally and `loadNext()` throws `CancellationError`. Active work can still publish after the caller returns.
 - For explicit bucket types, replace `RemoteKind.None`, `.Snapshot` and `.Paginated` with `LoadingKind.Local`, `.Remote` and `.RemotePaginated` respectively. Generic constraints on `RemoteSourceKind` become `BucketLoadingKind`. Inferred initializers stay the same. [Loading kinds](docs/loading.md#configure-sources)
 - Switch on `LocalWrite` in snapshot stores and `PaginatedLocalWrite` in paginated stores. `.replace(.unavailable)` removes data. A `.reset` request lets the store retain or clear data and must return `.unavailable`. [Persistence](docs/persistence.md)
 - Accept buckets and compositions through `Source<Snapshot>` and use `PaginatedSource<Snapshot>` for forward paging. Indexed lookup works on either protocol. Replace external `UpdateSource` conformances and `loadForComposition(using:)` with [input closures](docs/composition.md#observe-an-external-source).

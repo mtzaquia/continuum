@@ -3,7 +3,7 @@ import Testing
 
 @Suite("Operation ordering", .timeLimit(.minutes(1)))
 struct OperationOrderingTests {
-    @Test("Cancelled snapshot callers return normally after shared work publishes",
+    @Test("Cancelled callers return before shared snapshot work publishes",
           arguments: [LoadPolicy.automatic, .local, .remote])
     func cancelledSnapshotCaller(policy: LoadPolicy) async {
         let source = OperationGate<Int>()
@@ -13,10 +13,22 @@ struct OperationOrderingTests {
             let caller = Task { await bucket.load(using: policy) }
             await source.started()
             caller.cancel()
-            await source.finish(7)
-
             await caller.value
-            #expect(bucket.value == .available((policy == .automatic ? 8 : 7)))
+            #expect(bucket.isLoading)
+            #expect(!bucket.isLoaded)
+            #expect(bucket.error == nil)
+
+            // With no remaining callers, the read and any automatic refresh still finish.
+            var updates = bucket.makeAsyncIterator()
+            await source.finish(7)
+            let expected = policy == .automatic ? 8 : 7
+            let first = await updates.next()?.value
+            if policy == .automatic, first == .available(7) {
+                #expect(await updates.next()?.value == .available(8))
+            } else {
+                #expect(first == .available(expected))
+            }
+            #expect(bucket.value == .available(expected))
             #expect(!bucket.isLoading)
             #expect(bucket.error == nil)
         }
@@ -61,12 +73,153 @@ struct OperationOrderingTests {
 
         first.cancel()
         second.cancel()
-        await source.finish([2])
-
         await #expect(throws: CancellationError.self) { try await first.value }
         await #expect(throws: CancellationError.self) { try await second.value }
+        #expect(bucket.pagination.isLoadingNextPage)
+        #expect(try bucket.value.get().elements == [1])
+
+        var updates = bucket.makeAsyncIterator()
+        _ = await updates.next()
+        await source.finish([2])
+        #expect(try await updates.next()?.value.get().elements == [1, 2])
+        #expect(!bucket.pagination.isLoadingNextPage)
         #expect(try bucket.value.get().elements == [1, 2])
         #expect(!bucket.pagination.hasNextPage)
+    }
+
+    @Test("Only the remaining local page caller receives a shared query failure")
+    func cancelledPageJoiner() async throws {
+        let source = OperationGate<Void>()
+        let (joining, joined) = AsyncStream<Void>.makeStream()
+        let bucket = Bucket([Int].self, local: .initial {
+            Page(value: [1], next: 2)
+        } next: { cursor in
+            if await source.isFinished { return Page(value: [cursor], next: nil) }
+            await source.wait()
+            try Task.checkCancellation()
+            throw EditFailure.rejected
+        })
+        await bucket.load()
+        let first = Task { try await bucket.loadNext() }
+        await source.started()
+        let second = Task {
+            joined.finish()
+            try await bucket.loadNext()
+        }
+        for await _ in joining {}
+        first.cancel()
+        await #expect(throws: CancellationError.self) { try await first.value }
+        #expect(bucket.pagination.isLoadingNextPage)
+
+        await source.finish(())
+        await #expect(throws: EditFailure.rejected) { try await second.value }
+        #expect(bucket.error == nil)
+        #expect(bucket.pagination.hasNextPage)
+        try await bucket.loadNext()
+        #expect(bucket.value == .available([1, 2]))
+    }
+
+    @Test("Cancelled loads leave a pending mutation alone and never start queued fetches")
+    func cancelledLoadsDuringMutation() async throws {
+        let endpoint = OperationGate<Void>()
+        let bucket = Bucket(
+            [Int].self,
+            remote: .initial {
+                if await endpoint.isFinished { Issue.record("Unexpected refresh") }
+                return Page(value: [1], next: 2)
+            } next: { _ in
+                Issue.record("Unexpected page read")
+                return Page(value: [], next: nil)
+            },
+            mutate: { (value: Int) in
+                .update { _ in .available([value]) } remote: {
+                    await endpoint.wait()
+                    try Task.checkCancellation()
+                    return .acknowledged
+                }
+            }
+        )
+        await bucket.load()
+        let mutation = Task { try await bucket.mutate(3) }
+        await endpoint.started()
+        let (requests, requested) = AsyncStream<Void>.makeStream()
+        let refresh = Task {
+            requested.yield(())
+            await bucket.load(using: .remote)
+        }
+        let page = Task {
+            requested.yield(())
+            try await bucket.loadNext()
+        }
+        var starts = requests.makeAsyncIterator()
+        _ = await starts.next()
+        _ = await starts.next()
+        refresh.cancel()
+        page.cancel()
+        await refresh.value
+        await #expect(throws: CancellationError.self) { try await page.value }
+        #expect(bucket.value == .available([3]))
+        #expect(!bucket.isLoading)
+        #expect(!bucket.pagination.isLoadingNextPage)
+        await endpoint.finish(())
+        _ = try await mutation.value
+        #expect(bucket.value == .available([3]))
+    }
+
+    @Test("A caller can leave an active commit and a queued refresh without interrupting storage")
+    func cancelledLoadsDuringCommit() async {
+        let disk = OrderedDisk()
+        let local = LocalSource<Int>.optionalFixture { await disk.value } write: { await disk.write($0) }
+        let bucket = Bucket(Int.self, local: local, remote: .snapshot {
+            if await disk.value != nil { Issue.record("Unexpected second fetch") }
+            return 1
+        })
+        let first = Task { await bucket.load(using: .remote) }
+        await disk.writeGate.started()
+        let (requests, requested) = AsyncStream<Void>.makeStream()
+        let second = Task {
+            requested.finish()
+            await bucket.load(using: .remote)
+        }
+        for await _ in requests {}
+        first.cancel()
+        second.cancel()
+        await first.value
+        await second.value
+        #expect(bucket.isLoading)
+        #expect(!bucket.isLoaded)
+        var updates = bucket.makeAsyncIterator()
+        await disk.writeGate.finish(())
+        #expect(await updates.next()?.value == .available(1))
+        #expect(await disk.writes == [1])
+        #expect(bucket.error == nil)
+        #expect(!bucket.isLoading)
+    }
+
+    @Test("Leaving a page request during the initial read never starts the next page")
+    func cancelledPageDuringInitialLoad() async {
+        let source = OperationGate<Int>()
+        let bucket = Bucket([Int].self, remote: .initial {
+            Page(value: [await source.wait()], next: 2)
+        } next: { _ in
+            Issue.record("Unexpected page read")
+            return Page(value: [], next: nil)
+        })
+        let load = Task { await bucket.load() }
+        await source.started()
+        let (requests, requested) = AsyncStream<Void>.makeStream()
+        let page = Task {
+            requested.finish()
+            try await bucket.loadNext()
+        }
+        for await _ in requests {}
+        page.cancel()
+        await #expect(throws: CancellationError.self) { try await page.value }
+        #expect(bucket.isLoading)
+        await source.finish(1)
+        await load.value
+        #expect(bucket.value == .available([1]))
+        #expect(bucket.pagination.hasNextPage)
     }
 
     @Test("A later refresh waits for the commit and cannot take over its callers",

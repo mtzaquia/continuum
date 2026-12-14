@@ -26,8 +26,7 @@
 final class MutationQueue<Checkpoint> {
     // Only the operation at the head can own a rollback point.
     var rollback: Checkpoint?
-    private(set) var tail: (@Sendable () async -> Void)?
-    private var count = 0
+    private(set) var tail: OperationCompletion?
     private var cancelResetTask: (() -> Void)?
 
     init(rollback: Checkpoint? = nil) {
@@ -45,15 +44,15 @@ final class MutationQueue<Checkpoint> {
         operation: @escaping @MainActor () async throws -> Value
     ) async throws -> Value {
         let predecessor = tail
-        count += 1
+        let completion = OperationCompletion()
+        tail = completion
         let task = Task { @MainActor in
-            defer { finish() }
-            await predecessor?()
+            defer { finish(completion) }
+            await predecessor?.waitUntilFinished()
             // Reset has already cleared memory and must handle its own rollback.
             if kind != .resetLocal { try Task.checkCancellation() }
             return try await operation()
         }
-        tail = { _ = await task.result }
         if kind == .resetLocal { cancelResetTask = { task.cancel() } }
 
         return try await withTaskCancellationHandler {
@@ -63,11 +62,11 @@ final class MutationQueue<Checkpoint> {
         }
     }
 
-    private func finish() {
+    private func finish(_ completion: OperationCompletion) {
         // A reset is always the first operation in its queue.
         cancelResetTask = nil
         rollback = nil
-        count -= 1
-        if count == 0 { tail = nil }
+        if tail === completion { tail = nil }
+        completion.finish()
     }
 }

@@ -849,12 +849,15 @@ struct CompositionTests {
         let request = Task { await parent.load(using: .remoteWhenAvailable) }
         await gate.started()
         request.cancel()
-        await gate.finish(3)
         await request.value
-
-        #expect(bucket.value == .available(3))
         #expect(!parent.isLoading)
+        #expect(!child.isLoading)
+        #expect(bucket.isLoading)
+        #expect(!bucket.isLoaded)
+
+        await gate.finish(3)
         await child.load()
+        #expect(bucket.value == .available(3))
         #expect(child.value == .available(6))
         #expect(!child.isLoading)
         #expect(await calls.count(for: "fetch") == 1)

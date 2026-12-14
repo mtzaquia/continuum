@@ -149,7 +149,8 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     ///
     /// Each source loads once per call, including across nested compositions.
     /// Independent sources load concurrently. Cancellation propagates to
-    /// participating sources. Buckets keep their shared fetches running.
+    /// participating sources. Bucket waits end promptly while shared fetches
+    /// continue. Custom input closures must cooperate with cancellation.
     /// Observe failures through ``error``.
     ///
     /// - Parameter policy: How to load each input using its available sources.
@@ -222,22 +223,21 @@ final class SourceLoad {
 @MainActor
 final class SourceLoadContext {
     let policy: CompositionLoadPolicy
-    private var finished: Set<ObjectIdentifier> = []
-    private var pending: [ObjectIdentifier: [CheckedContinuation<Void, Never>]] = [:]
+    private var completions: [ObjectIdentifier: OperationCompletion] = [:]
 
     init(policy: CompositionLoadPolicy) { self.policy = policy }
 
     func load(_ source: SourceLoad) async {
         let id = source.id
-        guard !Task.isCancelled, !finished.contains(id) else { return }
-        if pending[id] != nil {
-            await withCheckedContinuation { pending[id, default: []].append($0) }
+        guard !Task.isCancelled else { return }
+        if let completion = completions[id] {
+            try? await completion.waitUnlessCancelled()
             return
         }
 
-        pending[id] = []
+        let completion = OperationCompletion()
+        completions[id] = completion
         await source.perform(self)
-        finished.insert(id)
-        for waiter in pending.removeValue(forKey: id) ?? [] { waiter.resume() }
+        completion.finish()
     }
 }

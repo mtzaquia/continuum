@@ -48,14 +48,12 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
     // finishing it. Resume superseding work on the main actor after the writer
     // has returned to its caller for synchronous publication.
     private var writes = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private(set) var commit: OperationCompletion?
 
     var isCommitting: Bool { writes > 0 }
 
     func waitForCommit() async {
-        while isCommitting {
-            await withCheckedContinuation { waiters.append($0) }
-        }
+        while let commit { await commit.waitUntilFinished() }
     }
 
     @discardableResult
@@ -63,12 +61,13 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
         _ proposal: PaginatedLocalWrite<Snapshot>,
         rollback: Bool = false
     ) async throws -> Availability<Snapshot> {
+        if !isCommitting { commit = OperationCompletion() }
         writes += 1
         defer {
             writes -= 1
             if !isCommitting {
-                for waiter in waiters { waiter.resume() }
-                waiters.removeAll()
+                commit?.finish()
+                commit = nil
             }
         }
         let write = writeStored

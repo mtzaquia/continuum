@@ -70,24 +70,20 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Loading: Buck
     // automatic callers wait for a refresh that follows or overlaps that read.
     @MainActor
     private final class LocalRead {
-        let task: Task<Void, any Error>
+        let task: SharedLoad
         var mayPublish: Bool
         var automatic = false
         var refresh: FetchTask?
 
-        init(task: Task<Void, any Error>, mayPublish: Bool) {
+        init(task: SharedLoad, mayPublish: Bool) {
             self.task = task
             self.mayPublish = mayPublish
         }
 
         func wait(automatic: Bool) async throws {
             if automatic { self.automatic = true }
-            var result = await task.result
-            if automatic, case .success = result, let refresh {
-                result = await refresh.task.result
-            }
-            try Task.checkCancellation()
-            try result.get()
+            try await task.wait()
+            if automatic { try await refresh?.task.wait() }
         }
     }
 
@@ -101,7 +97,7 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Loading: Buck
     private struct FetchTask {
         let request: FetchRequest
         let operationID: String
-        let task: Task<Void, any Error>
+        let task: SharedLoad
     }
 
     // A replacement affects every observer. An edit or a load failure can
@@ -233,7 +229,8 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Loading: Buck
     ///
     /// Observe ``value`` for the snapshot and ``error`` for read, fetch or
     /// persistence failures. A published local miss clears both. An empty
-    /// collection is a present snapshot. Cancelling a caller leaves shared work running.
+    /// collection is a present snapshot. Cancellation ends this caller's
+    /// wait promptly. An active load can still publish its result.
     public func load() async {
         await loadSnapshot(using: .automatic)
     }
@@ -322,6 +319,7 @@ public extension Bucket where Loading: LocalLoadingKind {
     /// Use `.local` to pick up changes made outside this bucket. For local
     /// pages, this restarts the query at the first page. A failed read
     /// publishes ``error`` and keeps the previous snapshot and cursor.
+    /// Cancelling the caller ends its wait and leaves an active read running.
     ///
     /// - Parameter policy: Whether to reuse the publication or read local storage.
     func load(using policy: LocalLoadPolicy) async {
@@ -340,6 +338,7 @@ public extension Bucket where Loading: RemoteLoadingKind {
     /// Once the load reserves its local write, a forced refresh waits for
     /// the commit and starts a separate load. Observe ``value`` for the
     /// published snapshot and ``error`` for any load failure.
+    /// Cancelling the caller ends its wait and leaves an active load running.
     ///
     /// - Parameter policy: How to select and refresh the snapshot.
     func load(using policy: LoadPolicy) async {
@@ -368,6 +367,8 @@ public extension Bucket where Loading: PaginatedLoadingKind {
     /// Load the first page before calling this method. Reading cached rows
     /// alone cannot establish a remote cursor. This method waits for an
     /// initial load or refresh, then checks the last committed cursor.
+    /// Cancelling a caller ends its wait. An active page can still commit
+    /// and advance the cursor even if every caller cancels.
     ///
     /// - Throws: ``ContinuumError/initialPageNotLoaded(namespace:)`` before an initial
     ///   page, `CancellationError` for cancellation or supersession,
@@ -430,9 +431,9 @@ extension Bucket {
             try Task.checkCancellation()
             guard mutations === queue else { throw CancellationError() }
             if let pending = queue.tail {
-                await pending()
-            } else if waitingForCommit(), let persistence, persistence.isCommitting {
-                await persistence.waitForCommit()
+                try await pending.waitUnlessCancelled()
+            } else if waitingForCommit(), let commit = persistence?.commit {
+                try await commit.waitUnlessCancelled()
             } else {
                 return
             }
@@ -638,7 +639,7 @@ extension Bucket {
             case .local, .remote:
                 // A forced load from the page provider restarts navigation.
                 try await waitForMutations(waitingForCommit: true)
-                try await waitForLoad(refreshSnapshot().task)
+                try await refreshSnapshot().task.wait()
             }
         }
     }
@@ -646,7 +647,7 @@ extension Bucket {
     private func loadAutomatic() async throws {
         if let current = activeFetch, current.request == .snapshot {
             continuumDebug(.loadJoined(logIdentity, activeOperationID: current.operationID))
-            return try await waitForLoad(current.task)
+            return try await current.task.wait()
         }
 
         let freshness = snapshotFreshness
@@ -666,7 +667,7 @@ extension Bucket {
             return
         }
         if loader != nil {
-            try await waitForLoad(refreshSnapshot().task)
+            try await refreshSnapshot().task.wait()
         } else {
             publishLocalMiss()
         }
@@ -684,7 +685,7 @@ extension Bucket {
     }
 
     private func startLocalRead(_ persistence: LocalPersistenceCoordinator<Snapshot>) -> LocalRead {
-        let task = Task<Void, any Error> { [weak self] in
+        let task = SharedLoad { [weak self] in
             try Task.checkCancellation()
             guard let self, let read = localRead else { throw CancellationError() }
             defer { if localRead === read { localRead = nil } }
@@ -775,10 +776,10 @@ extension Bucket {
         let request: FetchRequest = base == nil ? .snapshot : .nextPage
         let origin = hasRemoteSource ? "remote" : "local"
         supersedeFetch(replacement: request == .nextPage ? request.operation : "\(origin)-load")
-        let task = Task<Void, any Error> { [weak self] in
+        let task = SharedLoad { [weak self] in
             try Task.checkCancellation()
             guard let self, let current = activeFetch else { throw CancellationError() }
-            defer { if activeFetch?.task == current.task { activeFetch = nil } }
+            defer { if activeFetch?.task === current.task { activeFetch = nil } }
             do {
                 if request == .snapshot {
                     continuumDebug(hasRemoteSource
@@ -839,12 +840,6 @@ extension Bucket {
         return try await persistence.persist(.nextPage(incoming)).get()
     }
 
-    private func waitForLoad(_ task: Task<Void, any Error>) async throws {
-        let result = await task.result
-        try Task.checkCancellation()
-        try result.get()
-    }
-
     private func logFailure(_ error: any Error, operation: String) {
         if error is CancellationError {
             continuumDebug(.operationCancelled(logIdentity, operation: operation))
@@ -860,7 +855,7 @@ private extension Bucket where Loading: PaginatedLoadingKind {
             try await waitForMutations()
             if let current = activeFetch, current.request == .snapshot {
                 continuumDebug(.paginationWaitingForLoad(logIdentity, activeOperationID: current.operationID))
-                try await waitForLoad(current.task)
+                try await current.task.wait()
             } else if let read = localRead, read.automatic && !isLoaded {
                 try await read.wait(automatic: true)
             } else {
@@ -871,7 +866,7 @@ private extension Bucket where Loading: PaginatedLoadingKind {
             continuumDebug(.paginationJoined(
                 logIdentity, activeOperationID: current.operationID
             ))
-            return try await waitForLoad(current.task)
+            return try await current.task.wait()
         }
 
         guard let checkpoint = publication.checkpoint, case .available(let establishedSnapshot) = value else {
@@ -886,7 +881,7 @@ private extension Bucket where Loading: PaginatedLoadingKind {
         }
 
         let load = startFetch(fetch: fetch, continuing: (establishedSnapshot, checkpoint.validatedAt))
-        try await waitForLoad(load.task)
+        try await load.task.wait()
     }
 }
 
