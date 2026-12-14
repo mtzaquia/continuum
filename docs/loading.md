@@ -49,10 +49,29 @@ When the caller also needs to display the result, add `Source`. For example, a f
 | `RemoteLoading` | Choose `.automatic`, `.local` or `.remote` on a remote-backed bucket. |
 | `Paginating` | Inspect `pagination` and call `try await loadNext()` on a local or remote feed. |
 | `Mutating<PostEdit>` | Submit a typed edit with `try await mutate(_:)` and inspect the `MutationResult`. |
+| `Resetting` | Call `try await reset()` to [discard the loaded state](invalidation.md). |
 
-Each bucket conforms to one loading protocol. A remote bucket handles local reads through `RemoteLoading`. Both loading protocols let callers request a load without observing it. Include `Source` to inspect `error`. Keep the concrete bucket for `reset()`.
+Each bucket conforms to one loading protocol. A remote bucket handles local reads through `RemoteLoading`. Both loading protocols let callers request a load without observing it. Include `Source` to inspect `error`.
 
 A composition exposes `Source` and has its own [policies for loading inputs](composition.md). To select a composition policy directly, keep its concrete type.
+
+## Refresh sources concurrently
+
+All six capabilities are `Sendable`. A child task can use an individual capability or a combination. Reads and loads stay on the main actor, and requests can overlap while waiting for I/O.
+
+```swift
+@MainActor
+func refreshBoth(
+  _ posts: any Source<[Post]> & RemoteLoading,
+  _ profile: any RemoteLoading
+) async {
+  async let refreshPosts: Void = posts.load(using: .remote)
+  async let refreshProfile: Void = profile.load(using: .remote)
+  _ = await (refreshPosts, refreshProfile)
+}
+```
+
+If a repository isn't sendable, read its properties before starting the child tasks. For example, `await refreshBoth(repo.posts, repo.profile)` passes the two capabilities into the function. Writing `async let … = repo.posts.load(…)` inside the caller would capture the repository too.
 
 ## Choose the snapshot
 

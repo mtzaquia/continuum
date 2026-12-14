@@ -399,7 +399,8 @@ struct LocalSourceTests {
         )
         await bucket.load()
         if clear {
-            await #expect(throws: ContinuumError.self) { try await bucket.reset() }
+            let resetter: any Resetting = bucket
+            await #expect(throws: ContinuumError.self) { try await resetter.reset() }
         } else {
             await bucket.load(using: .remote)
             #expect(bucket.error is ContinuumError)

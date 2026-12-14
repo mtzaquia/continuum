@@ -4,6 +4,33 @@ import Testing
 
 @Suite("Bucket types")
 struct BucketTypeTests {
+    @Test("Each capability is Sendable without requiring a second protocol")
+    func sendableCapabilities() {
+        // A combined existential can stay Sendable even if one of its protocols loses it.
+        func requireSendable<T: Sendable>(_: T.Type) {}
+        requireSendable((any Source<Int>).self)
+        requireSendable((any LocalLoading).self)
+        requireSendable((any RemoteLoading).self)
+        requireSendable((any Paginating).self)
+        requireSendable((any Mutating<OptionOperation>).self)
+        requireSendable((any Resetting).self)
+    }
+
+    @Test("A refresh can send standalone and combined capabilities to child tasks")
+    func concurrentRefresh() async {
+        let feeds = Partitioned<Int, any Source<[Int]> & RemoteLoading> { id in
+            Bucket(remote: .snapshot { [id] })
+        }
+        let first = feeds[1]
+        let second: any RemoteLoading = feeds[2]
+        async let firstLoad: Void = first.load(using: .remote)
+        async let secondLoad: Void = second.load(using: .remote)
+        _ = await (firstLoad, secondLoad)
+
+        #expect(first.value == .available([1]))
+        #expect(feeds[2].value == .available([2]))
+    }
+
     @Test("Views can use the same source for editable buckets and composed results")
     func sourceCapabilities() async throws {
         typealias Cards = IdentifiedArrayOf<Card>
@@ -42,7 +69,7 @@ struct BucketTypeTests {
 
     @Test("Partitions expose only the requested capabilities and share one bucket per key")
     func partitionCapabilities() async throws {
-        typealias Options = any Source<Bool> & RemoteLoading & Mutating<OptionOperation>
+        typealias Options = any Source<Bool> & RemoteLoading & Mutating<OptionOperation> & Resetting
         let options = Partitioned<String, Options> { _ in
             Bucket(remote: .snapshot { false }, mutate: { (edit: OptionOperation) in
                 switch edit {
@@ -59,6 +86,12 @@ struct BucketTypeTests {
         await loader.load(using: .local)
         #expect(options["A"].value == .available(true))
         #expect(options["B"].value == .unavailable)
+
+        let resetter: any Resetting = options["A"]
+        try await resetter.reset()
+        #expect(options["A"].value == .unavailable)
+        await loader.load(using: .remote)
+        #expect(options["A"].value == .available(false))
     }
 
     @Test("A custom Source receives load() unless its input explicitly forwards the policy",

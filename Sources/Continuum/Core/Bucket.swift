@@ -31,8 +31,8 @@ import Observation
 ///
 /// Pass a bucket as `any Source<Snapshot>` to consumers that only observe
 /// and load it. Add ``LocalLoading`` or ``RemoteLoading`` for explicit policies,
-/// ``Paginating`` for forward navigation and ``Mutating`` for typed edits.
-/// Keep the concrete bucket for reset.
+/// ``Paginating`` for forward navigation, ``Mutating`` for typed edits and
+/// ``Resetting`` to discard the published state.
 @MainActor
 @Observable
 public final class Bucket<Snapshot: Sendable, Operation: Sendable, Loading: BucketLoadingKind>: Sendable {
@@ -316,7 +316,7 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Loading: Buck
 
 // MARK: - Source capabilities
 
-extension Bucket: Source, CompositionSource, Mutating {}
+extension Bucket: Source, CompositionSource, Mutating, Resetting {}
 extension Bucket: LocalLoading where Loading: LocalLoadingKind {}
 extension Bucket: RemoteLoading where Loading: RemoteLoadingKind {}
 extension Bucket: Paginating where Loading: PaginatedLoadingKind {}

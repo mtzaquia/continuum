@@ -35,7 +35,7 @@ let feeds = Partitioned<Account.ID, any Source<Posts> & RemoteLoading> { id in
 await feeds[accountID].load(using: .remote)
 ```
 
-Swift cannot convert a `Partitioned` of concrete buckets into a `Partitioned` of protocol values. To keep concrete buckets for tests or reset, expose a method that returns one bucket at a time. Using `postsByAccount` from the first example, the method returns the same instance the repository owns.
+Swift cannot convert a `Partitioned` of concrete buckets into a `Partitioned` of protocol values. To keep extra capabilities such as `Resetting` private, expose a method that returns one bucket at a time. Using `postsByAccount` from the first example, the method returns the same instance the repository owns.
 
 ```swift
 @MainActor

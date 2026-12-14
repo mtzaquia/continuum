@@ -2,6 +2,8 @@
 
 Use `try await bucket.reset()` to discard the loaded state while keeping the same bucket and subscriptions. Call `await bucket.load()` when you want data again.
 
+Every bucket supports `Resetting`. A session owner can take `any Resetting` without knowing the snapshot type. A test fixture can retain `any Source<Profile> & Resetting` and expose the same instance to a screen as `any Source<Profile>`. The screen can observe and load the profile while the fixture controls reset. A composition observes resets of its inputs.
+
 ## Choose what survives a reset
 
 | Storage | Effect of a successful reset |

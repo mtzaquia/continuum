@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Accept `any Resetting` to reset a bucket without naming its snapshot, operation or loading kind. Combine it with `Source` when a caller also observes the result. [Reset behaviour](docs/invalidation.md)
+
+### Changed
+
+- `Source`, `LocalLoading`, `RemoteLoading`, `Paginating` and `Mutating` now require `Sendable`. You can pass them to child tasks individually or together. Custom conformers must also be sendable. Access to bucket state stays on the main actor. [Concurrent refreshes](docs/loading.md#refresh-sources-concurrently)
+
 ## 3.0.0-beta.4
 
 Continuum 3.0 lets each caller choose which operations it needs, from a refresh action to a feed that displays, edits and pages through posts.

@@ -14,12 +14,12 @@ if let error = posts.error { showRefreshError(error) }
 
 ## Install
 
-Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. These examples use [3.0.0-beta.4](CHANGELOG.md#300-beta4).
+Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. This checkout includes [unreleased support for sendable capabilities and reset](CHANGELOG.md#unreleased).
 
 | Version | Swift Package Manager dependency | Guide |
 | --- | --- | --- |
 | This checkout | `.package(path: "../Continuum")` for a sibling checkout | [Five-minute start](#five-minute-start) |
-| 3.0 prerelease | `.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.4")` | [Beta.4 guide](#five-minute-start) |
+| 3.0 prerelease | `.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.4")` | [Beta.4 guide](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.4#readme) |
 | Stable 2.x | `.package(url: "https://github.com/mtzaquia/continuum.git", from: "2.1.0")` | [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) |
 
 In Xcode, add the local package or use the [repository URL](https://github.com/mtzaquia/continuum) with **Exact Version** for beta.4 or **Up to Next Major Version** for 2.1.0. [Releases](https://github.com/mtzaquia/continuum/releases)
@@ -68,7 +68,9 @@ Ask for the [capabilities](docs/loading.md#combine-capabilities) the caller uses
 | Choose a local read or remote refresh on a remote-backed bucket | `any RemoteLoading` |
 | Display and page through a collection | `any Source<Posts> & Paginating` |
 | Submit an edit | `any Mutating<PostEdit>` |
-| Reset a bucket | Keep the concrete `Bucket`. |
+| Reset a bucket | `any Resetting` |
+
+All six capabilities are `Sendable`. You can [pass them to child tasks](docs/loading.md#refresh-sources-concurrently) while keeping bucket state on the main actor.
 
 Read `value` and `error` independently. An empty collection or an optional `nil` can be a loaded value. Use `.unavailable` for a missing snapshot.
 

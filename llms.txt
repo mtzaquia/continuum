@@ -6,13 +6,14 @@
 
 Check the app’s `Package.resolved` or local package path before suggesting code.
 
-- This file describes [3.0.0-beta.4](CHANGELOG.md#300-beta4). Use `any Source<Posts> & Paginating` for a feed. The beta.4 tag moved, so [check the resolved revision](docs/migrating-from-beta-4.md) if the app still sees `PaginatedSource`.
+- This checkout includes [unreleased changes](CHANGELOG.md#unreleased). [Beta.4](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/llms.txt) requires the concrete bucket for reset and does not guarantee sendable capability values. [Check the resolved revision](docs/migrating-from-beta-4.md) if the app still sees `PaginatedSource`.
 - Bucket loads throw in [beta.3](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme). See [beta.3 to beta.4](docs/migrating-from-beta-3.md). For [2.1.0](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme), use the examples at that tag.
 
 ## Build a feature
 
 - Retain one `Bucket` per shared snapshot. Use `Partitioned { key in … }` to build a fresh bucket per key. Access it as `partitions[key]`. Include the key in any persistent storage address.
-- Accept `any Source<Profile>` to display and load a bucket or composition. [Combine capabilities](docs/loading.md#combine-capabilities) with `&` or accept them alone. `LocalLoading` is for local-only buckets. `RemoteLoading` accepts all three policies, including `.local`. `Paginating` adds forward paging and `Mutating<Operation>` accepts typed edits. Keep the concrete bucket for reset.
+- Accept `any Source<Profile>` to display and load a bucket or composition. [Combine capabilities](docs/loading.md#combine-capabilities) with `&` or accept them alone. `LocalLoading` is for local-only buckets. `RemoteLoading` accepts all three policies, including `.local`. `Paginating` adds forward paging, `Mutating<Operation>` accepts typed edits and `Resetting` lets a caller reset the bucket.
+- All six protocols require `Sendable`. Access state on the main actor. For [concurrent refreshes](docs/loading.md#refresh-sources-concurrently), read capabilities from a non-sendable repository before starting `async let` work.
 - For a [partition](docs/partitioning.md#annotate-a-partition), declare the factory result up front, e.g. `Partitioned<Int, any Source<Posts> & Paginating>`, or expose a per-key accessor over concrete storage.
 - Let Swift infer `Bucket<Snapshot, Operation, Loading>`. Omitting `mutate:` infers `Never`. [LoadingKind](docs/loading.md#annotate-a-bucket) determines which policies and paging methods compile.
 - Use `[Post]` to preserve duplicates or `IdentifiedArrayOf<Post>` for unique IDs. Keep the ID key path consistent across replacements. `posts[id]` reads the published item without fetching.

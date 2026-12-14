@@ -92,11 +92,14 @@ nonisolated public struct Update<Snapshot: Sendable>: Sendable {
 /// `for try await`. Iteration alone never starts a load. An update pairs
 /// availability and error. Observe progress separately through ``isLoading``.
 ///
+/// You can pass the source to a child task. Reads and loads remain
+/// isolated to the main actor.
+///
 /// A custom conformer passed to `Input(source)` receives ``load()`` for
 /// every composition policy. Use `Input(id:update:load:)` to handle the
 /// requested ``CompositionLoadPolicy`` explicitly.
 @MainActor
-public protocol Source<Snapshot>: AnyObject, Observable, AsyncSequence
+public protocol Source<Snapshot>: AnyObject, Observable, AsyncSequence, Sendable
 where AsyncIterator == AsyncStream<Update<Snapshot>>.Iterator {
     /// The payload of an available snapshot.
     associatedtype Snapshot: Sendable
@@ -125,7 +128,7 @@ public extension Source {
 /// Use `any Source<Profile> & LocalLoading` to also observe the result.
 /// Buckets with a remote use ``RemoteLoading`` even for local reads.
 @MainActor
-public protocol LocalLoading {
+public protocol LocalLoading: Sendable {
     /// Reuses a published snapshot with `.automatic` or rereads storage with `.local`.
     func load(using policy: LocalLoadPolicy) async
 }
@@ -135,7 +138,7 @@ public protocol LocalLoading {
 /// Accept `any RemoteLoading` to request a refresh without naming the snapshot.
 /// Add ``Source`` to observe the value and any load failure.
 @MainActor
-public protocol RemoteLoading {
+public protocol RemoteLoading: Sendable {
     /// Selects automatic loading, a local read or a remote refresh.
     func load(using policy: LoadPolicy) async
 }
@@ -144,7 +147,7 @@ public protocol RemoteLoading {
 ///
 /// Use `any Source<Posts> & Paginating` to also load and observe the snapshot.
 @MainActor
-public protocol Paginating {
+public protocol Paginating: Sendable {
     /// The current cursor availability and next-page progress.
     var pagination: PaginationState { get }
 
@@ -162,7 +165,7 @@ public protocol Paginating {
 ///
 /// A bucket without a mutation handler infers `Never` for ``Operation``.
 @MainActor
-public protocol Mutating<Operation> {
+public protocol Mutating<Operation>: Sendable {
     /// An edit the caller can submit.
     associatedtype Operation: Sendable
 
@@ -172,6 +175,18 @@ public protocol Mutating<Operation> {
     /// - Throws: An edit, endpoint, persistence or mutation lifecycle error.
     @discardableResult
     func mutate(_ operation: Operation) async throws -> MutationResult
+}
+
+/// Clears a bucket's published state without requiring access to its snapshot.
+///
+/// Pass `any Resetting` to a caller that owns invalidation. A custom store
+/// can retain data for the next load.
+@MainActor
+public protocol Resetting: Sendable {
+    /// Discards the snapshot, error, freshness and pagination while preserving subscriptions.
+    ///
+    /// - Throws: A storage error, cancellation or supersession by another reset.
+    func reset() async throws
 }
 
 // Preserve resets and successful snapshot refreshes across coalesced observations.
@@ -195,7 +210,7 @@ final class UpdateSubscribers<Snapshot: Sendable> {
     private var lastReset: UInt = 0
     private var wasIdle = true
 
-    nonisolated func makeIterator<S: Source<Snapshot> & CompositionSource & Sendable>(
+    nonisolated func makeIterator<S: Source<Snapshot> & CompositionSource>(
         for source: S, observing: Bool = false
     ) -> AsyncStream<Update<Snapshot>>.Iterator {
         let id = UUID()
@@ -226,7 +241,7 @@ final class UpdateSubscribers<Snapshot: Sendable> {
 
     // Buckets expose their state through Observation. Compositions already
     // evaluate on change and publish directly so no evaluated result is lost.
-    private func observe<S: Source<Snapshot> & CompositionSource & Sendable>(_ source: S) {
+    private func observe<S: Source<Snapshot> & CompositionSource>(_ source: S) {
         let observation = self.observation ?? ObservationSubscription()
         self.observation = observation
         let (update, reset) = observation.track {
