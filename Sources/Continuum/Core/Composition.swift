@@ -153,13 +153,13 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     /// Observe failures through ``error``.
     ///
     /// - Parameter policy: How to load each input using its available sources.
-    public func load(using policy: CompositionLoadPolicy = .automatic) async {
+    public func load(using policy: CompositionLoadPolicy) async {
         await load(in: SourceLoadContext(policy: policy))
     }
 
-    /// Loads this composition through the public source contract.
-    public func loadForComposition(using policy: CompositionLoadPolicy) async {
-        await load(using: policy)
+    /// Loads participating inputs using automatic source selection.
+    public func load() async {
+        await load(using: .automatic)
     }
 
     func load(in context: SourceLoadContext) async {
@@ -201,17 +201,18 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     }
 }
 
-extension Composition: UpdateSource, CompositionRevisionSource {}
+extension Composition: Source, CompositionSource {}
 
 /// Two inputs referring to the same source share its load, even if they
 /// expose different values to their transforms.
 @MainActor
-struct SourceLoad {
-    let id: ObjectIdentifier
+final class SourceLoad {
+    private let owner: AnyObject?
+    var id: ObjectIdentifier { ObjectIdentifier(owner ?? self) }
     let perform: @MainActor (SourceLoadContext) async -> Void
 
-    init(_ source: AnyObject, perform: @escaping @MainActor (SourceLoadContext) async -> Void) {
-        id = ObjectIdentifier(source)
+    init(_ source: AnyObject?, perform: @escaping @MainActor (SourceLoadContext) async -> Void) {
+        owner = source
         self.perform = perform
     }
 }

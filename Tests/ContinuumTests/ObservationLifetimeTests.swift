@@ -43,7 +43,7 @@ struct ObservationLifetimeTests {
         let (started, start) = AsyncStream<Void>.makeStream()
         let consumer = Task {
             let composition = Composition {
-                Input(LifetimeSource(release: release))
+                Input(update: { [source = LifetimeSource(release: release)] in Update(value: source.value) })
             } transform: { $0 }
             for await _ in composition { start.yield(()) }
         }
@@ -115,7 +115,7 @@ struct ObservationLifetimeTests {
 
 @MainActor
 @Observable
-private final class LifetimeSource: UpdateSource {
+private final class LifetimeSource {
     let release: AsyncStream<Void>.Continuation
     let value: Availability<Int> = .available(1)
     let error: (any Error)? = nil

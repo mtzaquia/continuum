@@ -14,6 +14,22 @@ if let error = posts.error {
 
 A refresh can fail while cached posts remain available. The two checks let the view show both. Both properties reflect the current state shared by all callers.
 
+## Accept a bucket or composition
+
+Use `any Source<Profile>` for a screen that needs `value`, `error`, `isLoading`, `isLoaded` and `load()`. Use `any PaginatedSource<Posts>` to also access `pagination` and `loadNext()`. Both support lookup by ID for identified snapshots. Keep the concrete bucket for mutations, reset and explicit source selection.
+
+```swift
+@MainActor
+func observe(_ posts: any Source<IdentifiedArrayOf<Post>>) async throws {
+  await posts.load()
+  for try await update in posts {
+    render(update.value, update.error)
+  }
+}
+```
+
+Swift requires `for try await` through an existential. Concrete buckets and compositions support `for await`. Load failures still arrive in `update.error`.
+
 ## Choose the snapshot
 
 ```swift

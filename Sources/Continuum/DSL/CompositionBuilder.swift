@@ -23,48 +23,54 @@
 /// An observed source or expression. Required inputs gate the transform.
 @MainActor
 public struct Input<Value: Sendable> {
-    let readValue: @MainActor () -> (value: Availability<Value>, revision: InputRevision)
-    let errors: @MainActor () -> [any Error]
+    typealias State = (value: Availability<Value>, revision: InputRevision, errors: [any Error])
+    let read: @MainActor () -> State
     let loadSource: SourceLoad?
 
-    func read() -> (value: Availability<Value>, revision: InputRevision, errors: [any Error]) {
-        let (value, revision) = readValue()
-        return (value, revision, errors())
-    }
-
-    /// Observes a Continuum or external ``UpdateSource``.
+    /// Observes a bucket, composition or other loadable source.
     ///
-    /// Composition loads forward their policy to the source by default.
-    /// Set `loads` to `false` to observe it without forwarding loads.
-    public init(_ source: any UpdateSource<Value>, loads: Bool = true) {
-        let revisionSource = source as? any CompositionRevisionSource
+    /// Set `loads` to `false` to observe without forwarding loads. Built-in
+    /// sources share the composition policy and deduplicate work by identity.
+    public init(_ source: any Source<Value>, loads: Bool = true) {
+        let builtIn = source as? any CompositionSource
         let child = source as? Composition<Value>
-        readValue = { (source.value, revisionSource?.inputRevision ?? .init()) }
-        errors = {
-            if let child { return child.underlyingErrors }
-            return source.error.map { [$0] } ?? []
+        read = {
+            let errors = child?.underlyingErrors ?? source.error.map { [$0] } ?? []
+            return (source.value, builtIn?.inputRevision ?? .init(), errors)
         }
         loadSource = loads ? SourceLoad(source) { context in
-            if let child {
-                await child.load(in: context)
-            } else {
-                await source.loadForComposition(using: context.policy)
-            }
+            if let builtIn { await builtIn.load(in: context) }
+            else { await source.load() }
         } : nil
+    }
+
+    /// Observes external availability and failures without requiring a source conformance.
+    ///
+    /// - Parameters:
+    ///   - id: An optional object shared by inputs that should load once per composition
+    ///     load. Omit it for an independent load per input.
+    ///   - update: Reads observable state synchronously. Return an unavailable value
+    ///     with no error to signal a reset.
+    ///   - load: Optional work that updates the observed state using the requested policy.
+    public init(
+        id: AnyObject? = nil,
+        update: @escaping @MainActor () -> Update<Value>,
+        load: (@MainActor (CompositionLoadPolicy) async -> Void)? = nil
+    ) {
+        read = {
+            let result = update()
+            return (result.value, .init(), result.error.map { [$0] } ?? [])
+        }
+        loadSource = load.map { perform in SourceLoad(id) { await perform($0.policy) } }
     }
 
     /// Reads an observable expression. A domain `nil` is an available value.
     public init(_ read: @escaping @MainActor () -> Value) {
-        self.init(readValue: { (.available(read()), .init()) })
+        self.init(read: { (.available(read()), .init(), []) })
     }
 
-    init(
-        readValue: @escaping @MainActor () -> (Availability<Value>, InputRevision),
-        errors: @escaping @MainActor () -> [any Error] = { [] },
-        loadSource: SourceLoad? = nil
-    ) {
-        self.readValue = readValue
-        self.errors = errors
+    init(read: @escaping @MainActor () -> State, loadSource: SourceLoad? = nil) {
+        self.read = read
         self.loadSource = loadSource
     }
 
@@ -82,13 +88,14 @@ public struct Input<Value: Sendable> {
     private func optional<Wrapped: Sendable>(
         _ wrap: @escaping @MainActor (Value) -> Wrapped?
     ) -> Input<Wrapped?> {
-        Input<Wrapped?>(readValue: {
-            let value: Wrapped? = switch readValue().value {
+        Input<Wrapped?>(read: {
+            let state = read()
+            let value: Wrapped? = switch state.value {
             case .available(let value): wrap(value)
             case .unavailable: nil
             }
-            return (.available(value), .init())
-        }, errors: errors, loadSource: loadSource)
+            return (.available(value), .init(), state.errors)
+        }, loadSource: loadSource)
     }
 }
 

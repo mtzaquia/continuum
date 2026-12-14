@@ -33,7 +33,7 @@ struct RelationshipInputTests {
         let posts = DelayedRoot(gate: gate)
         var calls = 0
         let rows = Composition {
-            Input(posts).resolving(\.self) { id -> Int in
+            Input(update: { Update(value: posts.value) }, load: posts.load).resolving(\.self) { id -> Int in
                 calls += 1
                 if calls < 3 { throw LookupFailure.offline }
                 return id
@@ -503,14 +503,14 @@ private nonisolated struct Author: Identifiable, Sendable { let id: Int; let nam
 private enum LookupFailure: Error { case offline }
 
 @MainActor @Observable
-private final class DelayedRoot: UpdateSource {
+private final class DelayedRoot {
     let value: Availability<[Int]> = .available([1])
     let error: (any Error)? = nil
     let gate: OperationGate<Void>
 
     init(gate: OperationGate<Void>) { self.gate = gate }
 
-    func loadForComposition(using policy: CompositionLoadPolicy) async {
+    func load(_ policy: CompositionLoadPolicy) async {
         if policy == .local { await gate.wait() }
     }
 }

@@ -98,14 +98,12 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
         observeRoot()
     }
 
-    func readValue() -> (Availability<Snapshot>, InputRevision) {
-        (latest.value, revision)
-    }
+    private var rootErrors: [any Error] = []
 
-    func errors() -> [any Error] {
-        let rootErrors = root.errors()
-        if let error = latest.error { return rootErrors + [error] }
-        return rootErrors
+    func read() -> Input<Snapshot>.State {
+        var errors = rootErrors
+        if let error = latest.error { errors.append(error) }
+        return (latest.value, revision, errors)
     }
 
     func load(in context: SourceLoadContext) async {
@@ -131,9 +129,10 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
     }
 
     private func observeRoot() {
-        let state = observation.track(root.readValue) { [weak self] in
+        let state = observation.track(root.read) { [weak self] in
             self?.observeRoot()
         }
+        if !rootErrors.isEmpty || !state.errors.isEmpty { rootErrors = state.errors }
         let reset = rootRevision.reset != state.revision.reset || !state.value.isAvailable
         if state.revision != rootRevision || reset { lookups.removeAll() }
         rootRevision = state.revision
@@ -214,8 +213,7 @@ public extension Input where Value: Collection {
     ) -> Input<ResolvedSnapshot<Value, ID, Related>> {
         let relationship = RelationshipInput(root: self, key: key, resolve: resolve)
         return Input<ResolvedSnapshot<Value, ID, Related>>(
-            readValue: relationship.readValue,
-            errors: relationship.errors,
+            read: relationship.read,
             loadSource: SourceLoad(relationship, perform: relationship.load)
         )
     }

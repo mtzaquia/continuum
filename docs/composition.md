@@ -18,7 +18,7 @@ let overview = Composition {
 
 | Input | Behavior |
 | --- | --- |
-| `Input(source)` | Observe an `UpdateSource` and forward composition load requests to it. |
+| `Input(source)` | Observe a `Source` and forward composition load requests to it. |
 | `Input(source, loads: false)` | Observe a source without loading it through this input. |
 | `Input { expression }` | Read an always-available value and track the observable properties it reads. |
 | `.optional()` | Supply the available value, or `nil` when the input is unavailable. Any input error still contributes to `Composition.error`. |
@@ -109,36 +109,32 @@ The resolver keeps results in this input. Reading `authors` inside the closure n
 
 ## Observe an external source
 
-`UpdateSource<Snapshot>` is the public input contract behind `Input(source)`. Apps and libraries can conform a main-actor observable class with a `Sendable` snapshot. Implement `loadForComposition(using:)` to respond to composition loads using the sources available to that input. Its default is a no-op for external sources that only publish updates. The source owns its fetch, reset, and subscription behavior.
+Use `Input { session.user }` to read a plain observable expression. Use `Input(update:)` when the input can be unavailable or carry an error. Add a `load:` closure to participate in composition loads.
 
 ```swift
 import Continuum
 import Observation
 
-@MainActor
-@Observable
-final class UnreadCountSource: UpdateSource {
-  var value: Availability<Int> { current.value }
-  var error: (any Error)? { current.error }
-
-  private var current = Update<Int>(value: .unavailable)
-  private let fetch: @MainActor (CompositionLoadPolicy) async -> Update<Int>
-
-  init(fetch: @escaping @MainActor (CompositionLoadPolicy) async -> Update<Int>) {
-    self.fetch = fetch
-  }
-
-  func loadForComposition(using policy: CompositionLoadPolicy) async {
-    let update = await fetch(policy)
-    guard !Task.isCancelled else { return }
-    current = update
-  }
+@MainActor @Observable
+final class UnreadCount {
+  var current = Update<Int>(value: .unavailable)
 }
 
 @MainActor
-func makeBadge(from unreadCount: UnreadCountSource) -> Composition<String> {
-  Composition { Input(unreadCount) } transform: { String($0) }
+func makeBadge(
+  from count: UnreadCount,
+  fetch: @escaping @MainActor (CompositionLoadPolicy) async -> Update<Int>
+) -> Composition<String> {
+  Composition {
+    Input(id: count, update: { count.current }) { policy in
+      let result = await fetch(policy)
+      guard !Task.isCancelled else { return }
+      count.current = result
+    }
+  } transform: { String($0) }
 }
 ```
 
-Custom sources provide both `value` and `error`. This example stores an `Update` privately. Sources that store the two properties separately can expose them directly. A source that never fails can return `nil` for `error`. On reset, publish `.unavailable` with no error.
+Read observable properties inside `update:`. An unavailable value with no error signals a reset. The external object owns its loading and subscriptions.
+
+Pass the same object as `id:` to share one load across branches of a composition. Only one of those closures runs, so use a separate identity for each independent request. Without an ID, each separately constructed input loads independently.

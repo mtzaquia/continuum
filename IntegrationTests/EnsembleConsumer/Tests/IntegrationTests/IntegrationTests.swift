@@ -4,10 +4,8 @@ import Observation
 import Testing
 
 @MainActor @Observable
-final class Source: UpdateSource {
+final class External {
     var update: Update<Int> = .init(value: .unavailable)
-    var value: Availability<Int> { update.value }
-    var error: (any Error)? { update.error }
 }
 
 enum Failure: Error { case test, edit }
@@ -92,11 +90,11 @@ struct IntegrationTests {
             remote: .snapshot { throw Failure.test }
         )
         await bucket.load()
-        let sibling = Source()
+        let sibling = External()
         sibling.update = .init(value: .available(1))
         let composition = Composition {
             Input(bucket)
-            Input(sibling)
+            Input(update: { sibling.update })
         } transform: { $0 + $1 }
         let model = Consumer(composition) { await composition.load(using: .remoteWhenAvailable) }
         let data = model.data
@@ -159,11 +157,11 @@ struct IntegrationTests {
     }
 
     @MainActor @Test func bindingResetFailureAndRetry() async {
-        let a = Source()
-        let b = Source()
+        let a = External()
+        let b = External()
         let inner = Composition {
-            Input(a)
-            Input(b)
+            Input(update: { a.update })
+            Input(update: { b.update })
         } transform: { $0 + $1 }
         let middle = Composition {
             Input(inner)

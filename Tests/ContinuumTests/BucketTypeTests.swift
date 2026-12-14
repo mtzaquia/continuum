@@ -4,6 +4,38 @@ import Testing
 
 @Suite("Bucket types")
 struct BucketTypeTests {
+    @Test("Views can use the same source for editable buckets and composed results")
+    func sourceCapabilities() async throws {
+        typealias Cards = IdentifiedArrayOf<Card>
+        let bucket = Bucket(
+            Cards.self,
+            remote: .initial {
+                Page(value: [Card(id: 1, code: "a")], next: 2)
+            } next: { id in
+                Page(value: [Card(id: id, code: "b")], next: nil)
+            },
+            mutate: { (cards: Cards) in .update { _ in .available(cards) } }
+        )
+        let pages: any PaginatedSource<Cards> = bucket
+        let child = Composition { Input(pages) } transform: { $0 }
+        let sources: [any Source<Cards>] = [pages, child]
+        for source in sources {
+            await source.load()
+            #expect(source.isLoaded)
+            #expect(!source.isLoading)
+            #expect(source.error == nil)
+            #expect(source[1].map(\.code) == .available("a"))
+            for try await update in source {
+                #expect(try update.value.get().ids == [1])
+                break
+            }
+        }
+        try await pages.loadNext()
+        #expect(!pages.pagination.hasNextPage)
+        #expect(pages[2].map(\.code) == .available("b"))
+    }
+
+
     @Test("Getting an available nil succeeds, while getting an unavailable value throws")
     func availabilityGet() throws {
         #expect(try Availability.available(1).get() == 1)

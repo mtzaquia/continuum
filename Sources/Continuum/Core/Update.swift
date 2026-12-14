@@ -85,32 +85,45 @@ nonisolated public struct Update<Snapshot: Sendable>: Sendable {
     var isIdle: Bool { !value.isAvailable && error == nil }
 }
 
-/// The public observation and loading contract for inputs to a composition.
+/// A loadable snapshot observed directly or as a sequence of paired updates.
 ///
-/// Buckets and compositions conform to this protocol. Apps and libraries can
-/// pass their own observable sources to ``Input``. Each source owns its loading,
-/// reset, and subscription lifecycle.
+/// Use `any Source<Profile>` to accept a bucket or composition without specifying
+/// its storage or mutation types. Iteration through an existential uses
+/// `for try await`. Load failures appear in ``error`` and in the update.
 @MainActor
-public protocol UpdateSource<Snapshot>: AnyObject, Observable {
-    /// The value published when the source succeeds.
+public protocol Source<Snapshot>: AnyObject, Observable, AsyncSequence
+where AsyncIterator == AsyncStream<Update<Snapshot>>.Iterator {
+    /// The payload of an available snapshot.
     associatedtype Snapshot: Sendable
 
-    /// The current snapshot, or `.unavailable` when no value is established.
+    /// The current snapshot, or `.unavailable` before a value is established.
     var value: Availability<Snapshot> { get }
 
     /// The current failure, which can coexist with an available snapshot.
     var error: (any Error)? { get }
 
-    /// Loads or refreshes the source as an input to a composition.
-    ///
-    /// The default for external sources is a no-op. Implement this method to
-    /// participate in composition loads. Honor the policy using the sources
-    /// available to this input. Report failures through ``error``.
-    func loadForComposition(using policy: CompositionLoadPolicy) async
+    /// Whether a full load is in progress, excluding subsequent pages.
+    var isLoading: Bool { get }
+
+    /// Loads using automatic source selection and reports failures through ``error``.
+    func load() async
 }
 
-public extension UpdateSource {
-    func loadForComposition(using policy: CompositionLoadPolicy) async {}
+public extension Source {
+    /// Whether a snapshot is available, including an empty collection or optional `nil`.
+    var isLoaded: Bool { value.isAvailable }
+}
+
+/// A source that can continue loading its collection in forward order.
+@MainActor
+public protocol PaginatedSource<Snapshot>: Source {
+    /// The current cursor availability and next-page progress.
+    var pagination: PaginationState { get }
+
+    /// Loads the next page, leaving the snapshot error unchanged.
+    ///
+    /// - Throws: A missing initial page, cancellation, or a page fetch or write failure.
+    func loadNext() async throws
 }
 
 // Preserve resets and successful snapshot refreshes across coalesced observations.
@@ -121,7 +134,8 @@ struct InputRevision: Equatable, Sendable {
 }
 
 @MainActor
-protocol CompositionRevisionSource: AnyObject {
+protocol CompositionSource: AnyObject {
+    func load(in context: SourceLoadContext) async
     var inputRevision: InputRevision { get }
 }
 
@@ -133,8 +147,8 @@ final class UpdateSubscribers<Snapshot: Sendable> {
     private var lastReset: UInt = 0
     private var wasIdle = true
 
-    nonisolated func makeIterator<Source: UpdateSource<Snapshot> & CompositionRevisionSource & Sendable>(
-        for source: Source, observing: Bool = false
+    nonisolated func makeIterator<S: Source<Snapshot> & CompositionSource & Sendable>(
+        for source: S, observing: Bool = false
     ) -> AsyncStream<Update<Snapshot>>.Iterator {
         let id = UUID()
         let (stream, continuation) = AsyncStream<Update<Snapshot>>.makeStream()
@@ -164,7 +178,7 @@ final class UpdateSubscribers<Snapshot: Sendable> {
 
     // Buckets expose their state through Observation. Compositions already
     // evaluate on change and publish directly so no evaluated result is lost.
-    private func observe<Source: UpdateSource<Snapshot> & CompositionRevisionSource & Sendable>(_ source: Source) {
+    private func observe<S: Source<Snapshot> & CompositionSource & Sendable>(_ source: S) {
         let observation = self.observation ?? ObservationSubscription()
         self.observation = observation
         let (update, reset) = observation.track {

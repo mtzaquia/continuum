@@ -196,13 +196,6 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
         localRead != nil || remoteLoad?.request == .snapshot
     }
 
-    /// Whether the bucket has established a complete snapshot.
-    ///
-    /// A successful empty indexed snapshot sets this property to `true`.
-    public var isLoaded: Bool {
-        value.isAvailable
-    }
-
     /// The latest snapshot load failure, including persistence errors.
     ///
     /// Publishing a local hit clears a local read error and preserves a remote
@@ -245,9 +238,8 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
         await loadSnapshot(using: .automatic)
     }
 
-    /// Loads the snapshot with the policy selected by a composition.
-    public func loadForComposition(using policy: CompositionLoadPolicy) async {
-        let policy: LoadPolicy = switch policy {
+    func load(in context: SourceLoadContext) async {
+        let policy: LoadPolicy = switch context.policy {
         case .automatic: .automatic
         case .local: .local
         case .remoteWhenAvailable: hasRemoteSource ? .remote : .local
@@ -319,7 +311,8 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
 
 // MARK: - Source capabilities
 
-extension Bucket: UpdateSource, CompositionRevisionSource {}
+extension Bucket: Source, CompositionSource {}
+extension Bucket: PaginatedSource where Remote == RemoteKind.Paginated {}
 
 public extension Bucket where Remote == RemoteKind.None {
     /// Loads the snapshot from memory or local storage.

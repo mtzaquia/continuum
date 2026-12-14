@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Accept buckets and compositions through `Source<Snapshot>` and use `PaginatedSource<Snapshot>` for forward paging. Indexed lookup works on either protocol. Replace external `UpdateSource` conformances and `loadForComposition(using:)` with [input closures](docs/composition.md#observe-an-external-source).
+
 - Replace `source.latest.value` and `source.latest.error` with `source.value` and `source.error` on buckets and compositions. Custom `UpdateSource` types must provide both properties. Async iteration still emits `Update` with both fields. [Custom sources](docs/composition.md#observe-an-external-source)
 - Remove `try` from `await bucket.load()` and `await bucket.load(using:)`. Move snapshot failure handling from `catch` to `bucket.error`. Check `Task.isCancelled` before follow-up work that should stop on cancellation. [Loading snapshots](docs/loading.md)
 - Keep `try await bucket.loadNext()`. Handle page fetch and write failures at the call site. A failed page keeps its cursor for retry, and a successful page preserves any earlier snapshot error. Calling before the first remote page is established still throws `ContinuumError.initialPageNotLoaded`. [Pagination](docs/pagination.md)

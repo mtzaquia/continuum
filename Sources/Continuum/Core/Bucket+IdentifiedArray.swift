@@ -23,7 +23,7 @@
 @_exported import struct IdentifiedCollections.IdentifiedArray
 @_exported import typealias IdentifiedCollections.IdentifiedArrayOf
 
-public extension Bucket {
+public extension Source {
     /// Returns the published item for an ID, or `.unavailable` without starting a load.
     ///
     /// The current snapshot supplies the ID key path. Use the same ID property

@@ -29,4 +29,10 @@ public struct PaginationState: Sendable {
 
     /// Whether the last committed page supplied a next cursor.
     public let hasNextPage: Bool
+
+    /// Creates a navigation state for a custom paginated source.
+    public init(isLoadingNextPage: Bool, hasNextPage: Bool) {
+        self.isLoadingNextPage = isLoadingNextPage
+        self.hasNextPage = hasNextPage
+    }
 }
