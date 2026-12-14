@@ -1,6 +1,6 @@
 # Migrate from 3.0.0-beta.3 to beta.4
 
-Pin `3.0.0-beta.4` and keep `import Continuum`. Start with load calls and store closures. The compiler can infer most bucket types. If you also plan to move past beta.4, continue with [independent capabilities](migrating-from-beta-4.md).
+Pin `3.0.0-beta.4` and keep `import Continuum`. Start with load calls and store closures. The compiler can infer most bucket types.
 
 ## Separate snapshot and page failures
 
@@ -30,8 +30,10 @@ A paginated store now receives `PaginatedLocalWrite<Snapshot>`. Keep `.initialPa
 
 If a cache should still evict on both requests, handle them in the same switch case. [Custom page store](pagination.md#store-pages-yourself) · [Snapshot store](persistence.md#return-the-stored-snapshot)
 
-## Adapt external inputs
+## Choose the capabilities a caller needs
 
-Use `any Source<Snapshot>` for a view that loads a bucket or composition, and `any PaginatedSource<Snapshot>` when it also needs pages. Iteration through an existential uses `for try await`.
+Use `any Source<Snapshot>` for a view that loads a bucket or composition. Iteration through an existential uses `for try await`. Add `& Paginating` for forward paging or `& Mutating<PostEdit>` to submit edits. A caller that only requests a remote refresh can take `any RemoteLoading` alone. [Combine capabilities](loading.md#combine-capabilities)
+
+## Adapt external inputs
 
 For an external `UpdateSource` used only by a composition, remove the conformance and supply `Input(update:)`. Move the work in `loadForComposition(using:)` into the input’s `load:` closure. Pass `id:` to share the load across branches. A custom `Source` passed directly receives plain `load()` for every policy. [Forward the policy explicitly](composition.md#forward-a-policy-to-a-custom-source).

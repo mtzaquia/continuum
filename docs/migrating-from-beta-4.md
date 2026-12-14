@@ -1,10 +1,15 @@
-# Migrate from 3.0.0-beta.4 to independent capabilities
+# Check an existing 3.0.0-beta.4 installation
 
-This checkout replaces `PaginatedSource`. If your app uses only concrete buckets, compositions or `Source`, you can keep those declarations. Bucket construction, loading policies and error handling are unchanged.
+The `v3.0.0-beta.4` tag moved. If you already installed beta.4, check Continuum’s `state.revision` in `Package.resolved`. The version number alone cannot distinguish the two APIs.
 
-## Replace paginated source declarations
+- [`45dc1b8`](https://github.com/mtzaquia/continuum/commit/45dc1b88fd7b41a06645a3dc7320cfe09f615056) was the original beta.4. It used `PaginatedSource`.
+- [`298c587`](https://github.com/mtzaquia/continuum/commit/298c587d86d22e8aaf9dfc4f6cb7faca644142cd) introduced independent capabilities. The [current beta.4 tag](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.4#readme) includes that API and updated documentation.
 
-| Beta.4 | This checkout |
+## Update paginated source declarations
+
+When moving from the original revision, change declarations that mention `PaginatedSource`. Bucket construction, loading policies and error handling are unchanged.
+
+| Original beta.4 | Current beta.4 |
 | --- | --- |
 | `any PaginatedSource<Posts>` | `any Source<Posts> & Paginating` |
 | `S: PaginatedSource<Posts>` | `S: Source<Posts> & Paginating` |

@@ -1,18 +1,14 @@
 # Changelog
 
-## Unreleased
-
-- Replace `any PaginatedSource<Posts>` with `any Source<Posts> & Paginating`. Use `any Paginating` alone when only `pagination` and `loadNext()` are needed. [Migrate from beta.4](docs/migrating-from-beta-4.md)
-- Combine `LocalLoading` or `RemoteLoading` with `Mutating<Operation>` and `Source<Snapshot>` as needed. [Choose capabilities](docs/loading.md#combine-capabilities)
-- Declare a [partition factory](docs/partitioning.md#annotate-a-partition) with an existential result such as `Partitioned<Account.ID, any Source<Posts> & RemoteLoading>`. Existing concrete partitions keep their inferred types.
-
 ## 3.0.0-beta.4
 
-Continuum 3.0 lets a screen load a bucket or composition through the same interface and page through a local database or a remote feed.
+Continuum 3.0 lets each caller choose which operations it needs, from a refresh action to a feed that displays, edits and pages through posts.
 
 ### Added
 
-- Accept `any Source<Profile>` for observation and automatic loading. Use `any PaginatedSource<Posts>` when the screen also needs forward navigation. [Choosing a source](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/loading.md#accept-a-bucket-or-composition)
+- Accept `any Source<Profile>` to observe and load a bucket or composition. A feed can take `any Source<Posts> & Paginating` to display posts and load the next page. [Choosing a source](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/loading.md#accept-a-bucket-or-composition)
+- Request explicit loads through `LocalLoading` for local-only buckets or `RemoteLoading` for remote-backed buckets. Submit typed edits through `Mutating<PostEdit>`. Use these capabilities independently or combine them with `&`. [Combine capabilities](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/loading.md#combine-capabilities)
+- Expose one feed per account as `Partitioned<Account.ID, any Source<Posts> & RemoteLoading>`. The factory creates a bucket on first access and reuses it for the same key. [Partitioned storage](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/partitioning.md#annotate-a-partition)
 - Read a database one page at a time with `local: .initial { … } next: { … }`. The bucket accumulates rows in memory. An explicit local load restarts at page one. Reset leaves the database intact. [Local pagination](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/pagination.md#read-pages-from-a-database)
 - Use `load(using: .local)` to read external changes from storage. A remote-backed bucket can show a cache hit while its refresh runs. [Load policies](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/loading.md#select-a-load-policy)
 
@@ -34,8 +30,8 @@ Continuum 3.0 lets a screen load a bucket or composition through the same interf
 
 - Pin `3.0.0-beta.4` in Swift Package Manager. Replace key-based builders with `Bucket(Profile.self, remote: .snapshot { … })` or `Bucket(IdentifiedArrayOf<Post>.self, …)`. Replace `PartitionedBucket` with `Partitioned { key in … }`. [Quick start](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/README.md#five-minute-start)
 - Combine local storage into `.read { … } write: { … }`. Handle `.replace` and `.reset` in snapshot stores. Paginated stores also receive `.initialPage` and `.nextPage`. Return the committed availability after each write.
-- Replace `.cached` with `.automatic`. To validate on every automatic load, set `staleAfter: .zero` on the remote. Use `.remote` to skip the cache read. Replace `latest` with `value` and `error`.
-- Use `Page(value:next:)` and `.initial { … } next: { cursor in … }`. Read `pagination.hasNextPage` and `pagination.isLoadingNextPage`. Catch failures from `try await bucket.loadNext()` at the call site. Retry explicitly using the retained cursor.
+- Replace `.cached` with `.automatic`. If you used `.cachedThenRemote` to validate on every load, set `staleAfter: .zero` on the remote. Use `.remote` to skip the cache read. After `await bucket.load()`, read `bucket.value` and `bucket.error` separately. These properties also replace `latest`.
+- Use `Page(value:next:)` and `.initial { … } next: { cursor in … }`. Read `pagination.hasNextPage` and `pagination.isLoadingNextPage`. After `try await bucket.loadNext()`, read the updated snapshot from `bucket.value`. Catch page failures at the call site and retry with the retained cursor.
 - Move entry fetching into a service or `Input(posts).resolving(\.authorID) { id in … }`. Use `posts[id]` for a published lookup. [Relationships](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/composition.md#resolve-related-entries)
 - Replace `Mutate` and direct mutation closures with a typed `mutate:` handler returning one `MutationPlan`. Submit operations with `try await bucket.mutate(operation)`. [Typed edits](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/remote-mutations.md)
 - Adapt external `UpdateSource` implementations with `Input(id:update:load:)` to receive the requested policy. A custom `Source` passed directly receives plain `load()` for every policy. [Policy forwarding](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/composition.md#forward-a-policy-to-a-custom-source)

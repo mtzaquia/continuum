@@ -6,8 +6,7 @@
 
 Check the app’s `Package.resolved` or local package path before suggesting code.
 
-- This checkout includes [unreleased capabilities](CHANGELOG.md#unreleased). [Migrate from beta.4](docs/migrating-from-beta-4.md) by replacing `any PaginatedSource<Posts>` with `any Source<Posts> & Paginating`.
-- [Beta.4](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/llms.txt) uses `PaginatedSource<Snapshot>`. Keep concrete buckets for explicit policies, edits and reset on that version.
+- This file describes [3.0.0-beta.4](CHANGELOG.md#300-beta4). Use `any Source<Posts> & Paginating` for a feed. The beta.4 tag moved, so [check the resolved revision](docs/migrating-from-beta-4.md) if the app still sees `PaginatedSource`.
 - Bucket loads throw in [beta.3](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme). See [beta.3 to beta.4](docs/migrating-from-beta-3.md). For [2.1.0](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme), use the examples at that tag.
 
 ## Build a feature
