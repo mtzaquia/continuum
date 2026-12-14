@@ -24,7 +24,7 @@ import Foundation
 
 /// A configuration, loading prerequisite, or source contract error.
 public enum ContinuumError: LocalizedError, Sendable {
-    /// The local store reported absence after a replacement or a value after a clear.
+    /// The local store returned a different availability than the write required.
     case inconsistentStoredAvailability(namespace: String)
 
     /// The paginated bucket has not loaded its initial remote page.

@@ -513,7 +513,7 @@ struct BucketTests {
         }
         #expect(
             await writes.snapshots
-                == [[Label(id: 1, text: "draft")], nil]
+                == [[Label(id: 1, text: "draft")], [], nil]
         )
         #expect(labels.isLoaded == false)
         #expect(labels.value == .unavailable)
@@ -827,7 +827,7 @@ struct BucketTests {
     func cancelledLocalRead() async {
         let bucket = Bucket(
             Int.self,
-            local: .read { throw CancellationError() } write: { $0 },
+            local: .read { throw CancellationError() } write: { $0.cacheValue },
             remote: .snapshot {
                 Issue.record("A cancelled read is not a cache miss")
                 return 1
@@ -1725,7 +1725,7 @@ struct BucketTests {
                     let merged = prior + page
                     await writes.record(merged)
                     return .available(merged)
-                case .replace, .clear:
+                case .replace, .reset:
                     Issue.record("A rejected write must not trigger another write")
                     return .unavailable
                 }

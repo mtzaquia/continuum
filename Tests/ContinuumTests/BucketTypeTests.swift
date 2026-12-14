@@ -394,7 +394,7 @@ extension BucketTypeTests {
                 for await posts in reads.stream { return .available(posts) }
                 return .unavailable
             } write: { proposed in
-                #expect((try? proposed.get())?[id: 1] == post)
+                #expect((try? proposed.cacheValue.get())?[id: 1] == post)
                 return .available(byAuthor)
             },
             remote: .snapshot { Posts(uniqueElements: [post]) },

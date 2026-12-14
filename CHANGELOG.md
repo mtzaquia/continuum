@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Switch on `LocalWrite` in snapshot stores and `PaginatedLocalWrite` in paginated stores. `.replace(.unavailable)` removes data. A `.reset` request lets the store retain or clear data and must return `.unavailable`. [Persistence](docs/persistence.md)
+
 - Accept buckets and compositions through `Source<Snapshot>` and use `PaginatedSource<Snapshot>` for forward paging. Indexed lookup works on either protocol. Replace external `UpdateSource` conformances and `loadForComposition(using:)` with [input closures](docs/composition.md#observe-an-external-source).
 
 - Replace `source.latest.value` and `source.latest.error` with `source.value` and `source.error` on buckets and compositions. Custom `UpdateSource` types must provide both properties. Async iteration still emits `Update` with both fields. [Custom sources](docs/composition.md#observe-an-external-source)

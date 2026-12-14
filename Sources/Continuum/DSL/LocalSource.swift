@@ -31,7 +31,7 @@
 public struct LocalSource<Snapshot: Sendable>: Sendable {
     struct Access: Sendable {
         let read: @Sendable () async throws -> Availability<Snapshot>
-        let write: @Sendable (LocalWrite<Snapshot>) async throws -> Availability<Snapshot>
+        let write: @Sendable (PaginatedLocalWrite<Snapshot>) async throws -> Availability<Snapshot>
     }
 
     let access: Access?
@@ -67,13 +67,19 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
     ///
     /// - Parameters:
     ///   - operation: Reads the currently stored snapshot.
-    ///   - write: Replaces the snapshot and returns the stored value. A clear
-    ///     must return `.unavailable`. All other writes must return `.available`.
+    ///   - write: Return the stored snapshot with the requested availability.
+    ///     For `.reset`, choose whether to discard stored data and return `.unavailable`.
     public static func read(
         _ operation: @escaping @Sendable () async throws -> Availability<Snapshot>,
-        write: @escaping @Sendable (Availability<Snapshot>) async throws -> Availability<Snapshot>
+        write: @escaping @Sendable (LocalWrite<Snapshot>) async throws -> Availability<Snapshot>
     ) -> Self {
-        Self(access: Access(read: operation) { try await write($0.payload) })
+        Self(access: Access(read: operation) { request in
+            switch request {
+            case .reset: try await write(.reset)
+            case .replace(let value): try await write(.replace(value))
+            case .initialPage, .nextPage: preconditionFailure("A snapshot store cannot receive pages.")
+            }
+        })
     }
 
     /// Uses each bucket’s published snapshot as its local store.
@@ -92,28 +98,30 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
     }
 }
 
-/// A write to a paginated local source. Remote payloads contain just one page.
+/// A storage request for a whole snapshot.
 nonisolated public enum LocalWrite<Snapshot: Sendable>: Sendable {
-    /// The first page of a new remote load, including a refresh.
+    /// Store the supplied value or remove it for `.unavailable`.
+    case replace(Availability<Snapshot>)
+    /// Reset the bucket. The store can retain or clear its data. Return `.unavailable`.
+    case reset
+}
+
+/// A storage request for a snapshot that also accepts incoming pages.
+nonisolated public enum PaginatedLocalWrite<Snapshot: Sendable>: Sendable {
+    /// Store a complete replacement or remove it for `.unavailable`.
+    case replace(Availability<Snapshot>)
+    /// Reset the bucket. The store can retain or clear its data. Return `.unavailable`.
+    case reset
+    /// The first page of a new load, including a refresh.
     case initialPage(Snapshot)
     /// The incoming page for the current cursor.
     case nextPage(Snapshot)
-    /// A complete snapshot from a mutation or rollback.
-    case replace(Snapshot)
-    /// A reset, mutation or rollback that removes the snapshot.
-    case clear
-
-    init(_ snapshot: Availability<Snapshot>) {
-        switch snapshot {
-        case .available(let value): self = .replace(value)
-        case .unavailable: self = .clear
-        }
-    }
 
     var payload: Availability<Snapshot> {
         switch self {
-        case .initialPage(let value), .nextPage(let value), .replace(let value): .available(value)
-        case .clear: .unavailable
+        case .replace(let snapshot): snapshot
+        case .reset: .unavailable
+        case .initialPage(let page), .nextPage(let page): .available(page)
         }
     }
 }
@@ -130,11 +138,12 @@ public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
     /// - Parameters:
     ///   - operation: Reads the complete stored snapshot.
     ///   - write: Applies a write and returns the complete committed snapshot.
-    ///     A clear must return `.unavailable`. All other writes must return
-    ///     `.available`. A thrown error must leave storage unchanged.
+    ///     Pages must return an available snapshot. Replacements preserve availability.
+    ///     Return `.unavailable` for `.reset` even if the store keeps its data.
+    ///     A thrown error must leave storage unchanged.
     public static func read(
         _ operation: @escaping @Sendable () async throws -> Availability<Snapshot>,
-        write: @escaping @Sendable (LocalWrite<Snapshot>) async throws -> Availability<Snapshot>
+        write: @escaping @Sendable (PaginatedLocalWrite<Snapshot>) async throws -> Availability<Snapshot>
     ) -> Self {
         let access = LocalSource<Snapshot>.Access(read: operation, write: write)
         return Self(base: LocalSource(access: access))

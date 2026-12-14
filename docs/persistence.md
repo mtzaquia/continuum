@@ -2,7 +2,7 @@
 
 The local source determines the committed snapshot. A remote source supplies new data and, for paginated loads, the cursors. The bucket publishes the result of the local write. For example, if the store sorts a page, the next page builds on that sorted collection.
 
-Omit `local:` to use each bucket’s published snapshot as its in-memory store. For custom storage, use `local: .read { … } write: { … }`. Swift infers the write argument from the remote. A snapshot or local-only bucket supplies `Availability<Snapshot>`. A [paginated bucket](pagination.md#store-pages-yourself) supplies `LocalWrite<Snapshot>`. For nested pagination in memory, select the collection with `.inMemory(appending:)`.
+Omit `local:` to use each bucket’s published snapshot as its in-memory store. For custom storage, use `local: .read { … } write: { … }`. Swift infers the write argument from the remote. A snapshot store receives `LocalWrite<Snapshot>`. A [paginated store](pagination.md#store-pages-yourself) receives `PaginatedLocalWrite<Snapshot>`. For nested pagination in memory, select the collection with `.inMemory(appending:)`.
 
 `LocalSource.inMemory(initialValue: .available(value))` publishes the seed at construction. An omitted seed leaves the bucket unavailable. Reset clears the seed along with later writes.
 
@@ -20,12 +20,15 @@ let posts = Bucket(
       return .available(IdentifiedArrayOf(uniqueElements: posts))
     }
     return .unavailable
-  } write: { snapshot in
-    switch snapshot {
-    case .available(let posts):
+  } write: { request in
+    switch request {
+    case .replace(.available(let posts)):
       let stored = try await database.replaceAndFetchPosts(posts.elements)
       return .available(IdentifiedArrayOf(uniqueElements: stored))
-    case .unavailable:
+    case .reset:
+      // Keep the database rows for the next read.
+      return .unavailable
+    case .replace(.unavailable):
       try await database.clearPosts()
       return .unavailable
     }
@@ -34,18 +37,22 @@ let posts = Bucket(
 )
 ```
 
-Every `write:` closure returns the committed snapshot. If the store saves its input unchanged, return the input after the write succeeds.
+A cache might evict its data on reset. If it saves a replacement unchanged, return the supplied availability after saving.
 
 ```swift
 let local = LocalSource<IdentifiedArrayOf<Post>>.read {
   try await cache.load()
-} write: { snapshot in
+} write: { request in
+  let snapshot: Availability<IdentifiedArrayOf<Post>> = switch request {
+  case .reset: .unavailable
+  case .replace(let value): value
+  }
   try await cache.save(snapshot)
   return snapshot
 }
 ```
 
-Use `.unavailable` for absence and `.available([])` for a stored empty collection, including when a filter removes every item. With an optional payload, `.available(nil)` is a stored value. A replacement must return an available snapshot and a clear must return `.unavailable`. A mismatch raises `ContinuumError.inconsistentStoredAvailability`. Use the same [ID key path](loading.md#read-indexed-items) when reading and returning an identified collection.
+Use `.unavailable` for absence and `.available([])` for a stored empty collection, including when a filter removes every item. With an optional payload, `.available(nil)` is a stored value. Return the same availability that `.replace` requested. A `.reset` must return `.unavailable` even when the next read will find retained data. A mismatch raises `ContinuumError.inconsistentStoredAvailability`. Use the same [ID key path](loading.md#read-indexed-items) when reading and returning an identified collection.
 
 ## Know when writes happen
 
@@ -58,7 +65,7 @@ In memory, publishing a snapshot completes the write. The following order applie
 | Optimistic edit | Show the edit immediately, then adopt the stored result before calling the endpoint. A failed write throws before the endpoint starts. |
 | Mutation acknowledgment | Keep the stored result of the optimistic edit. |
 | Confirmed mutation edit | Show the server confirmation while writing it, then adopt the stored result. If the write fails while the mutation owns the snapshot, return `.completedWithPersistenceFailure(error)`. |
-| `reset()` | Clear the publication and pagination, then persist `.unavailable` or `.clear` for paginated storage. |
+| `reset()` | Clear the publication and pagination, restore any persisted unconfirmed edit to its previous value, then send `.reset`. |
 
 If a write fails, Continuum does not issue a compensating write for that failure. It restores the prior publication for unconfirmed edits and resets. A previously successful write may still need undoing. For example, if the endpoint rejects a persisted optimistic edit, Continuum attempts to restore the earlier stored snapshot.
 

@@ -62,7 +62,7 @@ Nested arrays and identified arrays follow the same rules as top-level collectio
 
 ## Store pages yourself
 
-A custom store receives one `LocalWrite` at a time. Both page cases carry the raw page payload. Return the complete snapshot that a subsequent read would produce. For example, a database can upsert each new page and return the resulting rows in display order.
+A custom store receives one `PaginatedLocalWrite` at a time. Both page cases carry the raw page payload. Return the complete snapshot that a subsequent read would produce. For example, a database can upsert each new page and return the resulting rows in display order.
 
 ```swift
 let local = PaginatedLocalSource<IdentifiedArrayOf<Post>>.read {
@@ -70,20 +70,20 @@ let local = PaginatedLocalSource<IdentifiedArrayOf<Post>>.read {
   return .available(.init(uniqueElements: rows))
 } write: { change in
   switch change {
-  case .initialPage(let page), .replace(let page):
+  case .initialPage(let page), .replace(.available(let page)):
     let rows = try await database.replaceAndFetchPosts(page.elements)
     return .available(.init(uniqueElements: rows))
   case .nextPage(let page):
     let rows = try await database.upsertAndFetchPosts(page.elements)
     return .available(.init(uniqueElements: rows))
-  case .clear:
+  case .reset, .replace(.unavailable):
     try await database.clearPosts()
     return .unavailable
   }
 }
 ```
 
-Pass this source as `local: local` in the list example. Every full remote load sends `.initialPage`, including a refresh. Mutations and rollback send complete replacements or clears. A reset sends `.clear`. Keep each write atomic. [Local persistence](persistence.md)
+Pass this source as `local: local` in the list example. Every full remote load sends `.initialPage`, including a refresh. Mutations and rollback send `.replace` with the requested availability. A reset sends `.reset`. This cache deletes rows in both absence cases. An authoritative store can retain rows on reset. Keep each write atomic. [Local persistence](persistence.md)
 
 ## Start or restart navigation
 

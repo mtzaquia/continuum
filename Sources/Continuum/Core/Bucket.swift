@@ -277,13 +277,15 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
         }
     }
 
-    /// Clears the snapshot, load error, freshness,
-    /// pagination, and writable local data.
+    /// Clears the snapshot, load error, freshness and pagination.
+    ///
+    /// A custom store receives `.reset` and can retain or delete its data.
+    /// In-memory storage discards the snapshot, including any seed.
     ///
     /// Reset differs from an established empty indexed snapshot: reset makes
     /// ``isLoaded`` false, while a loaded `[]` is a known successful snapshot.
     /// Reset waits for any local commit, then revokes ownership from earlier
-    /// work and clears the publication before removing local data.
+    /// work and clears the publication before asking the store to reset.
     /// On failure or cancellation, reset restores the last
     /// committed publication and load error and attempts to restore the prior
     /// stored value. This excludes any interrupted optimistic edits.
@@ -296,14 +298,14 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Remote: Remot
         try await ContinuumLogContext.withOperation {
             supersedeSourceWork(replacement: BucketMutationKind.resetLocal.rawValue)
             // A second reset inherits the first reset's checkpoint until the
-            // clear commits. Never capture the temporary empty publication.
+            // reset commits. Never capture the temporary empty publication.
             let previous = mutations.rollback ?? RollbackPoint(publication: publication)
             mutations.cancelReset()
             mutations = Mutations(rollback: previous)
             publishMutation(.unavailable)
 
             try await runMutation(.resetLocal) { [self] queue in
-                try await clearStorage(restoring: previous, in: queue)
+                try await resetStorage(restoring: previous, in: queue)
             }
         }
     }
@@ -462,20 +464,22 @@ extension Bucket {
         }
     }
 
-    private func clearStorage(restoring previous: RollbackPoint, in queue: Mutations) async throws {
+    private func resetStorage(restoring previous: RollbackPoint, in queue: Mutations) async throws {
         var checkpoint = previous
         do {
             try Task.checkCancellation()
-            // An interrupted optimistic edit may already need undoing.
-            // Otherwise only a successful clear can need a storage rollback.
+            // A reset may retain data. Undo any interrupted optimistic write first.
             let stored: Availability<Snapshot>?
             if let original = checkpoint.storedValue {
+                try await persistence?.persist(.replace(original))
+                checkpoint.storedValue = nil
                 stored = original
+                try Task.checkCancellation()
             } else {
                 stored = try? await persistence?.read()
                 try Task.checkCancellation()
             }
-            try await persistence?.persist(.clear)
+            try await persistence?.persist(.reset)
             checkpoint.storedValue = stored
             try Task.checkCancellation()
             publication.hasUnpersistedConfirmation = false
@@ -550,7 +554,7 @@ extension Bucket {
         }
 
         if let persistence {
-            let committed = try await persistence.persist(LocalWrite(snapshot))
+            let committed = try await persistence.persist(.replace(snapshot))
             guard mutations === queue else { return }
             queue.rollback?.storedValue = storedBeforeEdit
             adoptStoredEdit(committed, proposed: snapshot)
@@ -588,7 +592,7 @@ extension Bucket {
     private func rollback(to previous: RollbackPoint) async {
         publish(previous.publication)
         if let stored = previous.storedValue {
-            _ = try? await persistence?.persist(LocalWrite(stored), rollback: true)
+            _ = try? await persistence?.persist(.replace(stored), rollback: true)
         }
     }
 
@@ -815,13 +819,14 @@ extension Bucket {
             return incoming
         }
         guard let base else {
-            let write: LocalWrite<Snapshot> = Self.isPaginated ? .initialPage(incoming) : .replace(incoming)
+            let write: PaginatedLocalWrite<Snapshot> = Self.isPaginated
+                ? .initialPage(incoming) : .replace(.available(incoming))
             return try await persistence.persist(write).get()
         }
         // A page is applied to storage. Bring it up to date first so merging
         // the page cannot undo a server-confirmed edit.
         if publication.hasUnpersistedConfirmation {
-            let committed = try await persistence.persist(.replace(base))
+            let committed = try await persistence.persist(.replace(.available(base)))
             adoptStoredEdit(committed, proposed: .available(base))
             publication.hasUnpersistedConfirmation = false
         }

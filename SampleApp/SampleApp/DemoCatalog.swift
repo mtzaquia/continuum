@@ -281,15 +281,15 @@ private actor DemoCache {
 
     func load() -> Availability<Products> { snapshot }
 
-    func persist(_ write: LocalWrite<Products>) throws -> Availability<Products> {
+    func persist(_ write: PaginatedLocalWrite<Products>) throws -> Availability<Products> {
         switch write {
-        case .initialPage(let products), .replace(let products):
+        case .initialPage(let products), .replace(.available(let products)):
             snapshot = .available(products)
         case .nextPage(let page):
             var products = try snapshot.get()
             for product in page { products.updateOrAppend(product) }
             snapshot = .available(products)
-        case .clear:
+        case .reset, .replace(.unavailable):
             snapshot = .unavailable
         }
         return snapshot

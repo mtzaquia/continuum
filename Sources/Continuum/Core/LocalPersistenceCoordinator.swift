@@ -25,7 +25,7 @@
 @MainActor
 final class LocalPersistenceCoordinator<Snapshot: Sendable> {
     private let readStored: @Sendable () async throws -> Availability<Snapshot>
-    private let writeStored: @Sendable (LocalWrite<Snapshot>) async throws -> Availability<Snapshot>
+    private let writeStored: @Sendable (PaginatedLocalWrite<Snapshot>) async throws -> Availability<Snapshot>
     private let logIdentity: BucketLogIdentity
     private var tail: Task<Void, Never>?
 
@@ -60,7 +60,7 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
 
     @discardableResult
     func persist(
-        _ proposal: LocalWrite<Snapshot>,
+        _ proposal: PaginatedLocalWrite<Snapshot>,
         rollback: Bool = false
     ) async throws -> Availability<Snapshot> {
         writes += 1

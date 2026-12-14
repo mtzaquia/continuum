@@ -7,7 +7,7 @@ struct OperationOrderingTests {
           arguments: [LoadPolicy.automatic, .local, .remote])
     func cancelledSnapshotCaller(policy: LoadPolicy) async {
         let source = OperationGate<Int>()
-        let local = LocalSource<Int>.read { .available(await source.wait()) } write: { $0 }
+        let local = LocalSource<Int>.read { .available(await source.wait()) } write: { $0.cacheValue }
 
         func checkCancellation(_ bucket: Bucket<Int, Never, RemoteKind.Snapshot>) async {
             let caller = Task { await bucket.load(using: policy) }
@@ -76,7 +76,8 @@ struct OperationOrderingTests {
         let (requests, requested) = AsyncStream<Void>.makeStream()
         let local = LocalSource<Int>.read {
             await Availability(fixture: disk.value)
-        } write: { snapshot in
+        } write: { request in
+            let snapshot = request.cacheValue
             await disk.write(try snapshot.get())
             try Task.checkCancellation()
             return snapshot
@@ -145,7 +146,7 @@ struct OperationOrderingTests {
         let bucket = Bucket(Int.self, local: .read {
             await Availability(fixture: disk.value)
         } write: { snapshot in
-            guard case .available(let proposed) = snapshot else { throw EditFailure.rejected }
+            guard case .replace(.available(let proposed)) = snapshot else { throw EditFailure.rejected }
             let stored = min(proposed, 1)
             await disk.write(stored)
             return .available(stored)
@@ -627,7 +628,7 @@ struct OperationOrderingTests {
             } write: { change in
                 switch change {
                 case .initialPage(let page): return .available(page)
-                case .clear: throw EditFailure.rejected
+                case .reset: throw EditFailure.rejected
                 case .nextPage, .replace:
                     Issue.record("A rejected clear should leave storage unchanged")
                     return .unavailable

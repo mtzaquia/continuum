@@ -16,7 +16,8 @@ extension LocalSource {
         return .read {
             if let stored = await store.written { return stored }
             return try await initial()
-        } write: { snapshot in
+        } write: { request in
+            let snapshot = request.cacheValue
             await store.write(snapshot)
             return snapshot
         }
@@ -30,13 +31,13 @@ extension LocalSource {
         .read { try await Availability(fixture: read()) } write: { change in
             let snapshot: Snapshot?
             switch change {
-            case .initialPage(let value), .replace(let value):
+            case .initialPage(let value), .replace(.available(let value)):
                 snapshot = value
             case .nextPage(let page):
                 var items = try await read() ?? page
                 for item in page { items.updateOrAppend(item) }
                 snapshot = items
-            case .clear:
+            case .reset, .replace(.unavailable):
                 snapshot = nil
             }
             try await write(snapshot)
@@ -49,7 +50,8 @@ extension LocalSource {
         _ read: @escaping @Sendable () async throws -> Snapshot?,
         write: @escaping @Sendable (Snapshot?) async throws -> Void
     ) -> Self {
-        .read { try await Availability(fixture: read()) } write: { snapshot in
+        .read { try await Availability(fixture: read()) } write: { request in
+            let snapshot = request.cacheValue
             switch snapshot {
             case .available(let value): try await write(.some(value))
             case .unavailable: try await write(nil)
@@ -75,4 +77,14 @@ extension Availability {
 
 nonisolated func indexedInts(_ values: [Int]) -> IdentifiedArray<Int, Int> {
     IdentifiedArray(values, id: \.self, uniquingIDsWith: { _, latest in latest })
+}
+
+extension LocalWrite {
+    /// Test caches evict the stored snapshot on reset.
+    nonisolated var cacheValue: Availability<Snapshot> {
+        switch self {
+        case .replace(let snapshot): snapshot
+        case .reset: .unavailable
+        }
+    }
 }

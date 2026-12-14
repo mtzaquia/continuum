@@ -3,12 +3,76 @@ import Testing
 
 @Suite("Local source", .timeLimit(.minutes(1)))
 struct LocalSourceTests {
+    @Test("An authoritative store distinguishes reset, removal and a stored nil")
+    func resetRetainingData() async throws {
+        let store = Store<Availability<Int?>>(.available(1))
+        let bucket = Bucket(
+            Int?.self,
+            local: .read { await store.value ?? .unavailable } write: { request in
+                switch request {
+                case .reset: return .unavailable
+                case .replace(let value):
+                    await store.write(value)
+                    return value
+                }
+            },
+            mutate: writeValue
+        )
+        await bucket.load()
+        try await bucket.mutate(.available(nil))
+        #expect(await store.value == .available(nil))
+        try await bucket.reset()
+        #expect(!bucket.isLoaded)
+        await bucket.load()
+        #expect(bucket.value == .available(nil))
+        try await bucket.mutate(.unavailable)
+        #expect(await store.value == .unavailable)
+        await bucket.load()
+        #expect(!bucket.isLoaded)
+    }
+
+    @Test("Reset restores unconfirmed writes before asking a store to retain data")
+    func retainCommittedValue() async throws {
+        let store = Store(1)
+        let endpoint = OperationGate<Void>()
+        let bucket = Bucket(
+            Int.self,
+            local: .read { await Availability(fixture: store.value) } write: { request in
+                switch request {
+                case .reset:
+                    #expect(await store.value == 1)
+                    return .unavailable
+                case .replace(let value):
+                    await store.write(try value.get())
+                    return value
+                }
+            },
+            mutate: { (value: Int) in
+                .update { _ in .available(value) } remote: {
+                    await endpoint.wait()
+                    return .acknowledged
+                }
+            }
+        )
+        await bucket.load()
+        let edit = Task { try await bucket.mutate(2) }
+        await endpoint.started()
+        #expect(await store.value == 2)
+        try await bucket.reset()
+        await endpoint.finish(())
+        _ = try await edit.value
+        await bucket.load()
+        #expect(bucket.value == .available(1))
+    }
+
+
     @Test("A forced load publishes the store result without a separate read")
     func committedRemoteSnapshot() async {
         let local = LocalSource<Int?>.read {
             Issue.record("A forced load should use the write result")
             return .unavailable
-        } write: { snapshot in
+        } write: { request in
+            let snapshot = request.cacheValue
             #expect(snapshot == .available(42))
             return .available(nil)
         }
@@ -34,7 +98,7 @@ struct LocalSourceTests {
                 case .nextPage(let page):
                     #expect(page.elements == [2, -2])
                     proposed = (await store.value ?? []) + page.elements
-                case .replace, .clear:
+                case .replace, .reset:
                     Issue.record("Expected a remote page")
                     return .unavailable
                 }
@@ -70,13 +134,13 @@ struct LocalSourceTests {
                 switch change {
                 case .initialPage(let page):
                     stored = page
-                case .replace(let value):
+                case .replace(.available(let value)):
                     guard await rejectReplacement.value == false else { throw Failure.rejected }
                     stored = value.sorted()
                 case .nextPage(let page):
                     guard await rejectPage.value == false else { throw Failure.rejected }
                     stored = (await store.value ?? []) + page
-                case .clear:
+                case .reset, .replace(.unavailable):
                     await store.write(nil)
                     return .unavailable
                 }
@@ -132,11 +196,14 @@ struct LocalSourceTests {
                 case .nextPage(let value):
                     log.yield("next")
                     stored = value
-                case .replace(let value):
+                case .replace(.available(let value)):
                     log.yield("replace")
                     stored = value
-                case .clear:
-                    log.yield("clear")
+                case .replace(.unavailable):
+                    Issue.record("Reset must have its own request")
+                    stored = nil
+                case .reset:
+                    log.yield("reset")
                     stored = nil
                 }
                 await store.write(stored)
@@ -159,7 +226,7 @@ struct LocalSourceTests {
         log.finish()
         var received: [String] = []
         for await entry in writes { received.append(entry) }
-        #expect(received == ["initial", "next", "replace", "initial", "clear"])
+        #expect(received == ["initial", "next", "replace", "initial", "reset"])
     }
 
     @Test("A single-page result commits as an initial page and exhausts navigation")
@@ -245,7 +312,8 @@ struct LocalSourceTests {
             Int.self,
             local: .read {
                 await Availability(fixture: store.value)
-            } write: { proposed in
+            } write: { request in
+                let proposed = request.cacheValue
                 let stored = proposed.map { min($0, 10) }
                 await store.write(try stored.get())
                 return stored
@@ -295,7 +363,8 @@ struct LocalSourceTests {
             IdentifiedArrayOf<Entry>.self,
             local: .read {
                 await Availability(fixture: store.value)
-            } write: { proposed in
+            } write: { request in
+                let proposed = request.cacheValue
                 let entries = try proposed.get()
                 let result = entries.first?.name == "pending" ? IdentifiedArrayOf<Entry>(uniqueElements: entries.prefix(1)) : entries
                 await store.write(result)
@@ -321,7 +390,8 @@ struct LocalSourceTests {
     func inconsistentWrite(clear: Bool) async throws {
         let bucket = Bucket(
             Int.self,
-            local: .read { .available(1) } write: { proposed in
+            local: .read { .available(1) } write: { request in
+                let proposed = request.cacheValue
                 if proposed == .unavailable { return .available(1) }
                 return proposed == .available(2) ? .unavailable : proposed
             },
@@ -741,7 +811,8 @@ struct LocalSourceTests {
             startRead.finish()
             for await _ in releaseRead {}
             return .available(1)
-        } write: { snapshot in
+        } write: { request in
+            let snapshot = request.cacheValue
             startWrite.finish()
             for await _ in releaseWrite {}
             return snapshot

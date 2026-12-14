@@ -1,6 +1,6 @@
 # Invalidate a snapshot
 
-Use `try await bucket.reset()` to discard the snapshot. Reset waits for any local commit, then publishes `.unavailable` with no error, clears freshness and the cursor, and supersedes older fetches before it clears storage. A custom store receives `.unavailable` for a snapshot source or `.clear` for a paginated source and returns `.unavailable`. A failed reset throws and restores the prior committed publication and load error. If it interrupted a persisted optimistic edit, Continuum also attempts to undo that edit in storage. [Operation ordering](operation-ordering.md)
+Use `try await bucket.reset()` to discard the snapshot. Reset waits for any local commit, then publishes `.unavailable` with no error, clears freshness and the cursor, and supersedes older fetches before asking storage to reset. In-memory storage drops the snapshot. A custom store receives `.reset` and returns `.unavailable` whether it keeps or removes the underlying data. A later load can read retained rows. A failed reset throws and restores the prior committed publication and load error. When reset interrupts a persisted optimistic edit, Continuum restores the prior stored value before sending `.reset`. [Operation ordering](operation-ordering.md)
 
 ## Observe application events
 
@@ -23,7 +23,7 @@ Each created bucket subscribes for its lifetime. A reset failure is logged and l
 
 For a session change that reuses a bucket, stop submitting old-session work and await `reset()` before exposing the next session. Event delivery is asynchronous.
 
-For a custom source, call `reset()` explicitly to clear storage. Use `load(using: .local)` to read updated local data on any bucket. A plain `load()` reuses a fresh publication.
+For a custom source, call `reset()` explicitly to request a reset. Use `load(using: .local)` to read updated local data on any bucket. A plain `load()` reuses a fresh publication.
 
 ## Understand observable resets
 
