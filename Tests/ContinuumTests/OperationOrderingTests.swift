@@ -9,7 +9,7 @@ struct OperationOrderingTests {
         let source = OperationGate<Int>()
         let local = LocalSource<Int>.read { .available(await source.wait()) } write: { $0.cacheValue }
 
-        func checkCancellation(_ bucket: Bucket<Int, Never, RemoteKind.Snapshot>) async {
+        func checkCancellation(_ bucket: Bucket<Int, Never, LoadingKind.Remote>) async {
             let caller = Task { await bucket.load(using: policy) }
             await source.started()
             caller.cancel()

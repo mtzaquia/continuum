@@ -1130,7 +1130,7 @@ struct CompositionTests {
 
     @Test("Releasing a direct iterator releases its retained bucket")
     func directIteratorLifetime() async {
-        var bucket: Bucket<Int, Never, RemoteKind.None>? = Bucket(Int.self, local: LocalSource.testStore { 1 })
+        var bucket: Bucket<Int, Never, LoadingKind.Local>? = Bucket(Int.self, local: LocalSource.testStore { 1 })
         await bucket?.load()
         weak var weakBucket = bucket
         var iterator = bucket?.makeAsyncIterator()

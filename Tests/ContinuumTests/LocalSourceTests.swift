@@ -67,7 +67,7 @@ struct LocalSourceTests {
 
 
     @Test("A forced load publishes the store result without a separate read")
-    func committedRemoteSnapshot() async {
+    func committedLoadedSnapshot() async {
         let local = LocalSource<Int?>.read {
             Issue.record("A forced load should use the write result")
             return .unavailable

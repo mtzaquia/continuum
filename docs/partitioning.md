@@ -29,6 +29,6 @@ typealias Posts = IdentifiedArrayOf<Post>
 
 @MainActor
 protocol PostRepository {
-  var postsByAccount: Partitioned<Account.ID, Bucket<Posts, Never, RemoteKind.Snapshot>> { get }
+  var postsByAccount: Partitioned<Account.ID, Bucket<Posts, Never, LoadingKind.Remote>> { get }
 }
 ```

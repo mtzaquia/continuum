@@ -6,7 +6,7 @@ struct FreshnessTests {
     @Test("Remote sources default to unlimited cache reuse")
     func defaultFreshness() async throws {
         let service = Service()
-        let remote = RemoteSource<Int, RemoteKind.Snapshot>.snapshot { try await service.load() }
+        let remote = RemoteSource<Int, LoadingKind.Remote>.snapshot { try await service.load() }
 
         let bucket = Bucket(Int.self, remote: remote)
         await bucket.load()
@@ -89,7 +89,7 @@ struct FreshnessTests {
     func relationshipRootFreshness() async throws {
         let time = TestTime()
         let service = Service()
-        let root: Bucket<[Int], Never, RemoteKind.Snapshot> = Bucket(
+        let root: Bucket<[Int], Never, LoadingKind.Remote> = Bucket(
             [Int].self,
             remote: .snapshot(staleAfter: .seconds(10)) { [try await service.load()] }
         )
@@ -383,7 +383,7 @@ struct FreshnessTests {
     func partialUpdates() async throws {
         let time = TestTime()
         let service = Service()
-        let bucket: Bucket<IdentifiedArray<Int, Int>, ItemEdit<Int, Int>, RemoteKind.Paginated> = Bucket(
+        let bucket: Bucket<IdentifiedArray<Int, Int>, ItemEdit<Int, Int>, LoadingKind.RemotePaginated> = Bucket(
             IdentifiedArray<Int, Int>.self,
             remote: .initial(staleAfter: .seconds(10)) {
                 Page(value: indexedInts([try await service.load()]), next: 1)
@@ -528,8 +528,8 @@ struct FreshnessTests {
     private func makePartition(
         time: TestTime,
         local: LocalSource<Int> = .inMemory(),
-        remote: RemoteSource<Int, RemoteKind.Snapshot>
-    ) -> Bucket<Int, Never, RemoteKind.Snapshot> {
+        remote: RemoteSource<Int, LoadingKind.Remote>
+    ) -> Bucket<Int, Never, LoadingKind.Remote> {
         let bucket = Bucket(
             Int.self,
             local: local,

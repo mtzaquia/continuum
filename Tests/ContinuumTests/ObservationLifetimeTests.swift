@@ -6,7 +6,7 @@ import Testing
 struct ObservationLifetimeTests {
     @Test("Accessed partitions live until their owning bucket is released")
     func partitionRetention() {
-        var bucket: Partitioned<Int, Bucket<Int, Never, RemoteKind.None>>? = Partitioned { _ in
+        var bucket: Partitioned<Int, Bucket<Int, Never, LoadingKind.Local>>? = Partitioned { _ in
             Bucket(Int.self)
         }
         weak var selected = bucket?[42]
@@ -24,7 +24,7 @@ struct ObservationLifetimeTests {
             return Bucket(Int.self)
         }
         #expect(creations.isEmpty)
-        await withTaskGroup(of: Bucket<Int, Never, RemoteKind.None>.self) { group in
+        await withTaskGroup(of: Bucket<Int, Never, LoadingKind.Local>.self) { group in
             for _ in 0..<32 {
                 group.addTask { await partitions[1] }
             }

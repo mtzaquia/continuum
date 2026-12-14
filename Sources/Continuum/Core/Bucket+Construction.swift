@@ -20,6 +20,30 @@
 //  SOFTWARE.
 //
 
+/// The loading capabilities inferred from the sources passed to a `Bucket`.
+public protocol BucketLoadingKind: Sendable {}
+
+/// A bucket that accepts only local load policies.
+public protocol LocalLoadingKind: BucketLoadingKind {}
+
+/// A bucket that can also load remotely.
+public protocol RemoteLoadingKind: BucketLoadingKind {}
+
+/// A bucket whose source provides forward pages.
+public protocol PaginatedLoadingKind: BucketLoadingKind {}
+
+/// Use these types when spelling out a bucket's third generic argument.
+public enum LoadingKind {
+    /// A snapshot read from local storage.
+    public enum Local: LocalLoadingKind {}
+
+    /// A snapshot that can be refreshed remotely.
+    public enum Remote: RemoteLoadingKind {}
+
+    /// A remote feed with a local store.
+    public enum RemotePaginated: RemoteLoadingKind, PaginatedLoadingKind {}
+}
+
 // Keep the read-only overloads separate. A default closure cannot infer
 // Operation == Never while its result also depends on the snapshot type.
 public extension Bucket {
@@ -30,7 +54,7 @@ public extension Bucket {
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
         local: LocalSource<Snapshot> = .inMemory()
-    ) where Remote == RemoteKind.None, Operation == Never {
+    ) where Loading == LoadingKind.Local, Operation == Never {
         self.init(type, name: name, local: local, mutate: Self.noMutation)
     }
 
@@ -40,7 +64,7 @@ public extension Bucket {
         name: String? = nil,
         local: LocalSource<Snapshot> = .inMemory(),
         mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
-    ) where Remote == RemoteKind.None {
+    ) where Loading == LoadingKind.Local {
         self.init(name: name, storage: local, mutate: mutate)
     }
 
@@ -49,8 +73,8 @@ public extension Bucket {
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
         local: LocalSource<Snapshot> = .inMemory(),
-        remote: RemoteSource<Snapshot, Remote>
-    ) where Remote == RemoteKind.Snapshot, Operation == Never {
+        remote: RemoteSource<Snapshot, Loading>
+    ) where Loading == LoadingKind.Remote, Operation == Never {
         self.init(type, name: name, local: local, remote: remote, mutate: Self.noMutation)
     }
 
@@ -59,20 +83,20 @@ public extension Bucket {
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
         local: LocalSource<Snapshot> = .inMemory(),
-        remote: RemoteSource<Snapshot, Remote>,
+        remote: RemoteSource<Snapshot, Loading>,
         mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
-    ) where Remote == RemoteKind.Snapshot {
-        self.init(name: name, storage: local, remote: remote.loader, mutate: mutate)
+    ) where Loading == LoadingKind.Remote {
+        self.init(name: name, storage: local, loader: remote.loader, mutate: mutate)
     }
 }
 
-public extension Bucket where Remote == RemoteKind.Paginated {
+public extension Bucket where Loading == LoadingKind.RemotePaginated {
     /// Creates a paginated bucket with a custom store or a nested collection.
     convenience init(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
         local: PaginatedLocalSource<Snapshot>,
-        remote: RemoteSource<Snapshot, Remote>
+        remote: RemoteSource<Snapshot, Loading>
     ) where Operation == Never {
         self.init(type, name: name, local: local, remote: remote, mutate: Self.noMutation)
     }
@@ -85,17 +109,17 @@ public extension Bucket where Remote == RemoteKind.Paginated {
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
         local: PaginatedLocalSource<Snapshot>,
-        remote: RemoteSource<Snapshot, Remote>,
+        remote: RemoteSource<Snapshot, Loading>,
         mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
     ) {
-        self.init(name: name, storage: local.base, remote: remote.loader, mutate: mutate)
+        self.init(name: name, storage: local.base, loader: remote.loader, mutate: mutate)
     }
 
     /// Creates a paginated array bucket that appends every element in memory.
     convenience init<Element>(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
-        remote: RemoteSource<Snapshot, Remote>
+        remote: RemoteSource<Snapshot, Loading>
     ) where Snapshot == [Element], Operation == Never {
         self.init(type, name: name, local: .inMemory(), remote: remote)
     }
@@ -104,7 +128,7 @@ public extension Bucket where Remote == RemoteKind.Paginated {
     convenience init<Element>(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
-        remote: RemoteSource<Snapshot, Remote>,
+        remote: RemoteSource<Snapshot, Loading>,
         mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
     ) where Snapshot == [Element] {
         self.init(type, name: name, local: .inMemory(), remote: remote, mutate: mutate)
@@ -114,7 +138,7 @@ public extension Bucket where Remote == RemoteKind.Paginated {
     convenience init<ID: SendableMetatype, Item>(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
-        remote: RemoteSource<Snapshot, Remote>
+        remote: RemoteSource<Snapshot, Loading>
     ) where Snapshot == IdentifiedArray<ID, Item>, Operation == Never {
         self.init(type, name: name, local: .inMemory(), remote: remote)
     }
@@ -123,7 +147,7 @@ public extension Bucket where Remote == RemoteKind.Paginated {
     convenience init<ID: SendableMetatype, Item>(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
-        remote: RemoteSource<Snapshot, Remote>,
+        remote: RemoteSource<Snapshot, Loading>,
         mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
     ) where Snapshot == IdentifiedArray<ID, Item> {
         self.init(type, name: name, local: .inMemory(), remote: remote, mutate: mutate)

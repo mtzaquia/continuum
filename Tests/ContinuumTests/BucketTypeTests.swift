@@ -90,8 +90,8 @@ struct BucketTypeTests {
         let editable = Bucket(remote: source, mutate: { (code: String) in
             .update(id: "a") { _ in Item(code: code) }
         })
-        let _: Bucket<IdentifiedArray<String, Item>, Never, RemoteKind.Paginated> = readOnly
-        let _: Bucket<IdentifiedArray<String, Item>, String, RemoteKind.Paginated> = editable
+        let _: Bucket<IdentifiedArray<String, Item>, Never, LoadingKind.RemotePaginated> = readOnly
+        let _: Bucket<IdentifiedArray<String, Item>, String, LoadingKind.RemotePaginated> = editable
 
         await readOnly.load()
         await editable.load()
@@ -236,9 +236,9 @@ struct BucketTypeTests {
     @Test("Typed buckets preserve operations in repository requirements and partitions")
     func mutableRepositorySnapshots() async throws {
         let repository: any MutableBucketRepository = MutableTestRepository()
-        let indexed: Partitioned<String, Bucket<IdentifiedArrayOf<Card>, CardOperation, RemoteKind.Snapshot>> =
+        let indexed: Partitioned<String, Bucket<IdentifiedArrayOf<Card>, CardOperation, LoadingKind.Remote>> =
             repository.cardsByRegion
-        let cards: Bucket<IdentifiedArrayOf<Card>, CardOperation, RemoteKind.Snapshot> = repository.cards
+        let cards: Bucket<IdentifiedArrayOf<Card>, CardOperation, LoadingKind.Remote> = repository.cards
 
         await cards.load()
         await indexed["eu"].load()
@@ -271,12 +271,12 @@ private nonisolated struct Item: Sendable {
 
 @MainActor
 private protocol BucketRepository {
-    var options: Bucket<Bool, Never, RemoteKind.Snapshot> { get }
-    var optionsByRegion: Partitioned<String, Bucket<[String], Never, RemoteKind.Snapshot>> { get }
-    var cards: Bucket<IdentifiedArrayOf<Card>, Never, RemoteKind.Snapshot> { get }
-    var cardsByRegion: Partitioned<String, Bucket<IdentifiedArrayOf<Card>, Never, RemoteKind.Snapshot>> { get }
-    var cardsByCode: Bucket<IdentifiedArray<String, Card>, Never, RemoteKind.Snapshot> { get }
-    var itemsByRegion: Partitioned<String, Bucket<IdentifiedArray<String, Item>, Never, RemoteKind.Snapshot>> { get }
+    var options: Bucket<Bool, Never, LoadingKind.Remote> { get }
+    var optionsByRegion: Partitioned<String, Bucket<[String], Never, LoadingKind.Remote>> { get }
+    var cards: Bucket<IdentifiedArrayOf<Card>, Never, LoadingKind.Remote> { get }
+    var cardsByRegion: Partitioned<String, Bucket<IdentifiedArrayOf<Card>, Never, LoadingKind.Remote>> { get }
+    var cardsByCode: Bucket<IdentifiedArray<String, Card>, Never, LoadingKind.Remote> { get }
+    var itemsByRegion: Partitioned<String, Bucket<IdentifiedArray<String, Item>, Never, LoadingKind.Remote>> { get }
 }
 
 @MainActor
@@ -312,10 +312,10 @@ private nonisolated enum OptionOperation: Sendable { case set(Bool) }
 
 @MainActor
 private protocol MutableBucketRepository {
-    var cards: Bucket<IdentifiedArrayOf<Card>, CardOperation, RemoteKind.Snapshot> { get }
-    var cardsByRegion: Partitioned<String, Bucket<IdentifiedArrayOf<Card>, CardOperation, RemoteKind.Snapshot>> { get }
-    var option: Bucket<Bool, OptionOperation, RemoteKind.Snapshot> { get }
-    var optionsByRegion: Partitioned<String, Bucket<Bool, OptionOperation, RemoteKind.Snapshot>> { get }
+    var cards: Bucket<IdentifiedArrayOf<Card>, CardOperation, LoadingKind.Remote> { get }
+    var cardsByRegion: Partitioned<String, Bucket<IdentifiedArrayOf<Card>, CardOperation, LoadingKind.Remote>> { get }
+    var option: Bucket<Bool, OptionOperation, LoadingKind.Remote> { get }
+    var optionsByRegion: Partitioned<String, Bucket<Bool, OptionOperation, LoadingKind.Remote>> { get }
 }
 
 @MainActor

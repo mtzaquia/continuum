@@ -45,3 +45,30 @@ nonisolated public struct Page<
         self.next = next
     }
 }
+
+nonisolated struct LoadedSnapshot<Snapshot: Sendable>: Sendable {
+    typealias Fetch = @Sendable () async throws -> Self
+
+    let snapshot: Snapshot
+    let next: Fetch?
+}
+
+// A bucket keeps the fetch and its freshness policy together after the
+// public initializer has checked the loading kind.
+nonisolated struct SnapshotLoader<Snapshot: Sendable>: Sendable {
+    let staleAfter: Duration?
+    let fetch: LoadedSnapshot<Snapshot>.Fetch
+}
+
+nonisolated func loadedPage<Snapshot: Sendable, Cursor: Sendable>(
+    from page: Page<Snapshot, Cursor>,
+    load: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
+) -> LoadedSnapshot<Snapshot> {
+    let next: LoadedSnapshot<Snapshot>.Fetch?
+    if let cursor = page.next {
+        next = { loadedPage(from: try await load(cursor), load: load) }
+    } else {
+        next = nil
+    }
+    return LoadedSnapshot(snapshot: page.value, next: next)
+}

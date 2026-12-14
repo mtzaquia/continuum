@@ -95,15 +95,15 @@ let rename: @MainActor @Sendable (PostEdit) -> MutationPlan<IdentifiedArray<Post
 
 ## Annotate a typed bucket
 
-Use `Bucket<Snapshot, Operation, Remote>` for any snapshot. A standalone handler returns `MutationPlan<Snapshot>`. Give the snapshot a domain name to reuse it across sources, handlers and [partitions](partitioning.md#annotate-a-partition).
+Use `Bucket<Snapshot, Operation, Loading>` for any snapshot. A standalone handler returns `MutationPlan<Snapshot>`. Give the snapshot a domain name to reuse it across sources, handlers and [partitions](partitioning.md#annotate-a-partition).
 
 ```swift
 typealias Posts = IdentifiedArrayOf<Post>
 
 @MainActor
 protocol FeedRepository {
-  var posts: Bucket<Posts, PostEdit, RemoteKind.Paginated> { get }
-  var drafts: Bucket<Posts, PostEdit, RemoteKind.None> { get }
+  var posts: Bucket<Posts, PostEdit, LoadingKind.RemotePaginated> { get }
+  var drafts: Bucket<Posts, PostEdit, LoadingKind.Local> { get }
 }
 ```
 

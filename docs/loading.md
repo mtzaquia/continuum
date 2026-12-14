@@ -38,21 +38,21 @@ let feed = Bucket([Post].self)
 let posts = Bucket(IdentifiedArrayOf<Post>.self)
 ```
 
-`Bucket<Snapshot, Operation, Remote>` uses one snapshot type for local storage, remote loads, edits, composition inputs and updates. Ordinary arrays preserve duplicates. Choose `IdentifiedArrayOf<Post>` for unique posts by `Post.id` or `IdentifiedArray<ID, Post>` for a custom ID. Continuum exports both types from [Swift Identified Collections](https://github.com/pointfreeco/swift-identified-collections).
+`Bucket<Snapshot, Operation, Loading>` uses one snapshot type for local storage, remote loads, edits, composition inputs and updates. Ordinary arrays preserve duplicates. Choose `IdentifiedArrayOf<Post>` for unique posts by `Post.id` or `IdentifiedArray<ID, Post>` for a custom ID. Continuum exports both types from [Swift Identified Collections](https://github.com/pointfreeco/swift-identified-collections).
 
-Swift can infer the snapshot from a source, as in `Bucket(remote: .snapshot { try await client.profile() })`. For a stored property or protocol requirement, use `Bucket<Snapshot, Operation, Remote>`. Omitting `mutate:` infers `Never` for `Operation`. [Typed handlers](remote-mutations.md#annotate-a-typed-bucket)
+Swift can infer the snapshot from a source, as in `Bucket(remote: .snapshot { try await client.profile() })`. For a stored property or protocol requirement, use `Bucket<Snapshot, Operation, Loading>`. Omitting `mutate:` infers `Never` for `Operation`. [Typed handlers](remote-mutations.md#annotate-a-typed-bucket)
 
 ## Configure sources
 
 Each bucket has one writable local source and can have one remote source. Omit `local:` for an independent in-memory store. For a paginated nested collection, specify its writable key path. A `Partitioned` factory receives the key and returns a configured bucket. [Local persistence](persistence.md) · [Partitioned buckets](partitioning.md)
 
-Swift infers the remote kind from `remote:`. Use that kind as the final generic argument when you annotate a bucket, including the bucket type inside `Partitioned`.
+Swift infers the loading kind from the sources. Use that kind as the final generic argument when you annotate a bucket, including the bucket type inside `Partitioned`.
 
-| Remote configuration | Remote kind | Snapshot and page capabilities |
+| Remote configuration | Loading kind | Snapshot and page capabilities |
 | --- | --- | --- |
-| Omit `remote:` | `RemoteKind.None` | `load()` and `load(using: .local)` |
-| `.snapshot { … }` | `RemoteKind.Snapshot` | Also supports `load(using: .remote)` and time-based validation |
-| `.initial { … } next: { … }` | `RemoteKind.Paginated` | Explicit snapshot policies and freshness, plus `pagination` and `loadNext()` |
+| Omit `remote:` | `LoadingKind.Local` | `load()` and `load(using: .local)` |
+| `.snapshot { … }` | `LoadingKind.Remote` | Also supports `load(using: .remote)` and time-based validation |
+| `.initial { … } next: { … }` | `LoadingKind.RemotePaginated` | Explicit snapshot policies and freshness, plus `pagination` and `loadNext()` |
 
 [Pagination and local storage](pagination.md)
 

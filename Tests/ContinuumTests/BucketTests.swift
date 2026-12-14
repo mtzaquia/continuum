@@ -1897,7 +1897,7 @@ struct BucketTests {
             )
         }
 
-        let buying: Bucket<IdentifiedArray<Int, Label>, Never, RemoteKind.Paginated> = labels[.buy]
+        let buying: Bucket<IdentifiedArray<Int, Label>, Never, LoadingKind.RemotePaginated> = labels[.buy]
         let selling = labels[.sell]
         await buying.load()
         await selling.load()

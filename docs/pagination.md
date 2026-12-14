@@ -4,7 +4,7 @@ A paginated remote fetches the first page and follows a next cursor. The local s
 
 ## Append pages to a list
 
-Use `.initial` to fetch the first page and `next:` to fetch each subsequent page. Swift infers `RemoteKind.Paginated`, which adds `loadNext()` and `pagination` to the bucket. [Remote kinds](loading.md#configure-sources)
+Use `.initial` to fetch the first page and `next:` to fetch each subsequent page. Swift infers `LoadingKind.RemotePaginated`, which adds `loadNext()` and `pagination` to the bucket. [Loading kinds](loading.md#configure-sources)
 
 ```swift
 let posts = Bucket(
