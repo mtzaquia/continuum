@@ -20,7 +20,10 @@
 //  SOFTWARE.
 //
 
-/// The backing store for one atomic snapshot in a ``Bucket``.
+/// Reads and stores a whole snapshot for a ``Bucket``.
+///
+/// Use ``PaginatedLocalSource`` to store incoming remote pages. Use
+/// ``LocalPageSource`` to read a local collection one page at a time.
 ///
 /// Omit the source for an independent in-memory store per bucket or partition.
 /// A custom source supplies reads and writes for the whole snapshot. The
@@ -126,7 +129,11 @@ nonisolated public enum PaginatedLocalWrite<Snapshot: Sendable>: Sendable {
     }
 }
 
-/// Storage for a bucket with a paginated remote.
+/// Stores pages supplied by a paginated remote.
+///
+/// The remote provides the cursor. Writes receive the page payload and
+/// return the complete snapshot. For a database that supplies its own
+/// pages and cursor, use ``LocalPageSource``.
 ///
 /// Use `.read { … } write: { … }` for custom storage. In memory, the initial
 /// page replaces the snapshot. Later pages append to the selected collection.
@@ -209,6 +216,7 @@ public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
 /// Each bucket keeps the loaded rows and its cursor in memory. An explicit
 /// `load(using: .local)` reads a new first page. Reset and invalidation
 /// discard the loaded rows and cursor without modifying the database.
+/// Typed edits change the loaded snapshot. Persist database edits explicitly.
 /// To store pages fetched from a remote instead, use ``PaginatedLocalSource``.
 public struct LocalPageSource<Snapshot: Sendable>: Sendable {
     let storage: LocalSource<Snapshot>

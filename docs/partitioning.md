@@ -22,7 +22,7 @@ Keys must be hashable. The container retains every selected object for its lifet
 
 ## Annotate a partition
 
-Use `Partitioned<Partition, BucketType>` when a property or protocol requires a type annotation. The returned bucket keeps its [remote capabilities](loading.md#configure-sources) and [typed mutations](remote-mutations.md#annotate-a-typed-bucket).
+Use `Partitioned<Partition, BucketType>` when a property or protocol requires a type annotation. The returned bucket keeps its [loading capabilities](loading.md#configure-sources) and [typed mutations](remote-mutations.md#annotate-a-typed-bucket).
 
 ```swift
 typealias Posts = IdentifiedArrayOf<Post>

@@ -1,6 +1,6 @@
 # Load snapshots
 
-Call `await bucket.load()` to load a snapshot. Both `load()` and `load(using:)` are nonthrowing. Observe `bucket.value` for the snapshot and `bucket.error` for any load failure.
+Create and use buckets on the main actor. `load()` and `load(using:)` are nonthrowing. Observe `value` and `error` separately so a refresh failure can appear alongside the last successful snapshot.
 
 ```swift
 await posts.load()
@@ -12,7 +12,7 @@ if let error = posts.error {
 }
 ```
 
-A refresh can fail while cached posts remain available. The two checks let the view show both. Both properties reflect the current state shared by all callers.
+These properties describe shared state. After cancellation, the call can return while the bucket is still loading. Check `Task.isCancelled` before continuing work for that caller. [Cancellation](operation-ordering.md#understand-cancellation)
 
 ## Accept a bucket or composition
 
@@ -44,7 +44,18 @@ Swift can infer the snapshot from a source, as in `Bucket(remote: .snapshot { tr
 
 ## Configure sources
 
-Each bucket has one writable local source and can have one remote source. Omit `local:` for an independent in-memory store. For a paginated nested collection, specify its writable key path. A `Partitioned` factory receives the key and returns a configured bucket. [Local persistence](persistence.md) · [Partitioned buckets](partitioning.md)
+Start with the call site. `local:` can configure how a bucket stores data or supply a paginated query. The factory tells you which role it plays.
+
+| Factory | Type inferred by Swift | Responsibility |
+| --- | --- | --- |
+| `local: .read { … } write: { … }` or `.inMemory()` with no paginated remote | `LocalSource` | Read and store a whole snapshot. |
+| `local: .initial { … } next: { … }` | `LocalPageSource` | Query local pages. Keep the loaded rows in memory. |
+| `local: .read { … } write: { … }` or `.inMemory()` with a paginated remote | `PaginatedLocalSource` | Merge incoming remote pages and return a complete snapshot. |
+| `remote: .snapshot { … }` or `.initial { … } next: { … }` | `RemoteSource` | Supply a full snapshot or a sequence of pages. |
+
+Omitting `local:` uses the bucket's published value as storage. For remote pagination this shorthand works for arrays and identified arrays. For a nested collection, specify `local: .inMemory(appending: \.posts)`. A local page query cannot be combined with a remote. [Local persistence](persistence.md) · [Partitioned buckets](partitioning.md)
+
+## Annotate a bucket
 
 Swift infers the loading kind from the sources. Use that kind as the final generic argument when you annotate a bucket, including the bucket type inside `Partitioned`.
 
@@ -59,26 +70,26 @@ Swift infers the loading kind from the sources. Use that kind as the final gener
 
 ## Select a load policy
 
-`load()` and `load(using: .automatic)` reuse a fresh snapshot or attempt to load one. They follow the same rules for in-memory and custom storage.
+Use `load()` for ordinary display, `load(using: .local)` to reread storage and `load(using: .remote)` for a user-requested server refresh. Only remote-backed buckets accept `.remote`.
+
+`load()` and `load(using: .automatic)` follow these rules after pending edits and resets settle.
 
 | Bucket state | Automatic behavior |
 | --- | --- |
-| Snapshot load in progress | Join the load. An active explicit local read can supply the local step. |
-| Fresh snapshot | Return immediately without reading storage or publishing an update. |
+| Snapshot fetch in progress | Join the fetch. An active local read can supply the local step when needed. |
+| Fresh snapshot | Reuse the value without starting a new read. |
 | Stale snapshot | Refresh directly from remote. Keep the published value visible until the refresh succeeds. |
-| No snapshot | Read local storage. Fetch remotely on a miss or when validation is due, if a remote source exists. |
+| No snapshot | Read the local source. With a remote, fetch on a miss or when validation is due. A local read error ends the attempt. |
 
 For a [local page query](pagination.md#read-pages-from-a-database), `load()` keeps the loaded rows. An explicit `.local` reload requests page one and supersedes a pending page.
 
-Use `load(using: .local)` to read changes made outside the bucket, including on local-only buckets. For example, a failed optimistic edit can restore a published value of `1` and a separately captured stored value of `2`. A fresh `load()` keeps `1`. An explicit local read publishes `2`.
+For a remote-backed bucket, `.local` reads only the cache. An available result, including `.available([])` or `.available(nil)`, is a hit. Publishing a miss clears the snapshot and its error. A local read can publish during a remote snapshot fetch, subject to the [ordering rules](operation-ordering.md#read-while-a-refresh-runs).
 
-Use `load(using: .remote)` to request a remote snapshot. It joins an active snapshot fetch or starts a new one, superseding any page fetch. When passing a policy as a variable, use `LocalLoadPolicy` for local-only buckets and `LoadPolicy` for remote-backed buckets.
+A forced `.remote` load skips the cache read. It joins an active snapshot fetch or starts a new one, superseding an active page fetch. A custom store writes the result before the bucket publishes it. A refresh requested during a commit waits for that commit and then starts a new fetch.
 
-Both `.available([])` and `.available(nil)` are local hits for their respective payload types. A failed local read publishes the error and ends that read without falling back to remote. When the bucket publishes a local miss, the snapshot becomes unavailable and `error` clears. For a remote-backed bucket, a `.local` read can publish during a remote snapshot fetch. It never replaces a newer publication, an active page’s base or a snapshot already committing. [Overlapping operations](operation-ordering.md#read-while-a-refresh-runs)
+After a confirmed edit fails to save, automatic loads protect the confirmed state from stale storage. An explicit local snapshot read still runs but cannot overwrite that state. [Persistence after confirmation](persistence.md#know-when-writes-happen)
 
-Continuum writes full remote results to custom stores and publishes the snapshot the store commits. A forced refresh can use the write result without a separate local read. In memory, publication also updates the local value.
-
-Automatic loads skip storage while a confirmed mutation remains unpersisted. Explicit local snapshot loads still read storage but leave the published state intact. A forced refresh waits for an active commit before starting its fetch. [Persistence](persistence.md#commit-ordering)
+For a policy variable, use `LocalLoadPolicy` for local-only buckets and `LoadPolicy` for remote-backed ones.
 
 ## Refresh stale snapshots
 
@@ -90,9 +101,9 @@ let posts = Bucket(
 )
 ```
 
-For [paginated remotes](pagination.md), only the first page starts a new interval. Fetching more pages leaves the interval unchanged. Before that first success, the local data is unvalidated. On the first load, a local hit can appear while remote validation runs. Once a snapshot is published, automatic validation skips the local read.
+For example, with a 60-second interval, a bucket with no published value can display cached rows while it fetches fresh ones. A seeded bucket already has a value and goes directly to validation. A successful remote load starts the clock after the local write completes. Reading the cache or [loading the next page](pagination.md) leaves that clock unchanged.
 
-- `nil` disables time-based validation. `.zero` requires validation on every automatic snapshot load with a remote source. Durations must be nonnegative.
+- `nil` (the default) disables time-based validation. A cache hit alone can satisfy `load()`. `.zero` requires validation on every automatic snapshot load with a remote source. Durations must be nonnegative.
 - Only a successful full remote load starts a new interval. Clearing the snapshot clears freshness. Rollback restores the prior interval.
 - Expiration takes effect on the next automatic load.
 
@@ -127,7 +138,7 @@ To fetch a missing author for a post, use a [relationship resolver](composition.
 | `isLoaded` | Tell an established snapshot, including an empty array, from an unavailable one. |
 | `isLoading` | Track full snapshot loading, including refreshes. |
 | `error` | Observe snapshot read, fetch and persistence failures. |
-| `pagination` | Track continuation progress and availability on a paginated bucket. |
+| `pagination` | Read `isLoadingNextPage` for progress and `hasNextPage` for cursor availability. |
 
 Use `try bucket[id].get()` when the caller requires an available entry. `get()` returns the payload as-is, so `.available(nil)` returns `nil` and `.unavailable` throws `AvailabilityError.unavailable`. Read `bucket.error` for the bucket's load failure.
 

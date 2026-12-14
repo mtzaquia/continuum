@@ -1,10 +1,22 @@
 # Invalidate a snapshot
 
-Use `try await bucket.reset()` to discard the snapshot. Reset waits for any local commit, then publishes `.unavailable` with no error, clears freshness and the cursor, and supersedes older fetches before asking storage to reset. In-memory storage drops the snapshot. A custom store receives `.reset` and returns `.unavailable` whether it keeps or removes the underlying data. A later load can read retained rows. A failed reset throws and restores the prior committed publication and load error. When reset interrupts a persisted optimistic edit, Continuum restores the prior stored value before sending `.reset`. [Operation ordering](operation-ordering.md)
+Use `try await bucket.reset()` to discard the loaded state while keeping the same bucket and subscriptions. Call `await bucket.load()` when you want data again.
+
+## Choose what survives a reset
+
+| Storage | Effect of a successful reset |
+| --- | --- |
+| In memory | Discard the snapshot. A construction seed is never reapplied. |
+| Local page query | Discard the loaded rows and cursor. The database is untouched. |
+| Custom `write:` closure | Handle `.reset` and return `.unavailable`. Retain the rows for the next read or delete them. |
+
+Reset waits for any active commit, cancels older reads and clears the value, error, freshness and cursor before asking storage to reset. If an interrupted optimistic edit reached storage, the bucket first attempts to restore the previous stored value. If reset fails, it throws and restores the prior committed state while it still owns the bucket. [Operation ordering](operation-ordering.md)
+
+A reset alone cannot guarantee deletion from a custom store. An explicit `.replace(.unavailable)` requests removal. [Write requests](persistence.md#return-the-stored-snapshot)
 
 ## Observe application events
 
-Pass a sendable event-sequence factory to `LocalSource.inMemory(invalidationSignal:)`. Each event resets that bucket. A subsequent load can fetch a replacement. For a [local page query](pagination.md#read-pages-from-a-database), pass the same factory to `local: .initial(invalidationSignal:)`. Invalidation clears the loaded rows and cursor while leaving the database intact.
+Pass a sendable event-sequence factory to `.inMemory(invalidationSignal:)`. Each event resets that bucket. A subsequent load can fetch a replacement. For a [local page query](pagination.md#read-pages-from-a-database), pass the same factory to `local: .initial(invalidationSignal:)`. Invalidation clears the loaded rows and cursor while leaving the database intact.
 
 ```swift
 import Continuum
@@ -27,4 +39,4 @@ For a custom source, call `reset()` explicitly to request a reset. Use `load(usi
 
 ## Understand observable resets
 
-A bucket iterator can coalesce a reset and a replacement into the replacement result. Compositions preserve required Continuum input resets across that coalescing. [Composition outcomes](composition.md#observe-outcomes-and-resets)
+If an active iterator already received a value or error, it receives a clearing update before a replacement, even when Swift Observation coalesces the changes. The clearing update carries `.unavailable` and no error. A new iterator starts from current state. Required inputs propagate resets through compositions. Optional inputs supply `nil` while unavailable. [Composition outcomes](composition.md#observe-outcomes-and-resets)

@@ -23,8 +23,8 @@
 /// The remote loading capability for a ``Bucket``.
 ///
 /// A bucket accepts at most one remote source. Automatic loads reach it on a
-/// local miss or when remote validation is due. Due validation can publish
-/// a local snapshot first. ``LoadPolicy/remote`` starts with this source.
+/// local miss or when validation is due. A cached value can appear while
+/// validation runs. ``LoadPolicy/remote`` skips the local read.
 /// The bucket writes successful results to custom storage before publication.
 /// Return the same snapshot type used by the bucket and its local source.
 nonisolated public struct RemoteSource<Snapshot: Sendable, Kind: RemoteLoadingKind>: Sendable {

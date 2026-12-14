@@ -1,6 +1,6 @@
 # Coordinate overlapping operations
 
-Each bucket, including each selected partition, runs one snapshot or page fetch at a time. A remote-backed bucket can also read its local cache during a fetch. Mutations run in order. Once a local write is reserved, competing operations wait for the write and its publication to finish.
+Each bucket, including each selected partition, lets one snapshot or page fetch own the result at a time. A superseded fetch can still be finishing in the background. A remote-backed bucket can also read its local cache during a fetch. Mutations run in order. Once a local write is reserved, competing operations wait for the write and its publication to finish.
 
 For a [local page query](pagination.md#read-pages-from-a-database), `.local` joins an initial read or supersedes an active next page and restarts the query. A superseded `loadNext()` throws `CancellationError`. The cache rules below apply to remote-backed buckets.
 
@@ -23,7 +23,7 @@ The same applies when the local read starts first. Once the remote has reserved 
 
 ## Finish persistence in order
 
-Local I/O is serialized across suspension points. Forced refreshes and subsequent pages go straight to `write:` after fetching. A failed write must leave storage unchanged. A page keeps its cursor for retry, including when a [pending confirmation](persistence.md#know-when-writes-happen) must be saved first. If another refresh arrives during a commit, it starts a separate fetch after the commit finishes. [Commit ordering](persistence.md#commit-ordering)
+Each custom store’s reads and writes are serialized within its bucket, including across suspension points. Forced remote refreshes skip the cache read. Subsequent pages normally go straight to `write:` after fetching. A failed write must leave storage unchanged. A page keeps its cursor for retry, including when a [pending confirmation](persistence.md#know-when-writes-happen) must be saved first. If another refresh arrives during a commit, it starts a separate fetch after the commit finishes. [Commit ordering](persistence.md#commit-ordering)
 
 Source closures and the closures in a mutation plan must finish for queued work to advance. Awaiting another queued operation on the same bucket from one of those closures can deadlock.
 

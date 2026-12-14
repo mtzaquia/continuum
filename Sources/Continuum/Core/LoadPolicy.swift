@@ -52,11 +52,12 @@ public enum CompositionLoadPolicy: Sendable {
     /// Reuses fresh snapshots and lets each input load missing or stale data.
     case automatic
 
-    /// Reads local data only, regardless of freshness.
+    /// Requests a local read from each participating bucket. A local page
+    /// query restarts at page one. Custom closures can still perform network I/O.
     case local
 
     /// Loads directly from remote when the input has a remote source.
-    /// Reads local data for other inputs.
+    /// Requests a local read from other buckets, restarting local page queries.
     case remoteWhenAvailable
 }
 

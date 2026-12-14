@@ -31,6 +31,8 @@ public struct Input<Value: Sendable> {
     ///
     /// Set `loads` to `false` to observe without forwarding loads. Built-in
     /// sources share the composition policy and deduplicate work by identity.
+    /// Other conformers receive `load()`. To handle the requested policy in
+    /// an external dependency, use `Input(id:update:load:)`.
     public init(_ source: any Source<Value>, loads: Bool = true) {
         let builtIn = source as? any CompositionSource
         let child = source as? Composition<Value>
@@ -109,6 +111,7 @@ public struct CompositionInputs<each Value: Sendable> {
 @MainActor
 @resultBuilder
 public enum CompositionBuilder {
+    /// Converts one input into a single transform parameter.
     public static func buildExpression<T>(_ input: Input<T>) -> CompositionInputs<T> {
         .init(inputs: input)
     }

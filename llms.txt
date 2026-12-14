@@ -1,0 +1,38 @@
+# Continuum
+
+> Swift 6.3 package for shared, observable snapshots. Import Continuum. Minimum targets are iOS 17 and macOS 14. Create and use buckets, compositions and partitions on the main actor.
+
+## Match the consumer's version
+
+Check the app’s `Package.resolved` or local package path. This file describes the [unreleased API](CHANGELOG.md#unreleased). Bucket loads throw in [beta.3](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme). For [2.1.0](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme), use the examples at that tag.
+
+## Build a feature
+
+- Retain one `Bucket` per shared snapshot. Use `Partitioned { key in … }` to build a fresh bucket per key. Access it as `partitions[key]`. Include the key in any persistent storage address.
+- Accept `any Source<Profile>` to display and load a bucket or composition. Use `any PaginatedSource<Posts>` for forward paging. Keep the concrete bucket for reset, typed mutations and source policies.
+- Let Swift infer `Bucket<Snapshot, Operation, Loading>`. Omitting `mutate:` infers `Never`. [LoadingKind](docs/loading.md#annotate-a-bucket) determines which policies and paging methods compile.
+- Use `[Post]` to preserve duplicates or `IdentifiedArrayOf<Post>` for unique IDs. Keep the ID key path consistent across replacements. `posts[id]` reads the published item without fetching.
+- A failed refresh can leave data available. Only `.unavailable` means no snapshot. `.available(nil)` and `.available([])` are loaded. Iteration emits `Update(value:error:)` without starting a load. Use `for await` on concrete types and `for try await` on source existentials.
+
+## Pick the source by what it does
+
+- A `LocalSource` stores a whole snapshot. Use `.inMemory()` or `.read { … } write: { … }`. A `RemoteSource` supplies a snapshot or pages. Put `staleAfter` on the remote.
+- A `LocalPageSource` supplies database pages via `local: .initial { … } next: { … }`. The bucket accumulates rows in memory. Persist edits explicitly. An explicit `.local` restarts the query and reset leaves the database intact.
+- A `PaginatedLocalSource` stores pages supplied by `remote: .initial { … } next: { … }`. Return the entire committed snapshot after each write. Use `.inMemory(appending: \.posts)` for a nested collection. Choose one page provider.
+- Keep writes atomic. `.replace(.unavailable)` removes data. `.reset` permits retaining rows and must return `.unavailable`. Both `.initialPage` and `.nextPage` require an available result.
+
+## Handle operations
+
+- `await bucket.load()` reuses fresh data. With no snapshot it tries local storage first. Observe `bucket.error` alongside `bucket.value`. A local read failure ends the attempt. Use `await bucket.load(using: .remote)` to force a remote refresh, including page one when the cache has rows but no cursor. Only a successful full remote load renews freshness.
+- `try await bucket.loadNext()` throws before the first page, does nothing at the end and preserves the cursor on page failure. Catch failures at the call site. They leave `bucket.error` unchanged. Use `isLoading` for full loads and `pagination.isLoadingNextPage` for later pages.
+- A cancelled caller stops waiting. Shared work can still publish. Snapshot loads return normally. Page callers receive `CancellationError`. Check `Task.isCancelled` before follow-up work.
+- Supply a synchronous `mutate:` handler returning one `MutationPlan` per operation. Missing input skips the edit but a paired endpoint can still run. Catch errors from `try await bucket.mutate(edit)`. A `.completedWithPersistenceFailure` result means the edit was confirmed. Retrying the endpoint could repeat the action.
+- `try await bucket.reset()` clears the snapshot, error, freshness and cursor. A custom store receives `.reset`. A failed reset can restore the prior snapshot. Awaiting a queued operation on the same bucket inside its own source or mutation closure can deadlock.
+- Declare dependencies with `Input`. A composition runs its transform when all required values are available, including on error-only changes. Keep transforms pure. Adapt external state with `Input(update:load:)`. `Input(root).resolving` caches lookups per input. The root drives updates. A resolver can call the network even under `.local`.
+
+## Find the contract and implementation
+
+- [Quick start and failure handling](README.md#five-minute-start) · [Policies and identity](docs/loading.md) · [Public source protocols](Sources/Continuum/Core/Update.swift)
+- [Choose a page provider](docs/pagination.md) · [Permitted source combinations](Sources/Continuum/Core/Bucket+Construction.swift) · [Storage requests](Sources/Continuum/DSL/LocalSource.swift)
+- [Atomic persistence](docs/persistence.md) · [Mutation plans](docs/remote-mutations.md) · [Ordering and cancellation](docs/operation-ordering.md) · [Ordering tests](Tests/ContinuumTests/OperationOrderingTests.swift)
+- [Composition and external inputs](docs/composition.md) · [Subscription lifetime](docs/resource-lifetime.md) · [Sample repository](SampleApp/SampleApp/DemoCatalog.swift)

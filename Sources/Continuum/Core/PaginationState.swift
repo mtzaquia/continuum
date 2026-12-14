@@ -28,6 +28,7 @@ public struct PaginationState: Sendable {
     public let isLoadingNextPage: Bool
 
     /// Whether the last committed page supplied a next cursor.
+    /// This is false both before page one commits and after the final page.
     public let hasNextPage: Bool
 
     /// Creates a navigation state for a custom paginated source.

@@ -12,6 +12,15 @@ Use `load(using: .local)` after another writer changes the store. A fresh `load(
 
 ## Return the stored snapshot
 
+Use these rules inside `write:`. The first two cases apply to both `LocalWrite` and `PaginatedLocalWrite`. Only a paginated remote sends the page cases.
+
+| Request | Action | Return |
+| --- | --- | --- |
+| `.replace(value)` | Store the complete value, or remove it for `.unavailable`. | The committed value with the requested availability. |
+| `.reset` | Retain or discard data according to the store’s policy. | `.unavailable` in either case. |
+| `.initialPage(page)` | Apply page one, including on refresh. | The complete available snapshot. |
+| `.nextPage(page)` | Merge the incoming page using the store’s rules. | The complete available snapshot. |
+
 Make every write atomic. If `write:` throws, including on cancellation, the previous snapshot must still be stored. After committing, return the stored result even if cancellation arrives. For a database that transforms its input, perform the write and read back the result in the same transaction. Continuum uses this result directly without issuing a second read.
 
 ```swift
@@ -64,12 +73,12 @@ In memory, publishing a snapshot completes the write. The following order applie
 | --- | --- |
 | Whole-snapshot remote | Persist the complete snapshot, then publish the write result. |
 | Paginated remote | Send `.initialPage` or `.nextPage` and publish the complete stored snapshot with the new cursor. |
-| Optimistic edit | Show the edit immediately, then adopt the stored result before calling the endpoint. A failed write throws before the endpoint starts. |
+| Optimistic edit | Read the previous stored value for rollback, publish the edit, then adopt the write result before calling the endpoint. A failed write throws before the endpoint starts. |
 | Mutation acknowledgment | Keep the stored result of the optimistic edit. |
 | Confirmed mutation edit | Show the server confirmation while writing it, then adopt the stored result. If the write fails while the mutation owns the snapshot, return `.completedWithPersistenceFailure(error)`. |
 | `reset()` | Clear the publication and pagination, restore any persisted unconfirmed edit to its previous value, then send `.reset`. |
 
-If a write fails, Continuum does not issue a compensating write for that failure. It restores the prior publication for unconfirmed edits and resets. A previously successful write may still need undoing. For example, if the endpoint rejects a persisted optimistic edit, Continuum attempts to restore the earlier stored snapshot.
+If an optimistic write fails, the store must still contain the previous value. Continuum restores the prior publication. A previously successful write may still need undoing. For example, if the endpoint rejects a persisted optimistic edit, Continuum attempts to restore the earlier stored snapshot.
 
 If a confirmed write fails, the confirmed state stays published, including when the confirmation cleared the snapshot. Automatic loads reuse that state unless remote validation is due. Explicit local snapshot loads still read storage while the confirmed state stays published. A successful snapshot write or reset lets local loads publish again. [Mutation results](remote-mutations.md#handle-mutation-results)
 

@@ -25,9 +25,13 @@ import Observation
 /// Owns one observable snapshot and coordinates its loads and mutations.
 ///
 /// Local storage, remote loads, edits, compositions and updates use the same
-/// snapshot type. For ordered lookup by ID use an ``IdentifiedArray`` snapshot.
+/// snapshot type. For ordered lookup by ID use an `IdentifiedArray` snapshot.
 /// Omitting `mutate:` infers `Never` for `Operation`. A typed handler returns
 /// one ``MutationPlan`` per operation, in queue order.
+///
+/// Pass a bucket as `any Source<Snapshot>` to consumers that only observe
+/// and load it. Use `any PaginatedSource<Snapshot>` for forward navigation.
+/// Keep the concrete bucket to choose a policy, mutate or reset.
 @MainActor
 @Observable
 public final class Bucket<Snapshot: Sendable, Operation: Sendable, Loading: BucketLoadingKind>: Sendable {
@@ -198,8 +202,9 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Loading: Buck
     /// load error. A successful remote refresh or a reset clears the error.
     /// A snapshot source throwing `CancellationError` leaves the error unchanged.
     /// Loading a subsequent page leaves it unchanged.
-    /// Mutation failures throw to the caller or appear in the mutation result.
-    /// Compositions report this failure through ``Composition/error``.
+    /// Compositions collect snapshot load failures in ``Composition/error``.
+    /// Page failures throw to the caller. Mutation failures throw or appear
+    /// in the mutation result. Neither changes this property by itself.
     public var error: (any Error)? {
         access(keyPath: \.publication)
         access(keyPath: \.error)
@@ -222,10 +227,10 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Loading: Buck
 
     /// Loads the complete snapshot using automatic source selection.
     ///
-    /// Joins an active snapshot load. Otherwise reuses a fresh publication
-    /// or refreshes a stale one directly from remote. Without a publication,
-    /// reads the local source first and fetches remotely on a miss or when
-    /// validation is due, if a remote source exists.
+    /// Joins an active snapshot fetch. Otherwise reuses a fresh snapshot
+    /// or refreshes a stale one directly from the remote. An unloaded bucket
+    /// reads local storage first and can fetch remotely on a miss or when
+    /// validation is due. A local page query reads page one on first load.
     ///
     /// Observe ``value`` for the snapshot and ``error`` for read, fetch or
     /// persistence failures. A published local miss clears both. An empty
@@ -279,8 +284,8 @@ public final class Bucket<Snapshot: Sendable, Operation: Sendable, Loading: Buck
     /// A custom store receives `.reset` and can retain or delete its data.
     /// In-memory storage discards the snapshot, including any seed.
     ///
-    /// Reset differs from an established empty indexed snapshot: reset makes
-    /// ``isLoaded`` false, while a loaded `[]` is a known successful snapshot.
+    /// After reset, ``isLoaded`` is false. A loaded empty collection is an
+    /// available snapshot. Call ``load()`` to load again.
     /// Reset waits for any local commit, then revokes ownership from earlier
     /// work and clears the publication before asking the store to reset.
     /// On failure or cancellation, reset restores the last
@@ -896,11 +901,11 @@ extension Bucket: AsyncSequence {
 
     /// Observes outcomes without starting a load.
     ///
-    /// Each iterator receives the current result if one exists. Initial
-    /// unavailability is silent. A reset clears a previous result while the
-    /// bucket remains unavailable. Changes may coalesce. Each iterator has
-    /// an independent, unbounded buffer and retains its bucket until cancelled
-    /// or released.
+    /// Each iterator receives the current value or error, if present.
+    /// After a prior outcome, it receives a clearing update on reset even
+    /// if Observation coalesces the reset with a replacement. Other changes
+    /// may coalesce. Each iterator has an independent, unbounded buffer and
+    /// retains its bucket until cancelled or released.
     nonisolated public func makeAsyncIterator() -> AsyncIterator {
         subscribers.makeIterator(for: self, observing: true)
     }

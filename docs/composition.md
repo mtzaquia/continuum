@@ -2,7 +2,7 @@
 
 A `Composition` derives an observable, asynchronously iterable result from current inputs. Create and access it on the main actor. Retain it for as long as the feature needs the result.
 
-A composition reads all its inputs when you create it. Whenever Swift Observation reports a change, it reads their latest values and errors together. If every required input has a value, it runs `transform` and publishes one `Update`. Otherwise the result is unavailable and still reports any input errors.
+A composition reads all its inputs when you create it. Whenever Swift Observation reports a change, it reads their latest values and errors together. If every required input has a value, the composition runs `transform`. A missing required value or a thrown transform makes the output unavailable. Input errors remain visible in either case.
 
 ## Declare inputs
 
@@ -45,7 +45,7 @@ For a [local page query](pagination.md#read-pages-from-a-database), `.automatic`
 
 `load(using:)` loads independent sources concurrently. Each top-level call asks each participating source to load once, even across nested compositions. For example, if two sections use the same profile bucket, both wait for its refresh. If the second section reaches the bucket after the refresh succeeds or fails, it uses that outcome. A new call can retry the source.
 
-`isLoading` stays true while one or more calls are active. Before returning, `load` processes pending observations of the composition's inputs. A cache hit that leaves all inputs untouched skips the transform.
+`composition.isLoading` tracks calls to load the composition. An independent bucket refresh can change the output while this flag stays false. Before returning, `load` processes pending observations of the composition's inputs. A cache hit that leaves all inputs untouched skips the transform.
 
 Cancelling a composition load propagates cancellation to its child tasks. The composition stops waiting for buckets and relationship lookups. A bucket can still publish a result and update the composition after the cancelled call returns. Relationship lookups continue while the input observes its root. External load closures run in the composition's task group, so the call still waits for them to return. Check `Task.isCancelled` in custom work that should stop promptly. [Cancellation and shared reads](operation-ordering.md#understand-cancellation)
 
@@ -67,7 +67,7 @@ for await update in overview {
 
 Each iterator starts with the current update if a value or error is present. Initial unavailability without an error is silent. An error produces an update and iteration continues. Swift Observation can coalesce changes. [Ownership and buffering](resource-lifetime.md)
 
-When a required Continuum source resets, active iterators receive a clearing event before any replacement or failure, even when Swift Observation coalesces those changes. This also applies through nested compositions. The clearing event is `.unavailable` with no error. An optional input treats reset as `nil`. For an external source, the composition clears the result when it observes unavailability with no error.
+When a required Continuum source resets, active iterators with a prior outcome receive a clearing event before any replacement or failure, even when Swift Observation coalesces those changes. This also applies through nested compositions. The clearing event is `.unavailable` with no error. An optional input treats reset as `nil`. For an external source, the composition clears the result when it observes unavailability with no error.
 
 ## Observe composition errors
 
@@ -77,7 +77,7 @@ A failed refresh can leave a bucket's value available. The composition runs `tra
 
 When iterating, read the error from the same update as the value. A later update may already have changed `composition.error`.
 
-`mapFailures:` receives the full list when errors are present. It defaults to an ordered `CompositionError`. Keep the mapper free of side effects.
+`mapFailures:` receives the full list when errors are present. The default `CompositionError.errors` preserves order. Its localized description comes from the first error. A parent composition reads the child’s underlying list even if the child maps it to a custom error. Keep the mapper free of side effects.
 
 ## Resolve related entries
 
@@ -98,11 +98,11 @@ let rows = Composition {
 await rows.load()
 ```
 
-The input observes `posts` and owns one lookup per distinct author ID. Lookups run concurrently. Once all succeed, the input publishes one `ResolvedSnapshot` with the original collection as `root` and a dictionary keyed by author ID. An identified root retains ID lookup. An ordinary array retains duplicates. An empty root publishes an empty pair.
+The input observes `posts` and owns one lookup per distinct author ID. Lookups can start as soon as the root has a value, even before `rows.load()`. Lookups run concurrently. Once all succeed, the input publishes one `ResolvedSnapshot` with the original collection as `root` and a dictionary keyed by author ID. An identified root retains ID lookup. An ordinary array retains duplicates. An empty root publishes an empty pair.
 
 The resolver keeps results in this input. Reading `authors` inside the closure neither subscribes to changes nor writes fetched authors back. If edits to `authors` should update the rows immediately, declare `Input(authors)` separately and use its current values in the transform.
 
-- **Load.** `rows.load()` loads the root and waits for its relationships to settle. Policies apply to the root. Even `.local` can call the API through this closure. Use `Input(posts, loads: false)` to manage root loads yourself while still resolving published posts.
+- **Load.** `rows.load()` loads the root and waits for its relationships to settle. Policies apply to the root. Even `.local` can call the API through this closure. Use `Input(posts, loads: false)` to manage root loads yourself while still resolving published posts. To keep this input offline, provide a resolver that only reads local data.
 - **Paginate or edit.** Call `posts.loadNext()` to advance the cursor. The page can finish before its authors arrive. Pages and edits reuse existing results and pending work for IDs still present. An ID that leaves the root is discarded.
 - **Refresh.** A successful full remote load or local page restart resolves every ID again, even if the same posts return. A local cache hit reuses existing results. A complete cached pair can appear while a refresh runs.
 - **Failure.** While lookups are pending or if one fails, the last complete pair stays visible. If several authors fail, the input reports the first failure in post order, regardless of which request finished first.

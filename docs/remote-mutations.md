@@ -1,5 +1,7 @@
 # Mutate a bucket snapshot
 
+Use a typed operation to describe the change. The bucket serializes mutations and runs one plan per operation. Choose `.update` for an optimistic edit, `.remote` to wait for a service response first, or `.noChange` to skip work.
+
 ## Declare a typed handler
 
 Pass a synchronous, nonthrowing closure to `mutate:` when creating a bucket. Call `bucket.mutate(operation)` to submit a typed operation. When it reaches the front of the queue, the bucket calls the handler once and executes the single `MutationPlan` it returns. Put asynchronous or throwing work in the plan's closures.
@@ -30,7 +32,7 @@ if posts[postID].isAvailable {
 }
 ```
 
-When an edit runs, Continuum shows it immediately, then adopts the local write result before calling `remote:`. An edit or storage failure throws before the endpoint starts. Return `.acknowledged` to keep the stored result or `.updated(value)` to publish the confirmed value and attempt a second write. Entry confirmations apply to the stored collection, preserving any changes the store made to other members. For whole-snapshot edits, pass the snapshot's availability to `.updated`.
+An optimistic edit uses the published value. With custom storage, Continuum first reads the stored value for rollback. It then publishes the edit and adopts the local write result before calling `remote:`. An edit or storage failure throws before the endpoint starts. Return `.acknowledged` to keep the stored result or `.updated(value)` to publish the confirmed value and attempt a second write. Entry confirmations apply to the stored collection, preserving any changes the store made to other members. For whole-snapshot edits, pass the snapshot's availability to `.updated`.
 
 An indexed edit that assigns a new ID keeps the edited entry's position. If the destination ID already exists, that entry keeps its position and takes the replacement value, and Continuum removes the old ID. The same rules apply to remote-first edits.
 
@@ -109,7 +111,7 @@ protocol FeedRepository {
 
 For a custom ID, use `IdentifiedArray<ID, Post>` as the snapshot. Swift infers the snapshot type for an inline handler.
 
-Omitting `mutate:` infers `Never` for `Operation`, so callers cannot submit edits. The bucket's [remote configuration](loading.md#configure-sources) independently determines which loading operations it exposes.
+Omitting `mutate:` infers `Never` for `Operation`, so callers cannot submit edits. The bucket’s [source configuration](loading.md#configure-sources) independently determines which loading operations it exposes.
 
 ## Group changes into one edit
 
@@ -125,6 +127,8 @@ if case .completedWithPersistenceFailure(let error) = result {
   showLocalSaveWarning(error)
 }
 ```
+
+For example, if the service accepted the rename and the database write failed, the user still sees the confirmed name. Treat this as a storage problem. Repeating the mutation could submit the action twice. The bucket keeps its snapshot load error separate.
 
 A store that cancels its own write after confirmation reports `.completedWithPersistenceFailure` too. Cancelling the calling task still throws `CancellationError`. [Continuing pagination after a failed write](persistence.md#know-when-writes-happen)
 

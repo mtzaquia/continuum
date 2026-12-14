@@ -8,6 +8,8 @@ A composition retains its inputs, including the lookup work coordinated by a rel
 
 Buckets and compositions use Swift's `AsyncStream` iterator. Each iterator retains its source and owns an independent subscription. Cancel the consuming task or release the iterator to end it. Iteration uses unbounded buffering, so a slow consumer can retain every result already emitted. Swift Observation can coalesce changes before emission.
 
-Active iterators receive a reset before a replacement when both happen in the same observation pass. A new iterator starts from the current outcome and skips earlier resets.
+A new iterator receives the current value or error, if present. An idle source stays silent. After a prior outcome, an active iterator receives a [reset](invalidation.md#understand-observable-resets) before a replacement even if Observation coalesces the changes.
+
+Iteration observes `Update.value` and `Update.error`. Read `isLoading` and `pagination` directly with Observation for progress. Ending iteration removes that subscription. [Cancelling a load](operation-ordering.md#understand-cancellation) stops that caller’s wait while the bucket can continue working.
 
 [Partitioning](partitioning.md) · [Compositions](composition.md)

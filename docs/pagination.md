@@ -1,6 +1,13 @@
 # Paginate a bucket
 
-One source supplies the first page and the next cursor. Choose `local: .initial` for a database query or `remote: .initial` for a network feed. Both publish the accumulated snapshot and advance the cursor together. A view can accept either as `any PaginatedSource<Messages>`.
+One source supplies pages. The bucket commits the snapshot and the next cursor together. A view can accept either configuration as `any PaginatedSource<Messages>`.
+
+| Where the next page comes from | Configure | Restart at page one |
+| --- | --- | --- |
+| A local database query | `local: .initial { … } next: { … }` | `await messages.load(using: .local)` |
+| A server, optionally with a local cache | `remote: .initial { … } next: { … }` | `await posts.load(using: .remote)` |
+
+For example, the database might supply older messages itself, or it might save messages fetched from the server. In the first case it supplies a cursor. In the second it receives page payloads and returns the complete stored snapshot.
 
 ## Read pages from a database
 
@@ -18,8 +25,10 @@ let messages = Bucket(
   }
 )
 
-await messages.load()                // First 50
-try await messages.loadNext()        // Up to 100
+await messages.load()                // Up to 50
+if messages.pagination.hasNextPage {
+  try await messages.loadNext()       // Up to 100
+}
 await messages.load()                // Reuses the loaded rows
 await messages.load(using: .local)   // Starts again at the first page
 ```
@@ -115,11 +124,19 @@ Pass this source as `local: local` in the list example. Every full remote load s
 
 ## Start or restart navigation
 
-Reading cached rows alone establishes no remote cursor. Until the page provider returns its first successful page, `loadNext()` throws `initialPageNotLoaded` and leaves the snapshot and load error unchanged. Return `next: nil` at the end. Further calls to `loadNext()` then leave the snapshot in place.
+A visible list can come entirely from a cache. With the default `staleAfter: nil`, `await posts.load()` can stop at that cache hit. Use `await posts.load(using: .remote)` when you need the server’s first page and cursor.
+
+| State | `pagination.hasNextPage` | `try await loadNext()` |
+| --- | --- | --- |
+| No first page committed, even if cached rows are visible | `false` | Throws `ContinuumError.initialPageNotLoaded` |
+| Committed page with a next cursor | `true` | Loads that page or joins its in-flight request |
+| Committed page with `next: nil` | `false` | Returns without fetching |
+
+A first-page write must succeed before navigation starts. The bucket keeps the cursor private. A custom store receives the page value, without its cursor.
 
 If `loadNext()` arrives during an initial load or refresh, it waits and checks the resulting cursor. When the initial load fails, `bucket.error` describes that failure and `loadNext()` throws `initialPageNotLoaded`. When a refresh fails after a previous success, the waiting call can still use the retained cursor.
 
-For a remote feed, use `load(using: .remote)` to restart from page one. A published local hit preserves the current cursor and validation time. A published local miss, reset or invalidation clears both. A cache read cannot change the collection under an active page request.
+For a remote feed, a published local hit preserves the current cursor and validation time. A published local miss, reset or invalidation clears both. A cache read cannot change the collection under an active page request.
 
 For remote feeds, [freshness](loading.md#refresh-stale-snapshots) affects `load()`. Once the interval expires, the next automatic load requests page one. In memory, a successful refresh replaces the accumulated pages. A custom store decides how to apply `.initialPage`. Calling `loadNext()` continues from the current cursor even after the interval expires.
 
@@ -141,7 +158,7 @@ do {
 }
 ```
 
-A page failure produces no error update for iterators or compositions. A successful page publishes the updated snapshot. Both outcomes preserve `bucket.error`, including an earlier refresh failure.
+A page failure produces no error update for iterators or compositions. There is no separate `pagination.error`. A successful page publishes the updated snapshot. Both outcomes preserve `bucket.error`, including an earlier refresh failure.
 
 Clearing the snapshot discards the cursor. If an optimistic clear rolls back or the server supplies a replacement, navigation resumes from the restored cursor. [Operation ordering](operation-ordering.md) · [Remote mutations](remote-mutations.md)
 

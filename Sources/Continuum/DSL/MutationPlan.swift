@@ -92,7 +92,7 @@ public struct MutationPlan<Snapshot: Sendable>: Sendable {
     /// `remote`. A successful response is discarded on that path. Endpoint errors throw.
     ///
     /// - Parameters:
-    ///   - id: The index of the entry to edit.
+    ///   - id: The identifier of the entry to edit.
     ///   - edit: Replaces the existing entry.
     ///   - remote: Confirms or replaces the edit after a successful local write.
     public static func update<ID, Item>(
@@ -145,10 +145,10 @@ public struct MutationPlan<Snapshot: Sendable>: Sendable {
     /// Runs the endpoint first and applies its response if the entry is published.
     ///
     /// - Parameters:
-    ///   - id: The index of the entry to edit.
+    ///   - id: The identifier of the entry to edit.
     ///   - operation: The service work, including when the entry is unavailable.
     ///   - apply: Combines the entry with the response. Return `.noChange`
-    ///     to skip the edit. A replacement entry can have a different index.
+    ///     to skip the edit. A replacement entry can have a different ID.
     public static func remote<ID, Item, Response>(
         id: ID,
         _ operation: @escaping @MainActor @Sendable () async throws -> Response,

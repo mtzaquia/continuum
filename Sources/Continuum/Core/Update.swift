@@ -89,7 +89,8 @@ nonisolated public struct Update<Snapshot: Sendable>: Sendable {
 ///
 /// Use `any Source<Profile>` to accept a bucket or composition without specifying
 /// its storage or mutation types. Iteration through an existential uses
-/// `for try await`. Load failures appear in ``error`` and in the update.
+/// `for try await`. Iteration alone never starts a load. An update pairs
+/// availability and error. Observe progress separately through ``isLoading``.
 @MainActor
 public protocol Source<Snapshot>: AnyObject, Observable, AsyncSequence
 where AsyncIterator == AsyncStream<Update<Snapshot>>.Iterator {
@@ -106,6 +107,7 @@ where AsyncIterator == AsyncStream<Update<Snapshot>>.Iterator {
     var isLoading: Bool { get }
 
     /// Loads using automatic source selection and reports failures through ``error``.
+    /// Cancelling a bucket caller ends its wait while shared work can continue.
     func load() async
 }
 
@@ -121,6 +123,10 @@ public protocol PaginatedSource<Snapshot>: Source {
     var pagination: PaginationState { get }
 
     /// Loads the next page, leaving the snapshot error unchanged.
+    ///
+    /// At the end of the collection this returns without fetching. A failed
+    /// page retains its cursor for an explicit retry. Cancelling a caller
+    /// can leave an active page running for other observers.
     ///
     /// - Throws: A missing initial page, cancellation, or a page fetch or write failure.
     func loadNext() async throws

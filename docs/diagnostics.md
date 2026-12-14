@@ -1,6 +1,6 @@
 # Diagnose bucket operations
 
-Enable Apple unified logging during development:
+Set `Continuum.debug` at app startup to follow a load across its local read, remote fetch and write in Console.
 
 ```swift
 import Continuum
@@ -14,7 +14,7 @@ The process-wide setting is safe to access from any concurrency domain.
 
 | Level | Output |
 | --- | --- |
-| `.off` | No optional diagnostics; the default. |
+| `.off` | Default. No optional diagnostics. |
 | `.normal` | Requests, cache decisions, shared work, supersession, failures, and results. |
 | `.trace` | Normal output plus bucket configuration, source attempts, mutation steps, and persistence activity. |
 
@@ -22,7 +22,7 @@ The process-wide setting is safe to access from any concurrency domain.
 
 Filter Console by subsystem `eu.lelfe.continuum`. Narrow by category
 (`load`, `mutation`, `persistence`, `pagination`, `invalidation`, `operation`, or
-`lifecycle`) or an operation identifier:
+`lifecycle`) or an operation identifier. A stale feed refresh might look like this.
 
 ```text
 [load][op:12AB34CD] ⇢ requested bucket="posts" instance=91EAF870 policy=automatic established=true
@@ -30,7 +30,7 @@ Filter Console by subsystem `eu.lelfe.continuum`. Narrow by category
 [load][op:12AB34CD] ✓ loaded bucket="posts" instance=91EAF870 origin=remote count=14 next-page=true
 ```
 
-Shared-work messages identify the operation joined; supersession messages name
+Shared-work messages identify the operation joined. Supersession messages name
 the replacement. Each partition has its own instance identifier. Nested
 Continuum operations preserve the surrounding operation identifier.
 

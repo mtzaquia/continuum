@@ -51,8 +51,8 @@ private struct InputStatus {
 /// Combines observed inputs into a live result on the main actor.
 ///
 /// Each iterator independently receives the current result followed by updates.
-/// Initial unavailability is silent. Required reset transitions clear prior
-/// outcomes before any accompanying failure. Errors never end observation.
+/// An initial state with neither value nor error is silent. Required resets
+/// clear prior outcomes before any accompanying failure. Errors never end observation.
 /// Iterators retain the composition and buffer emitted updates independently.
 /// Input changes can coalesce before an update is emitted.
 ///
@@ -99,7 +99,8 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     ///     ``CompositionError``. Each evaluation maps the list once and shares
     ///     the result between ``error`` and the emitted update. Keep the
     ///     closure free of side effects.
-    ///   - transform: Produces an output when all required inputs succeed.
+    ///   - transform: Runs when all required values are available, even if an
+    ///     input also reports an error. Throwing makes the output unavailable.
     ///     Value and error changes can rerun this closure. Declare observable
     ///     dependencies with `Input` and keep the transform free of side effects.
     public init<each Value: Sendable>(
