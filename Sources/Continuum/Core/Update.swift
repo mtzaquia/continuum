@@ -120,9 +120,31 @@ public extension Source {
     var isLoaded: Bool { value.isAvailable }
 }
 
-/// A source that can continue loading its collection in forward order.
+/// Loads a local-only bucket with an explicit policy.
+///
+/// Use `any Source<Profile> & LocalLoading` to also observe the result.
+/// Buckets with a remote use ``RemoteLoading`` even for local reads.
 @MainActor
-public protocol PaginatedSource<Snapshot>: Source {
+public protocol LocalLoading {
+    /// Reuses a published snapshot with `.automatic` or rereads storage with `.local`.
+    func load(using policy: LocalLoadPolicy) async
+}
+
+/// Loads a remote-backed bucket with an explicit policy.
+///
+/// Accept `any RemoteLoading` to request a refresh without naming the snapshot.
+/// Add ``Source`` to observe the value and any load failure.
+@MainActor
+public protocol RemoteLoading {
+    /// Selects automatic loading, a local read or a remote refresh.
+    func load(using policy: LoadPolicy) async
+}
+
+/// Advances a local or remote collection in forward order.
+///
+/// Use `any Source<Posts> & Paginating` to also load and observe the snapshot.
+@MainActor
+public protocol Paginating {
     /// The current cursor availability and next-page progress.
     var pagination: PaginationState { get }
 
@@ -134,6 +156,22 @@ public protocol PaginatedSource<Snapshot>: Source {
     ///
     /// - Throws: A missing initial page, cancellation, or a page fetch or write failure.
     func loadNext() async throws
+}
+
+/// Accepts typed edits independently of the snapshot they affect.
+///
+/// A bucket without a mutation handler infers `Never` for ``Operation``.
+@MainActor
+public protocol Mutating<Operation> {
+    /// An edit the caller can submit.
+    associatedtype Operation: Sendable
+
+    /// Submits one operation to the mutation queue.
+    ///
+    /// - Returns: The outcome, including a confirmed edit that failed to save locally.
+    /// - Throws: An edit, endpoint, persistence or mutation lifecycle error.
+    @discardableResult
+    func mutate(_ operation: Operation) async throws -> MutationResult
 }
 
 // Preserve resets and successful snapshot refreshes across coalesced observations.

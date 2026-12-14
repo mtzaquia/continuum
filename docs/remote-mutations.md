@@ -97,19 +97,19 @@ let rename: @MainActor @Sendable (PostEdit) -> MutationPlan<IdentifiedArray<Post
 
 ## Annotate a typed bucket
 
-Use `Bucket<Snapshot, Operation, Loading>` for any snapshot. A standalone handler returns `MutationPlan<Snapshot>`. Give the snapshot a domain name to reuse it across sources, handlers and [partitions](partitioning.md#annotate-a-partition).
+Accept `any Mutating<PostEdit>` when a caller only submits edits. A repository can [combine capabilities](loading.md#combine-capabilities) to expose the same operations on buckets with different storage.
 
 ```swift
 typealias Posts = IdentifiedArrayOf<Post>
 
 @MainActor
 protocol FeedRepository {
-  var posts: Bucket<Posts, PostEdit, LoadingKind.RemotePaginated> { get }
-  var drafts: Bucket<Posts, PostEdit, LoadingKind.Local> { get }
+  var posts: any Source<Posts> & Mutating<PostEdit> & Paginating & RemoteLoading { get }
+  var drafts: any Source<Posts> & Mutating<PostEdit> { get }
 }
 ```
 
-For a custom ID, use `IdentifiedArray<ID, Post>` as the snapshot. Swift infers the snapshot type for an inline handler.
+Declare each property with the protocol's exact type or return the bucket from a computed property. For concrete storage, use `Bucket<Snapshot, Operation, Loading>`. A standalone handler returns `MutationPlan<Snapshot>`. For a custom ID, use `IdentifiedArray<ID, Post>` as the snapshot.
 
 Omitting `mutate:` infers `Never` for `Operation`, so callers cannot submit edits. The bucket’s [source configuration](loading.md#configure-sources) independently determines which loading operations it exposes.
 

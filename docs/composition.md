@@ -43,7 +43,7 @@ await overview.load(using: .remoteWhenAvailable)
 
 The policy travels through nested compositions to their bucket inputs, even when a bucket is passed as `any Source<Profile>`.
 
-**Custom sources receive `load()` for every policy.** If `Input(source)` wraps your own `Source` conformance, `.remoteWhenAvailable` can reuse cached data and `.local` can still make a network request. Adding a `load(using:)` overload to your type alone does not change this. [Pass a load closure](#forward-a-policy-to-a-custom-source) to make the choice explicit.
+**Custom sources receive `load()` for every policy.** If `Input(source)` wraps your own `Source` conformance, `.remoteWhenAvailable` can reuse cached data and `.local` can still make a network request. This also applies to custom sources that conform to `LocalLoading` or `RemoteLoading`. [Pass a load closure](#forward-a-policy-to-a-custom-source) to make the choice explicit.
 
 For a [local page query](pagination.md#read-pages-from-a-database), `.automatic` keeps the loaded rows. Both `.local` and `.remoteWhenAvailable` restart at page one.
 

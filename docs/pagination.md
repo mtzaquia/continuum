@@ -1,6 +1,6 @@
 # Paginate a bucket
 
-One source supplies pages. The bucket commits the snapshot and the next cursor together. A view can accept either configuration as `any PaginatedSource<Messages>`.
+One source supplies pages. The bucket commits the snapshot and the next cursor together. A view can accept either configuration as `any Source<Messages> & Paginating`. A button that only checks `pagination` and calls `loadNext()` can take `any Paginating`.
 
 | Where the next page comes from | Configure | Restart at page one |
 | --- | --- | --- |

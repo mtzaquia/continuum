@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Replace `any PaginatedSource<Posts>` with `any Source<Posts> & Paginating`. Use `any Paginating` alone when only `pagination` and `loadNext()` are needed. [Migrate from beta.4](docs/migrating-from-beta-4.md)
+- Combine `LocalLoading` or `RemoteLoading` with `Mutating<Operation>` and `Source<Snapshot>` as needed. [Choose capabilities](docs/loading.md#combine-capabilities)
+- Declare a [partition factory](docs/partitioning.md#annotate-a-partition) with an existential result such as `Partitioned<Account.ID, any Source<Posts> & RemoteLoading>`. Existing concrete partitions keep their inferred types.
+
 ## 3.0.0-beta.4
 
 Continuum 3.0 lets a screen load a bucket or composition through the same interface and page through a local database or a remote feed.

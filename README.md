@@ -14,15 +14,17 @@ if let error = posts.error { showRefreshError(error) }
 
 ## Install
 
-This checkout requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. **Match the guide to the version your app resolves.** The examples here use [3.0.0-beta.4](CHANGELOG.md#300-beta4).
+This checkout requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. The examples here include [unreleased changes](CHANGELOG.md#unreleased) to source capabilities.
 
 | Version | Swift Package Manager dependency | Guide |
 | --- | --- | --- |
 | This checkout | `.package(path: "../Continuum")` for a sibling checkout | [Five-minute start](#five-minute-start) |
-| 3.0 prerelease | `.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.4")` | [Beta.4 guide](#five-minute-start) |
+| 3.0 prerelease | `.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.4")` | [Beta.4 guide](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.4#readme) |
 | Stable 2.x | `.package(url: "https://github.com/mtzaquia/continuum.git", from: "2.1.0")` | [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) |
 
-In Xcode, add the local package or use the [repository URL](https://github.com/mtzaquia/continuum) with **Exact Version** for beta.4 or **Up to Next Major Version** for 2.1.0. [Releases](https://github.com/mtzaquia/continuum/releases) · [Migrate from beta.3](docs/migrating-from-beta-3.md) · [Earlier migration](docs/migrating-from-beta-2.md)
+In Xcode, add the local package or use the [repository URL](https://github.com/mtzaquia/continuum) with **Exact Version** for beta.4 or **Up to Next Major Version** for 2.1.0. [Releases](https://github.com/mtzaquia/continuum/releases)
+
+Migration guides cover [beta.4 to this checkout](docs/migrating-from-beta-4.md), [beta.3 to beta.4](docs/migrating-from-beta-3.md) and [beta.2 to beta.3](docs/migrating-from-beta-2.md).
 
 ## Five-minute start
 
@@ -57,11 +59,16 @@ The call prints `["Hello, Continuum"]`. Loading the composition also loads `post
 
 ## Choose a consumer API
 
+Ask for the [capabilities](docs/loading.md#combine-capabilities) the caller uses. A refresh action can take `any RemoteLoading` alone. A screen that also displays the result can take `any Source<Profile> & RemoteLoading`.
+
 | What the caller needs | Use |
 | --- | --- |
 | Display and load a bucket or composition | `any Source<Snapshot>` |
-| Also request the next page | `any PaginatedSource<Snapshot>` |
-| Apply a load policy, mutate or reset a bucket | Keep the concrete `Bucket` and let Swift infer its type where possible. |
+| Reread a local-only bucket | `any LocalLoading` |
+| Choose a local read or remote refresh on a remote-backed bucket | `any RemoteLoading` |
+| Display and page through a collection | `any Source<Posts> & Paginating` |
+| Submit an edit | `any Mutating<PostEdit>` |
+| Reset a bucket | Keep the concrete `Bucket`. |
 
 Read `value` and `error` independently. An empty collection or an optional `nil` can be a loaded value. Use `.unavailable` for a missing snapshot.
 

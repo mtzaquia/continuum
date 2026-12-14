@@ -14,7 +14,7 @@ let posts = postsByAccount[accountID]
 await posts.load()
 ```
 
-The first subscript for a key runs the factory synchronously on the main actor. Concurrent requests for equal keys get the same instance. A caller outside the main actor can use `await postsByAccount[accountID]` with a sendable key. Keep the factory short and perform I/O in the source closures.
+The first subscript for a key runs the factory synchronously on the main actor. Concurrent requests for equal keys get the same bucket. A caller outside the main actor can use `await postsByAccount[accountID]` when both the key and the result are sendable. Keep the factory short and perform I/O in the source closures.
 
 Create a fresh bucket inside the factory for independent snapshots, errors, freshness, mutations and pagination. If you use custom persistence, include the partition key in the storage address. Resetting a bucket preserves its identity and active subscriptions. Each selected bucket can participate in a [composition](composition.md).
 
@@ -22,13 +22,24 @@ Keys must be hashable. The container retains every selected object for its lifet
 
 ## Annotate a partition
 
-Use `Partitioned<Partition, BucketType>` when a property or protocol requires a type annotation. The returned bucket keeps its [loading capabilities](loading.md#configure-sources) and [typed mutations](remote-mutations.md#annotate-a-typed-bucket).
+Choose the [capabilities](loading.md#combine-capabilities) at construction if every caller needs the same interface.
 
 ```swift
 typealias Posts = IdentifiedArrayOf<Post>
 
+let feeds = Partitioned<Account.ID, any Source<Posts> & RemoteLoading> { id in
+  Bucket(Posts.self, remote: .snapshot {
+    Posts(uniqueElements: try await client.posts(accountID: id))
+  })
+}
+await feeds[accountID].load(using: .remote)
+```
+
+Swift cannot convert a `Partitioned` of concrete buckets into a `Partitioned` of protocol values. To keep concrete buckets for tests or reset, expose a method that returns one bucket at a time. Using `postsByAccount` from the first example, the method returns the same instance the repository owns.
+
+```swift
 @MainActor
-protocol PostRepository {
-  var postsByAccount: Partitioned<Account.ID, Bucket<Posts, Never, LoadingKind.Remote>> { get }
+func posts(for id: Account.ID) -> any Source<Posts> & RemoteLoading {
+  postsByAccount[id]
 }
 ```

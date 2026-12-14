@@ -1,6 +1,6 @@
 # Migrate from 3.0.0-beta.3 to beta.4
 
-Pin `3.0.0-beta.4` and keep `import Continuum`. Start with load calls and store closures. The compiler can infer most bucket types.
+Pin `3.0.0-beta.4` and keep `import Continuum`. Start with load calls and store closures. The compiler can infer most bucket types. If you also plan to move past beta.4, continue with [independent capabilities](migrating-from-beta-4.md).
 
 ## Separate snapshot and page failures
 

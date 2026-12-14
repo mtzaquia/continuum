@@ -16,7 +16,7 @@ These properties describe shared state. After cancellation, the call can return 
 
 ## Accept a bucket or composition
 
-Use `any Source<Profile>` for a screen that needs `value`, `error`, `isLoading`, `isLoaded` and `load()`. Use `any PaginatedSource<Posts>` to also access `pagination` and `loadNext()`. Both support lookup by ID for identified snapshots. Keep the concrete bucket for mutations, reset and explicit source selection.
+Use `any Source<Profile>` for a screen that needs `value`, `error`, `isLoading`, `isLoaded` and `load()`. Identified snapshots also support lookup by ID.
 
 ```swift
 @MainActor
@@ -30,6 +30,30 @@ func observe(_ posts: any Source<IdentifiedArrayOf<Post>>) async throws {
 
 Swift requires `for try await` through an existential. Concrete buckets and compositions support `for await`. Load failures still arrive in `update.error`.
 
+## Combine capabilities
+
+A refresh action can work with any remote-backed bucket. It doesn't need to know what the bucket stores.
+
+```swift
+@MainActor
+func refresh(_ target: any RemoteLoading) async {
+  await target.load(using: .remote)
+}
+```
+
+When the caller also needs to display the result, add `Source`. For example, a feed can accept `any Source<Posts> & RemoteLoading & Paginating` to observe posts, refresh them and load more.
+
+| Capability | What the caller can do |
+| --- | --- |
+| `LocalLoading` | Choose `.automatic` or `.local` on a local-only bucket. |
+| `RemoteLoading` | Choose `.automatic`, `.local` or `.remote` on a remote-backed bucket. |
+| `Paginating` | Inspect `pagination` and call `try await loadNext()` on a local or remote feed. |
+| `Mutating<PostEdit>` | Submit a typed edit with `try await mutate(_:)` and inspect the `MutationResult`. |
+
+Each bucket conforms to one loading protocol. A remote bucket handles local reads through `RemoteLoading`. Both loading protocols let callers request a load without observing it. Include `Source` to inspect `error`. Keep the concrete bucket for `reset()`.
+
+A composition exposes `Source` and has its own [policies for loading inputs](composition.md). To select a composition policy directly, keep its concrete type.
+
 ## Choose the snapshot
 
 ```swift
@@ -40,7 +64,7 @@ let posts = Bucket(IdentifiedArrayOf<Post>.self)
 
 `Bucket<Snapshot, Operation, Loading>` uses one snapshot type for local storage, remote loads, edits, composition inputs and updates. Ordinary arrays preserve duplicates. Choose `IdentifiedArrayOf<Post>` for unique posts by `Post.id` or `IdentifiedArray<ID, Post>` for a custom ID. Continuum exports both types from [Swift Identified Collections](https://github.com/pointfreeco/swift-identified-collections).
 
-Swift can infer the snapshot from a source, as in `Bucket(remote: .snapshot { try await client.profile() })`. For a stored property or protocol requirement, use `Bucket<Snapshot, Operation, Loading>`. Omitting `mutate:` infers `Never` for `Operation`. [Typed handlers](remote-mutations.md#annotate-a-typed-bucket)
+Swift can infer the snapshot from a source, as in `Bucket(remote: .snapshot { try await client.profile() })`. To spell out the concrete type, use `Bucket<Snapshot, Operation, Loading>`. Omitting `mutate:` infers `Never` for `Operation`. [Typed handlers](remote-mutations.md#annotate-a-typed-bucket)
 
 ## Configure sources
 

@@ -20,7 +20,7 @@
 //  SOFTWARE.
 //
 
-/// Creates and retains one object per key on the main actor.
+/// Creates and retains one value per key on the main actor.
 ///
 /// Use a factory that creates a fresh bucket for each key. Resetting that
 /// bucket preserves its identity and leaves other partitions untouched.
@@ -31,7 +31,7 @@
 /// }
 /// ```
 @MainActor
-public final class Partitioned<Key: Hashable, Value: AnyObject> {
+public final class Partitioned<Key: Hashable, Value> {
     private let create: @MainActor (Key) -> Value
     private var values: [Key: Value] = [:]
 
@@ -43,7 +43,7 @@ public final class Partitioned<Key: Hashable, Value: AnyObject> {
         self.create = create
     }
 
-    /// Returns the same object for equal keys, including concurrent requests.
+    /// Returns the cached value for equal keys, including concurrent requests.
     public subscript(key: Key) -> Value {
         if let value = values[key] { return value }
         let value = create(key)

@@ -7,5 +7,7 @@
 ## Continuum
 
 - Start with [llms.txt](llms.txt) for the public contracts and source map. Match examples to the consumer's resolved version. Migration guides describe the versions named in their titles.
+- In consumer examples, [combine capabilities](docs/loading.md#combine-capabilities) according to the calls the consumer makes. Use `Source` for observation and automatic loads. Explicit loading, paging and mutations can each stand alone. Keep the concrete bucket for reset.
+- When changing capabilities, cover the public API in [BucketTypeTests](Tests/ContinuumTests/BucketTypeTests.swift). Check local and remote policies separately, including that local-only buckets reject `.remote`. Exercise a [partitioned repository](docs/partitioning.md#annotate-a-partition) without requiring callers to name a loading kind.
 - Check behaviour against the relevant suite in [Tests/ContinuumTests](Tests/ContinuumTests). Run `swift test` for the package. The [Ensemble fixture](IntegrationTests/EnsembleConsumer/README.md) and [sample app](SampleApp/README.md) exercise consumers separately.
 - When a public contract changes, keep the Swift comments, affected guides, examples and [changelog](CHANGELOG.md) in sync. Check [llms.txt](llms.txt) for the same rule.

@@ -4,12 +4,17 @@
 
 ## Match the consumer's version
 
-Check the app’s `Package.resolved` or local package path. This file describes [3.0.0-beta.4](CHANGELOG.md#300-beta4). Bucket loads throw in [beta.3](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme). See [migration steps](docs/migrating-from-beta-3.md). For [2.1.0](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme), use the examples at that tag.
+Check the app’s `Package.resolved` or local package path before suggesting code.
+
+- This checkout includes [unreleased capabilities](CHANGELOG.md#unreleased). [Migrate from beta.4](docs/migrating-from-beta-4.md) by replacing `any PaginatedSource<Posts>` with `any Source<Posts> & Paginating`.
+- [Beta.4](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/llms.txt) uses `PaginatedSource<Snapshot>`. Keep concrete buckets for explicit policies, edits and reset on that version.
+- Bucket loads throw in [beta.3](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme). See [beta.3 to beta.4](docs/migrating-from-beta-3.md). For [2.1.0](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme), use the examples at that tag.
 
 ## Build a feature
 
 - Retain one `Bucket` per shared snapshot. Use `Partitioned { key in … }` to build a fresh bucket per key. Access it as `partitions[key]`. Include the key in any persistent storage address.
-- Accept `any Source<Profile>` to display and load a bucket or composition. Use `any PaginatedSource<Posts>` for forward paging. Keep the concrete bucket for reset, typed mutations and source policies.
+- Accept `any Source<Profile>` to display and load a bucket or composition. [Combine capabilities](docs/loading.md#combine-capabilities) with `&` or accept them alone. `LocalLoading` is for local-only buckets. `RemoteLoading` accepts all three policies, including `.local`. `Paginating` adds forward paging and `Mutating<Operation>` accepts typed edits. Keep the concrete bucket for reset.
+- For a [partition](docs/partitioning.md#annotate-a-partition), declare the factory result up front, e.g. `Partitioned<Int, any Source<Posts> & Paginating>`, or expose a per-key accessor over concrete storage.
 - Let Swift infer `Bucket<Snapshot, Operation, Loading>`. Omitting `mutate:` infers `Never`. [LoadingKind](docs/loading.md#annotate-a-bucket) determines which policies and paging methods compile.
 - Use `[Post]` to preserve duplicates or `IdentifiedArrayOf<Post>` for unique IDs. Keep the ID key path consistent across replacements. `posts[id]` reads the published item without fetching.
 - A failed refresh can leave data available. Only `.unavailable` means no snapshot. `.available(nil)` and `.available([])` are loaded. Iteration emits `Update(value:error:)` without starting a load. Use `for await` on concrete types and `for try await` on source existentials.

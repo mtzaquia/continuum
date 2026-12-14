@@ -36,7 +36,7 @@ struct BucketTests {
         } next: { cursor in
             Page(value: [1, cursor], next: nil)
         })
-        let source: any PaginatedSource<[Int]> = feed
+        let source: any Source<[Int]> & Paginating & LocalLoading = feed
         let child = Composition { Input(source) } transform: { $0 }
         do {
             try await source.loadNext()
@@ -55,7 +55,7 @@ struct BucketTests {
         await child.load(using: .remoteWhenAvailable)
         #expect(child.value == .available([2]))
         #expect(source.pagination.hasNextPage)
-        await feed.load(using: .local)
+        await source.load(using: .local)
         #expect(source.value == .available([3]))
         try await feed.reset()
         #expect(source.value == .unavailable)

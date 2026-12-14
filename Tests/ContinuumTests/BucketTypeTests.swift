@@ -16,7 +16,7 @@ struct BucketTypeTests {
             },
             mutate: { (cards: Cards) in .update { _ in .available(cards) } }
         )
-        let pages: any PaginatedSource<Cards> = bucket
+        let pages: any Source<Cards> & Paginating & Mutating<Cards> & RemoteLoading = bucket
         let child = Composition { Input(pages) } transform: { $0 }
         let sources: [any Source<Cards>] = [pages, child]
         for source in sources {
@@ -33,6 +33,32 @@ struct BucketTypeTests {
         try await pages.loadNext()
         #expect(!pages.pagination.hasNextPage)
         #expect(pages[2].map(\.code) == .available("b"))
+        try await pages.mutate([Card(id: 3, code: "c")])
+        #expect(pages[3].map(\.code) == .available("c"))
+        await pages.load(using: .remote)
+        #expect(try pages.value.get().ids == [1])
+        #expect(pages.pagination.hasNextPage)
+    }
+
+    @Test("Partitions expose only the requested capabilities and share one bucket per key")
+    func partitionCapabilities() async throws {
+        typealias Options = any Source<Bool> & RemoteLoading & Mutating<OptionOperation>
+        let options = Partitioned<String, Options> { _ in
+            Bucket(remote: .snapshot { false }, mutate: { (edit: OptionOperation) in
+                switch edit {
+                case .set(let flag): .update { _ in .available(flag) }
+                }
+            })
+        }
+
+        let loader: any RemoteLoading = options["A"]
+        let editor: any Mutating<OptionOperation> = options["A"]
+        await loader.load(using: .remote)
+        #expect(options["A"].value == .available(false))
+        try await editor.mutate(.set(true))
+        await loader.load(using: .local)
+        #expect(options["A"].value == .available(true))
+        #expect(options["B"].value == .unavailable)
     }
 
     @Test("A custom Source receives load() unless its input explicitly forwards the policy",
