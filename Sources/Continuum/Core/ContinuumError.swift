@@ -27,7 +27,7 @@ public enum ContinuumError: LocalizedError, Sendable {
     /// The local store returned a different availability than the write required.
     case inconsistentStoredAvailability(namespace: String)
 
-    /// The paginated bucket has not loaded its initial remote page.
+    /// The paginated bucket has not loaded its initial page.
     case initialPageNotLoaded(namespace: String)
 
     /// A caller-facing description of the error.
@@ -36,7 +36,7 @@ public enum ContinuumError: LocalizedError, Sendable {
         case .inconsistentStoredAvailability(let namespace):
             "The local write returned unexpected availability for bucket \(namespace.debugDescription)."
         case .initialPageNotLoaded(let namespace):
-            "The initial remote page has not been loaded for data bucket \(namespace.debugDescription)."
+            "The initial page has not been loaded for data bucket \(namespace.debugDescription)."
         }
     }
 }

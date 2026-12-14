@@ -37,6 +37,9 @@ public enum LoadingKind {
     /// A snapshot read from local storage.
     public enum Local: LocalLoadingKind {}
 
+    /// A local feed read one page at a time.
+    public enum LocalPaginated: LocalLoadingKind, PaginatedLoadingKind {}
+
     /// A snapshot that can be refreshed remotely.
     public enum Remote: RemoteLoadingKind {}
 
@@ -87,6 +90,29 @@ public extension Bucket {
         mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
     ) where Loading == LoadingKind.Remote {
         self.init(name: name, storage: local, loader: remote.loader, mutate: mutate)
+    }
+}
+
+public extension Bucket where Loading == LoadingKind.LocalPaginated {
+    /// Reads pages from a local source and keeps the loaded collection in memory.
+    convenience init(
+        _ type: Snapshot.Type = Snapshot.self,
+        name: String? = nil,
+        local: LocalPageSource<Snapshot>
+    ) where Operation == Never {
+        self.init(type, name: name, local: local, mutate: Self.noMutation)
+    }
+
+    /// Reads local pages with typed edits to the in-memory snapshot.
+    ///
+    /// Perform any database writes in the mutation handler's asynchronous operation.
+    convenience init(
+        _ type: Snapshot.Type = Snapshot.self,
+        name: String? = nil,
+        local: LocalPageSource<Snapshot>,
+        mutate: @escaping @MainActor @Sendable (Operation) -> MutationPlan<Snapshot>
+    ) {
+        self.init(name: name, storage: local.storage, loader: local.loader, mutate: mutate)
     }
 }
 

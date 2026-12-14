@@ -4,7 +4,7 @@ Use `try await bucket.reset()` to discard the snapshot. Reset waits for any loca
 
 ## Observe application events
 
-Pass a sendable event-sequence factory to `LocalSource.inMemory(invalidationSignal:)`. Each event resets that bucket. A subsequent load can fetch a replacement.
+Pass a sendable event-sequence factory to `LocalSource.inMemory(invalidationSignal:)`. Each event resets that bucket. A subsequent load can fetch a replacement. For a [local page query](pagination.md#read-pages-from-a-database), pass the same factory to `local: .initial(invalidationSignal:)`. Invalidation clears the loaded rows and cursor while leaving the database intact.
 
 ```swift
 import Continuum

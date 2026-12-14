@@ -319,8 +319,9 @@ extension Bucket: PaginatedSource where Loading: PaginatedLoadingKind {}
 public extension Bucket where Loading: LocalLoadingKind {
     /// Loads the snapshot from memory or local storage.
     ///
-    /// Use `.local` to pick up changes made outside this bucket. Read
-    /// ``error`` for a local read failure.
+    /// Use `.local` to pick up changes made outside this bucket. For local
+    /// pages, this restarts the query at the first page. A failed read
+    /// publishes ``error`` and keeps the previous snapshot and cursor.
     ///
     /// - Parameter policy: Whether to reuse the publication or read local storage.
     func load(using policy: LocalLoadPolicy) async {
@@ -356,7 +357,7 @@ public extension Bucket where Loading: PaginatedLoadingKind {
         )
     }
 
-    /// Loads the next remote page and publishes the local store's result.
+    /// Loads the next page and publishes the updated snapshot.
     ///
     /// Concurrent calls for the same cursor share one source operation. Page
     /// work waits for pending mutations and resets before capturing its base
@@ -364,13 +365,12 @@ public extension Bucket where Loading: PaginatedLoadingKind {
     /// Once the page is committing, they wait for its snapshot and cursor.
     /// At the end of the collection, the current snapshot stays published.
     ///
-    /// Load the initial remote page with ``load(using:)`` before calling this
-    /// method. A local-only initial load does not establish a remote cursor.
-    /// This method waits for an automatic initial load or a remote snapshot
-    /// fetch, then checks the published cursor even if the refresh failed.
+    /// Load the first page before calling this method. Reading cached rows
+    /// alone cannot establish a remote cursor. This method waits for an
+    /// initial load or refresh, then checks the last committed cursor.
     ///
     /// - Throws: ``ContinuumError/initialPageNotLoaded(namespace:)`` before an initial
-    ///   remote page, `CancellationError` for cancellation or supersession,
+    ///   page, `CancellationError` for cancellation or supersession,
     ///   or a page fetch or persistence error. Page failures leave ``error``
     ///   and the cursor unchanged so the caller can retry.
     func loadNext() async throws {
@@ -632,10 +632,11 @@ extension Bucket {
             case .automatic:
                 try await waitForMutations(waitingForCommit: activeFetch?.request == .nextPage)
                 try await loadAutomatic()
-            case .local:
+            case .local where Loading.self != LoadingKind.LocalPaginated.self:
                 try await waitForMutations(waitingForCommit: true)
                 try await loadLocal(automatic: false)
-            case .remote:
+            case .local, .remote:
+                // A forced load from the page provider restarts navigation.
                 try await waitForMutations(waitingForCommit: true)
                 try await waitForLoad(refreshSnapshot().task)
             }
@@ -664,7 +665,7 @@ extension Bucket {
             continuumDebug(.loadReturnedMemory(logIdentity, count: countPublishedValues, freshness: freshness))
             return
         }
-        if hasRemoteSource {
+        if loader != nil {
             try await waitForLoad(refreshSnapshot().task)
         } else {
             publishLocalMiss()
@@ -772,13 +773,18 @@ extension Bucket {
         continuing base: (snapshot: Snapshot, validatedAt: ContinuousClock.Instant)? = nil
     ) -> FetchTask {
         let request: FetchRequest = base == nil ? .snapshot : .nextPage
-        supersedeFetch(replacement: request == .nextPage ? request.operation : "remote-load")
+        let origin = hasRemoteSource ? "remote" : "local"
+        supersedeFetch(replacement: request == .nextPage ? request.operation : "\(origin)-load")
         let task = Task<Void, any Error> { [weak self] in
             try Task.checkCancellation()
             guard let self, let current = activeFetch else { throw CancellationError() }
             defer { if activeFetch?.task == current.task { activeFetch = nil } }
             do {
-                if request == .snapshot { continuumDebug(.remoteSourceStarted(logIdentity)) }
+                if request == .snapshot {
+                    continuumDebug(hasRemoteSource
+                        ? .remoteSourceStarted(logIdentity)
+                        : .localSourceStarted(logIdentity, index: 1, total: 1))
+                }
                 let response = try await fetch()
                 try Task.checkCancellation()
                 let snapshot = try await storeFetchedSnapshot(response.snapshot, appendingTo: base?.snapshot)
@@ -792,7 +798,7 @@ extension Bucket {
                 switch request {
                 case .snapshot:
                     continuumDebug(.loadCompleted(
-                        logIdentity, origin: "remote", count: snapshotCount(snapshot), hasNextPage: response.next != nil
+                        logIdentity, origin: origin, count: snapshotCount(snapshot), hasNextPage: response.next != nil
                     ))
                 case .nextPage:
                     continuumDebug(.paginationCompleted(
@@ -803,7 +809,7 @@ extension Bucket {
                 try Task.checkCancellation()
                 logFailure(error, operation: request.operation)
                 switch request {
-                case .snapshot: setLoadFailure(.remote(error))
+                case .snapshot: setLoadFailure(hasRemoteSource ? .remote(error) : .local(error))
                 case .nextPage: throw error
                 }
             }

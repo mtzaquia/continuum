@@ -26,6 +26,7 @@ public enum LocalLoadPolicy: Sendable {
     case automatic
 
     /// Reads the local source even when a snapshot is already available.
+    /// A locally paginated query starts again at the first page.
     case local
 }
 

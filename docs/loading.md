@@ -48,11 +48,12 @@ Each bucket has one writable local source and can have one remote source. Omit `
 
 Swift infers the loading kind from the sources. Use that kind as the final generic argument when you annotate a bucket, including the bucket type inside `Partitioned`.
 
-| Remote configuration | Loading kind | Snapshot and page capabilities |
+| Configuration | Loading kind | Snapshot and page capabilities |
 | --- | --- | --- |
-| Omit `remote:` | `LoadingKind.Local` | `load()` and `load(using: .local)` |
-| `.snapshot { … }` | `LoadingKind.Remote` | Also supports `load(using: .remote)` and time-based validation |
-| `.initial { … } next: { … }` | `LoadingKind.RemotePaginated` | Explicit snapshot policies and freshness, plus `pagination` and `loadNext()` |
+| Local snapshot | `LoadingKind.Local` | `load()` and `load(using: .local)` |
+| `local: .initial { … } next: { … }` | `LoadingKind.LocalPaginated` | Local policies plus `pagination` and `loadNext()` |
+| `remote: .snapshot { … }` | `LoadingKind.Remote` | Also supports `load(using: .remote)` and time-based validation |
+| `remote: .initial { … } next: { … }` | `LoadingKind.RemotePaginated` | Explicit snapshot policies and freshness, plus `pagination` and `loadNext()` |
 
 [Pagination and local storage](pagination.md)
 
@@ -67,11 +68,13 @@ Swift infers the loading kind from the sources. Use that kind as the final gener
 | Stale snapshot | Refresh directly from remote. Keep the published value visible until the refresh succeeds. |
 | No snapshot | Read local storage. Fetch remotely on a miss or when validation is due, if a remote source exists. |
 
+For a [local page query](pagination.md#read-pages-from-a-database), `load()` keeps the loaded rows. An explicit `.local` reload requests page one and supersedes a pending page.
+
 Use `load(using: .local)` to read changes made outside the bucket, including on local-only buckets. For example, a failed optimistic edit can restore a published value of `1` and a separately captured stored value of `2`. A fresh `load()` keeps `1`. An explicit local read publishes `2`.
 
 Use `load(using: .remote)` to request a remote snapshot. It joins an active snapshot fetch or starts a new one, superseding any page fetch. When passing a policy as a variable, use `LocalLoadPolicy` for local-only buckets and `LoadPolicy` for remote-backed buckets.
 
-Both `.available([])` and `.available(nil)` are local hits for their respective payload types. A failed local read publishes the error and ends that read without falling back to remote. When the bucket publishes a local miss, the snapshot becomes unavailable and `error` clears. A `.local` read can publish during a remote snapshot fetch. It never replaces a newer publication, an active page’s base or a snapshot already committing. [Overlapping operations](operation-ordering.md#read-while-a-refresh-runs)
+Both `.available([])` and `.available(nil)` are local hits for their respective payload types. A failed local read publishes the error and ends that read without falling back to remote. When the bucket publishes a local miss, the snapshot becomes unavailable and `error` clears. For a remote-backed bucket, a `.local` read can publish during a remote snapshot fetch. It never replaces a newer publication, an active page’s base or a snapshot already committing. [Overlapping operations](operation-ordering.md#read-while-a-refresh-runs)
 
 Continuum writes full remote results to custom stores and publishes the snapshot the store commits. A forced refresh can use the write result without a separate local read. In memory, publication also updates the local value.
 
@@ -87,7 +90,7 @@ let posts = Bucket(
 )
 ```
 
-For [paginated sources](pagination.md), only the first page starts a new interval. Fetching more pages leaves the interval unchanged. Before that first success, the local data is unvalidated. On the first load, a local hit can appear while remote validation runs. Once a snapshot is published, automatic validation skips the local read.
+For [paginated remotes](pagination.md), only the first page starts a new interval. Fetching more pages leaves the interval unchanged. Before that first success, the local data is unvalidated. On the first load, a local hit can appear while remote validation runs. Once a snapshot is published, automatic validation skips the local read.
 
 - `nil` disables time-based validation. `.zero` requires validation on every automatic snapshot load with a remote source. Durations must be nonnegative.
 - Only a successful full remote load starts a new interval. Clearing the snapshot clears freshness. Rollback restores the prior interval.

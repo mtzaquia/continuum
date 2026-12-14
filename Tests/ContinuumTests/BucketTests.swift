@@ -27,6 +27,134 @@ struct BucketTests {
         case sell
     }
 
+    @Test("Local pagination reuses its window until a local reload or reset")
+    func localPages() async throws {
+        let reads = Counter()
+        let feed = Bucket([Int].self, local: .initial {
+            await reads.increment()
+            return Page(value: [await reads.value], next: 2)
+        } next: { cursor in
+            Page(value: [1, cursor], next: nil)
+        })
+        let source: any PaginatedSource<[Int]> = feed
+        let child = Composition { Input(source) } transform: { $0 }
+        do {
+            try await source.loadNext()
+            Issue.record("A page requires an initial read")
+        } catch ContinuumError.initialPageNotLoaded {}
+        #expect(source.error == nil)
+        await child.load()
+        #expect(child.value == .available([1]))
+        try await source.loadNext()
+        try await source.loadNext()
+        await child.load()
+        #expect(child.value == .available([1, 1, 2]))
+        #expect(!source.pagination.hasNextPage)
+        #expect(await reads.value == 1)
+
+        await child.load(using: .remoteWhenAvailable)
+        #expect(child.value == .available([2]))
+        #expect(source.pagination.hasNextPage)
+        await feed.load(using: .local)
+        #expect(source.value == .available([3]))
+        try await feed.reset()
+        #expect(source.value == .unavailable)
+        #expect(!source.pagination.hasNextPage)
+        await source.load()
+        #expect(source.value == .available([4]))
+    }
+
+    @Test("Local retries preserve the cursor and separate page failures from refresh failures")
+    func localPageRetry() async throws {
+        let reads = Counter()
+        let pages = Counter()
+        let feed = Bucket(local: .initial {
+            await reads.increment()
+            switch await reads.value {
+            case 2: throw TestError.refresh
+            case 3: throw CancellationError()
+            default: return Page(value: [1], next: 2)
+            }
+        } next: { cursor in
+            await pages.increment()
+            if await pages.value == 1 { throw TestError.failed }
+            return Page(value: [cursor], next: nil)
+        })
+        await feed.load()
+        await feed.load(using: .local)
+        await feed.load(using: .local)
+        #expect(feed.error as? TestError == .refresh)
+        await #expect(throws: TestError.failed) { try await feed.loadNext() }
+        #expect(feed.value == .available([1]))
+        #expect(feed.pagination.hasNextPage)
+        #expect(feed.error as? TestError == .refresh)
+        try await feed.loadNext()
+        #expect(feed.value == .available([1, 2]))
+        #expect(feed.error as? TestError == .refresh)
+        await feed.load(using: .local)
+        #expect(feed.error == nil)
+        #expect(feed.value == .available([1]))
+    }
+
+    @Test("Local indexed pages merge into the edited window and leave the query unchanged")
+    func localIndexedPages() async throws {
+        let feed = Bucket(Labels.self, local: .initial {
+            Page(value: [Label(id: 1, text: "one"), Label(id: 2, text: "two")], next: 3)
+        } next: { id in
+            Page(value: [Label(id: 2, text: "updated"), Label(id: id, text: "three")], next: nil)
+        }, mutate: { (label: Label) in .update(id: label.id) { _ in label } })
+        await feed.load()
+        try await feed.mutate(Label(id: 1, text: "edited"))
+        try await feed.loadNext()
+        #expect(try feed.value.get().map(\.text) == ["edited", "updated", "three"])
+        await feed.load(using: .local)
+        #expect(try feed.value.get().map(\.text) == ["one", "two"])
+    }
+
+    @Test("Local nested pages preserve sibling fields and invalidate together")
+    func localNestedPages() async throws {
+        nonisolated struct Feed: Sendable, Equatable {
+            var title: String
+            var rows: [Int]
+        }
+        let (events, signal) = AsyncStream<Void>.makeStream()
+        defer { signal.finish() }
+        let feed = Bucket(Feed.self, local: .initial(appending: \.rows, invalidationSignal: { events }) {
+            Page(value: Feed(title: "first", rows: [1]), next: 2)
+        } next: { cursor in
+            Page(value: Feed(title: "later", rows: [cursor]), next: 3)
+        })
+        await feed.load()
+        try await feed.loadNext()
+        var updates = feed.makeAsyncIterator()
+        #expect(await updates.next()?.value == .available(Feed(title: "first", rows: [1, 2])))
+        #expect(feed.pagination.hasNextPage)
+        signal.yield(())
+        #expect(await updates.next()?.value == .unavailable)
+        #expect(!feed.pagination.hasNextPage)
+    }
+
+    @Test("An explicit local restart supersedes a pending page")
+    func restartLocalFeed() async throws {
+        let page = SnapshotGate<[Int]>()
+        let feed = Bucket(local: .initial {
+            Page(value: [1], next: 2)
+        } next: { _ in
+            Page(value: await page.load(), next: nil)
+        })
+        await feed.load()
+        let pending = Task { try await feed.loadNext() }
+        await page.waitForLoads(1)
+        #expect(!feed.isLoading)
+        #expect(feed.pagination.isLoadingNextPage)
+        await feed.load(using: .local)
+        await page.complete(load: 1, with: [2])
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        #expect(feed.value == .available([1]))
+        #expect(feed.pagination.hasNextPage)
+        #expect(!feed.pagination.isLoadingNextPage)
+    }
+
     @Test("A singleton bucket stores and removes its value")
     func singletonMemory() async throws {
         let count = Bucket(Int.self, local: LocalSource.testStore { 0 }, mutate: writeValue)

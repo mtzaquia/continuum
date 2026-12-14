@@ -64,7 +64,7 @@ The guides describe the API at this repository revision, including the [3.0.0-be
 - [Configure bucket sources and load data](docs/loading.md).
 - [Partition a bucket](docs/partitioning.md) by account, filter, or another identity.
 - [Compose live values](docs/composition.md), [resolve related entries](docs/composition.md#resolve-related-entries), or [observe an external source](docs/composition.md#observe-an-external-source).
-- [Paginate a bucket](docs/pagination.md) and retry a failed page.
+- Paginate a [database query](docs/pagination.md#read-pages-from-a-database) or [remote feed](docs/pagination.md#append-pages-to-a-list) and retry a failed page.
 - [Persist snapshots](docs/persistence.md), [apply optimistic mutations](docs/remote-mutations.md), or [reset invalid data](docs/invalidation.md).
 - [Understand ordering and cancellation](docs/operation-ordering.md), [manage lifetime](docs/resource-lifetime.md), and [inspect diagnostics](docs/diagnostics.md).
 

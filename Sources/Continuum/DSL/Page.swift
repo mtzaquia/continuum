@@ -20,10 +20,10 @@
 //  SOFTWARE.
 //
 
-/// A remote payload and its next cursor.
+/// A page payload and its next cursor.
 ///
-/// Return `nil` from ``next`` when this page is the end of the remote
-/// collection. Cursor values remain inside the remote-source configuration and
+/// Return `nil` from ``next`` when this page is the end of the
+/// collection. Cursor values remain inside the source configuration and
 /// are not exposed by the bucket.
 nonisolated public struct Page<
     Snapshot: Sendable,

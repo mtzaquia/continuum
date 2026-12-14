@@ -1,6 +1,8 @@
 # Coordinate overlapping operations
 
-Each bucket, including each selected partition, can run one local read and one remote fetch at a time. Snapshot and page requests share the remote slot. Mutations run in order. Once a local write is reserved, competing operations wait for the write and its publication to finish.
+Each bucket, including each selected partition, runs one snapshot or page fetch at a time. A remote-backed bucket can also read its local cache during a fetch. Mutations run in order. Once a local write is reserved, competing operations wait for the write and its publication to finish.
+
+For a [local page query](pagination.md#read-pages-from-a-database), `.local` joins an initial read or supersedes an active next page and restarts the query. A superseded `loadNext()` throws `CancellationError`. The cache rules below apply to remote-backed buckets.
 
 ## Read while a refresh runs
 

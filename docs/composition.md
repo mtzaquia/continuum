@@ -41,6 +41,8 @@ await overview.load(using: .remoteWhenAvailable)
 | `.local` | Read local data regardless of freshness. A local miss leaves the input unavailable. |
 | `.remoteWhenAvailable` | Fetch directly from the remote source when the bucket has one. Read local data for local-only buckets. |
 
+For a [local page query](pagination.md#read-pages-from-a-database), `.automatic` keeps the loaded rows. Both `.local` and `.remoteWhenAvailable` restart at page one.
+
 `load(using:)` loads independent sources concurrently. Each top-level call asks each participating source to load once, even across nested compositions. For example, if two sections use the same profile bucket, both wait for its refresh. If the second section reaches the bucket after the refresh succeeds or fails, it uses that outcome. A new call can retry the source.
 
 `isLoading` stays true while one or more calls are active. Before returning, `load` processes pending observations of the composition's inputs. A cache hit that leaves all inputs untouched skips the transform.
@@ -102,7 +104,7 @@ The resolver keeps results in this input. Reading `authors` inside the closure n
 
 - **Load.** `rows.load()` loads the root and waits for its relationships to settle. Policies apply to the root. Even `.local` can call the API through this closure. Use `Input(posts, loads: false)` to manage root loads yourself while still resolving published posts.
 - **Paginate or edit.** Call `posts.loadNext()` to advance the cursor. The page can finish before its authors arrive. Pages and edits reuse existing results and pending work for IDs still present. An ID that leaves the root is discarded.
-- **Refresh.** A successful full remote load of `posts` resolves every ID again, even if the same posts return. A local cache hit reuses existing results. A complete cached pair can appear while a refresh runs.
+- **Refresh.** A successful full remote load or local page restart resolves every ID again, even if the same posts return. A local cache hit reuses existing results. A complete cached pair can appear while a refresh runs.
 - **Failure.** While lookups are pending or if one fails, the last complete pair stays visible. If several authors fail, the input reports the first failure in post order, regardless of which request finished first.
 - **Retry.** Call `rows.load()` to retry failed lookups. The root applies its own freshness policy first. Only attempts that had already failed when the call began and are still current get retried. Overlapping calls share a retry. Retry a failed page request on `posts`.
 - **Reset.** Resetting `posts` clears the pair and cancels outstanding lookups. Resetting `authors` alone leaves the pair intact.

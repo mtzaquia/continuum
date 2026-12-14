@@ -203,3 +203,101 @@ public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
         return Self(base: local)
     }
 }
+
+/// Reads pages from a local collection, such as a database query.
+///
+/// Each bucket keeps the loaded rows and its cursor in memory. An explicit
+/// `load(using: .local)` reads a new first page. Reset and invalidation
+/// discard the loaded rows and cursor without modifying the database.
+/// To store pages fetched from a remote instead, use ``PaginatedLocalSource``.
+public struct LocalPageSource<Snapshot: Sendable>: Sendable {
+    let storage: LocalSource<Snapshot>
+    let loader: SnapshotLoader<Snapshot>
+
+    private init<Cursor: Sendable>(
+        storage: PaginatedLocalSource<Snapshot>,
+        initial: @escaping @Sendable () async throws -> Page<Snapshot, Cursor>,
+        next: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
+    ) {
+        self.storage = storage.base
+        loader = SnapshotLoader(staleAfter: nil) {
+            loadedPage(from: try await initial(), load: next)
+        }
+    }
+
+    /// Appends all elements, including duplicates.
+    ///
+    /// - Parameters:
+    ///   - invalidationSignal: Each event discards the loaded pages and cursor.
+    ///   - firstPage: Reads the first page on an initial load or explicit local reload.
+    ///   - next: Reads a page using the last committed cursor.
+    public static func initial<Cursor: Sendable, Element: Sendable>(
+        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil,
+        _ firstPage: @escaping @Sendable () async throws -> Page<Snapshot, Cursor>,
+        next: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
+    ) -> Self where Snapshot == [Element] {
+        Self(
+            storage: .inMemory(invalidationSignal: invalidationSignal),
+            initial: firstPage,
+            next: next
+        )
+    }
+
+    /// Updates existing IDs and appends new IDs.
+    ///
+    /// - Parameters:
+    ///   - invalidationSignal: Each event discards the loaded pages and cursor.
+    ///   - firstPage: Reads the first page on an initial load or explicit local reload.
+    ///   - next: Reads a page using the last committed cursor.
+    public static func initial<Cursor: Sendable, ID: SendableMetatype, Item>(
+        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil,
+        _ firstPage: @escaping @Sendable () async throws -> Page<Snapshot, Cursor>,
+        next: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
+    ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
+        Self(
+            storage: .inMemory(invalidationSignal: invalidationSignal),
+            initial: firstPage,
+            next: next
+        )
+    }
+
+    /// Appends all elements to the selected collection, including duplicates.
+    ///
+    /// - Parameters:
+    ///   - collection: The field to extend. Other fields retain their current values.
+    ///   - invalidationSignal: Each event discards the loaded pages and cursor.
+    ///   - firstPage: Reads the first page on an initial load or explicit local reload.
+    ///   - next: Reads a page using the last committed cursor.
+    public static func initial<Cursor: Sendable, Element: Sendable>(
+        appending collection: WritableKeyPath<Snapshot, [Element]> & Sendable,
+        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil,
+        _ firstPage: @escaping @Sendable () async throws -> Page<Snapshot, Cursor>,
+        next: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
+    ) -> Self {
+        Self(
+            storage: .inMemory(appending: collection, invalidationSignal: invalidationSignal),
+            initial: firstPage,
+            next: next
+        )
+    }
+
+    /// Updates existing IDs and appends new IDs in the selected collection.
+    ///
+    /// - Parameters:
+    ///   - collection: The field to extend. Other fields retain their current values.
+    ///   - invalidationSignal: Each event discards the loaded pages and cursor.
+    ///   - firstPage: Reads the first page on an initial load or explicit local reload.
+    ///   - next: Reads a page using the last committed cursor.
+    public static func initial<Cursor: Sendable, ID: SendableMetatype, Item>(
+        appending collection: WritableKeyPath<Snapshot, IdentifiedArray<ID, Item>> & Sendable,
+        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil,
+        _ firstPage: @escaping @Sendable () async throws -> Page<Snapshot, Cursor>,
+        next: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
+    ) -> Self {
+        Self(
+            storage: .inMemory(appending: collection, invalidationSignal: invalidationSignal),
+            initial: firstPage,
+            next: next
+        )
+    }
+}

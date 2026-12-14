@@ -1,6 +1,8 @@
 # Persist snapshots locally
 
-The local source determines the committed snapshot. A remote source supplies new data and, for paginated loads, the cursors. The bucket publishes the result of the local write. For example, if the store sorts a page, the next page builds on that sorted collection.
+The local source determines the committed snapshot. For a remote-backed bucket, the remote supplies new data and any page cursors. The bucket publishes the result of the local write. For example, if the store sorts a page, the next page builds on that sorted collection.
+
+If the database itself supplies pages, use a [local page query](pagination.md#read-pages-from-a-database). Its in-memory window never writes back to the database automatically.
 
 Omit `local:` to use each bucket’s published snapshot as its in-memory store. For custom storage, use `local: .read { … } write: { … }`. Swift infers the write argument from the remote. A snapshot store receives `LocalWrite<Snapshot>`. A [paginated store](pagination.md#store-pages-yourself) receives `PaginatedLocalWrite<Snapshot>`. For nested pagination in memory, select the collection with `.inMemory(appending:)`.
 

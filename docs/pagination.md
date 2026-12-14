@@ -1,6 +1,34 @@
 # Paginate a bucket
 
-A paginated remote fetches the first page and follows a next cursor. The local source decides how to store each page. The bucket publishes the complete stored snapshot and advances the cursor together.
+One source supplies the first page and the next cursor. Choose `local: .initial` for a database query or `remote: .initial` for a network feed. Both publish the accumulated snapshot and advance the cursor together. A view can accept either as `any PaginatedSource<Messages>`.
+
+## Read pages from a database
+
+Suppose a query returns a `Page<Messages, Message.ID>` with up to 50 messages in descending ID order. Use the last ID as the next cursor when more rows exist and `nil` at the end.
+
+```swift
+typealias Messages = IdentifiedArrayOf<Message>
+
+let messages = Bucket(
+  Messages.self,
+  local: .initial {
+    try await database.messages(limit: 50)
+  } next: { cursor in
+    try await database.messages(before: cursor, limit: 50)
+  }
+)
+
+await messages.load()                // First 50
+try await messages.loadNext()        // Up to 100
+await messages.load()                // Reuses the loaded rows
+await messages.load(using: .local)   // Starts again at the first page
+```
+
+`LocalPageSource` reads the query and keeps the loaded rows in memory. A successful restart replaces them. A failed restart keeps the rows and cursor available. Compositions reuse those rows with `.automatic` and restart the query with `.local` or `.remoteWhenAvailable`.
+
+Reset and invalidation discard the rows and cursor in memory. The database stays intact. Typed edits also affect only the loaded snapshot. To persist an edit, run the database operation explicitly in your [mutation handler](remote-mutations.md). A reload sees the database's current rows.
+
+Use `local: .initial(appending: \.posts)` for a nested collection. To discard the loaded pages on an event, pass [`invalidationSignal:`](invalidation.md#observe-application-events) to `.initial`. A local query owns the cursor, so its bucket accepts no `remote:` argument. When the server owns the cursor and the database caches its pages, use a [paginated store](#store-pages-yourself) instead.
 
 ## Append pages to a list
 
@@ -24,7 +52,7 @@ if posts.pagination.hasNextPage {
 }
 ```
 
-Omit `local:` for arrays and identified arrays. In memory, a first page replaces the entire snapshot. Each subsequent page appends to the published collection.
+With a remote feed, omit `local:` for arrays and identified arrays. In memory, a first page replaces the entire snapshot. Each subsequent page appends to the published collection.
 
 - Arrays preserve duplicates. Appending `[2, 3]` to `[1, 2]` gives `[1, 2, 2, 3]`.
 - Identified arrays update overlapping IDs in place and append new IDs in page order. Use the same [ID key path](loading.md#read-indexed-items) for every page.
@@ -34,7 +62,7 @@ Omit `local:` for arrays and identified arrays. In memory, a first page replaces
 Pass a writable key path to `.inMemory(appending:)`. Each page carries a complete parent value. The first page establishes every field. Later pages contribute only the selected collection, preserving sibling fields and their local edits.
 
 ```swift
-struct Feed: Sendable {
+nonisolated struct Feed: Sendable {
   var title: String
   var posts: IdentifiedArrayOf<Post>
 }
@@ -87,13 +115,13 @@ Pass this source as `local: local` in the list example. Every full remote load s
 
 ## Start or restart navigation
 
-A local hit alone establishes no remote cursor. Until a remote first page succeeds, `loadNext()` throws `initialPageNotLoaded` and leaves the snapshot and load error unchanged. Return `next: nil` at the end. Further calls to `loadNext()` then leave the snapshot in place.
+Reading cached rows alone establishes no remote cursor. Until the page provider returns its first successful page, `loadNext()` throws `initialPageNotLoaded` and leaves the snapshot and load error unchanged. Return `next: nil` at the end. Further calls to `loadNext()` then leave the snapshot in place.
 
-If `loadNext()` arrives during an automatic initial load or a remote snapshot fetch, it waits and checks the resulting cursor. When the initial load fails, `bucket.error` describes that failure and `loadNext()` throws `initialPageNotLoaded`. When a refresh fails after a previous success, the waiting call can still use the retained cursor.
+If `loadNext()` arrives during an initial load or refresh, it waits and checks the resulting cursor. When the initial load fails, `bucket.error` describes that failure and `loadNext()` throws `initialPageNotLoaded`. When a refresh fails after a previous success, the waiting call can still use the retained cursor.
 
-Use `load(using: .remote)` to restart from page one. A published local hit preserves the current cursor and validation time. A published local miss, reset or invalidation clears both. A local read cannot change the collection under an active page request.
+For a remote feed, use `load(using: .remote)` to restart from page one. A published local hit preserves the current cursor and validation time. A published local miss, reset or invalidation clears both. A cache read cannot change the collection under an active page request.
 
-[Freshness](loading.md#refresh-stale-snapshots) affects `load()`. Once the interval expires, the next automatic load requests page one. In memory, a successful refresh replaces the accumulated pages. A custom store decides how to apply `.initialPage`. Calling `loadNext()` continues from the current cursor even after the interval expires.
+For remote feeds, [freshness](loading.md#refresh-stale-snapshots) affects `load()`. Once the interval expires, the next automatic load requests page one. In memory, a successful refresh replaces the accumulated pages. A custom store decides how to apply `.initialPage`. Calling `loadNext()` continues from the current cursor even after the interval expires.
 
 ## Observe and retry
 
