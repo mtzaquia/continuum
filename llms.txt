@@ -6,7 +6,8 @@
 
 Check the app’s `Package.resolved` or local package path before suggesting code.
 
-- This checkout includes [unreleased changes](CHANGELOG.md#unreleased). [Beta.4](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/llms.txt) requires the concrete bucket for reset and does not guarantee sendable capability values. [Check the resolved revision](docs/migrating-from-beta-4.md) if the app still sees `PaginatedSource`.
+- This file describes [3.0.0-beta.5](CHANGELOG.md#300-beta5). Pin `3.0.0-beta.5` exactly for the sendable protocols and `Resetting`.
+- [Beta.4](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/llms.txt) requires the concrete bucket for reset and does not guarantee sendable capability values. [Migrate from beta.4](docs/migrating-from-beta-4.md), including apps that still see `PaginatedSource`.
 - Bucket loads throw in [beta.3](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme). See [beta.3 to beta.4](docs/migrating-from-beta-3.md). For [2.1.0](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme), use the examples at that tag.
 
 ## Build a feature

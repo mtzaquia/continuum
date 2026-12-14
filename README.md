@@ -14,17 +14,17 @@ if let error = posts.error { showRefreshError(error) }
 
 ## Install
 
-Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. This checkout includes [unreleased support for sendable capabilities and reset](CHANGELOG.md#unreleased).
+Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. These examples use [3.0.0-beta.5](CHANGELOG.md#300-beta5).
 
 | Version | Swift Package Manager dependency | Guide |
 | --- | --- | --- |
 | This checkout | `.package(path: "../Continuum")` for a sibling checkout | [Five-minute start](#five-minute-start) |
-| 3.0 prerelease | `.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.4")` | [Beta.4 guide](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.4#readme) |
+| 3.0 prerelease | `.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.5")` | [Beta.5 guide](#five-minute-start) |
 | Stable 2.x | `.package(url: "https://github.com/mtzaquia/continuum.git", from: "2.1.0")` | [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) |
 
-In Xcode, add the local package or use the [repository URL](https://github.com/mtzaquia/continuum) with **Exact Version** for beta.4 or **Up to Next Major Version** for 2.1.0. [Releases](https://github.com/mtzaquia/continuum/releases)
+In Xcode, add the local package or use the [repository URL](https://github.com/mtzaquia/continuum) with **Exact Version** for beta.5 or **Up to Next Major Version** for 2.1.0. [Releases](https://github.com/mtzaquia/continuum/releases)
 
-Upgrading from [beta.3](docs/migrating-from-beta-3.md) or [beta.2](docs/migrating-from-beta-2.md)? Start with the guide for your version. If you already resolved beta.4, [check which revision you have](docs/migrating-from-beta-4.md).
+Upgrading from [beta.4](docs/migrating-from-beta-4.md), [beta.3](docs/migrating-from-beta-3.md) or [beta.2](docs/migrating-from-beta-2.md)? Start with the guide for your version.
 
 ## Five-minute start
 

@@ -1,6 +1,6 @@
 # Migrate from 3.0.0-beta.3 to beta.4
 
-Pin `3.0.0-beta.4` and keep `import Continuum`. Start with load calls and store closures. The compiler can infer most bucket types.
+This guide covers the [beta.4 API](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.4#readme). Keep `import Continuum` and start with load calls and store closures. The compiler can infer most bucket types. Continue with [beta.4 to beta.5](migrating-from-beta-4.md) for sendable capabilities and reset.
 
 ## Separate snapshot and page failures
 

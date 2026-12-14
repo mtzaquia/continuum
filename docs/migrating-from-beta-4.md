@@ -1,25 +1,16 @@
-# Check an existing 3.0.0-beta.4 installation
+# Migrate from 3.0.0-beta.4 to beta.5
 
-The `v3.0.0-beta.4` tag moved. If you already installed beta.4, check Continuum’s `state.revision` in `Package.resolved`. The version number alone cannot distinguish the two APIs.
+Pin `3.0.0-beta.5` and keep `import Continuum`. Existing bucket initializers, load policies and error handling stay the same.
 
-- [`45dc1b8`](https://github.com/mtzaquia/continuum/commit/45dc1b88fd7b41a06645a3dc7320cfe09f615056) was the original beta.4. It used `PaginatedSource`.
-- [`298c587`](https://github.com/mtzaquia/continuum/commit/298c587d86d22e8aaf9dfc4f6cb7faca644142cd) introduced independent capabilities. The [current beta.4 tag](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.4#readme) includes that API and updated documentation.
+## Check custom conformances
 
-## Update paginated source declarations
+`Source`, `LocalLoading`, `RemoteLoading`, `Paginating` and `Mutating` now require `Sendable`. Continuum's buckets and compositions already satisfy the requirements of their protocols. If you implement a custom source or test double, check that Swift can verify its isolation. For a class whose mutable state belongs to the main actor, annotate the class itself with `@MainActor`.
 
-When moving from the original revision, change declarations that mention `PaginatedSource`. Bucket construction, loading policies and error handling are unchanged.
+You can pass `any RemoteLoading` or `any Source<Posts> & RemoteLoading` directly to [child tasks](loading.md#refresh-sources-concurrently). If your repository isn't sendable, read the properties you need before starting `async let`. The bucket's state remains on the main actor.
 
-| Original beta.4 | Current beta.4 |
-| --- | --- |
-| `any PaginatedSource<Posts>` | `any Source<Posts> & Paginating` |
-| `S: PaginatedSource<Posts>` | `S: Source<Posts> & Paginating` |
-| `extension Feed: PaginatedSource` | `extension Feed: Source, Paginating` |
+## Choose who can reset a bucket
 
-A control that only reads `pagination` and calls `loadNext()` can accept `any Paginating`. Include `Source<Posts>` when it also loads the first page, displays posts or observes errors.
-
-## Expose just the operations a repository needs
-
-For example, a screen may need to display cards, force a refresh and submit edits. The repository can keep its concrete bucket for reset and return that same instance through a computed property.
+Every bucket supports `Resetting`. A screen can display, refresh and edit cards while a session owner receives just the ability to reset the same bucket.
 
 ```swift
 import Continuum
@@ -40,9 +31,20 @@ final class CardRepository {
   )
 
   var cards: Cards { storage }
+  var sessionData: any Resetting { storage }
 }
 ```
 
-`RemoteLoading` supports `.automatic`, `.local` and `.remote`. Use `LocalLoading` on local-only buckets for `.automatic` and `.local`. A composition keeps its [own load policies](composition.md).
+Call `try await repository.sessionData.reset()` at sign-out. The screen observes the cleared value through `repository.cards`. A custom store can [retain or delete its data](invalidation.md#choose-what-survives-a-reset). Compositions observe their inputs resetting.
 
-For [partitioned storage](partitioning.md#annotate-a-partition), declare the capability type when creating the partition or expose a method that returns one bucket per key. A concrete `Partitioned` cannot be converted as a whole.
+## Update older paginated declarations
+
+The original [beta.4 revision](https://github.com/mtzaquia/continuum/commit/45dc1b88fd7b41a06645a3dc7320cfe09f615056) used `PaginatedSource`. If you already use `Paginating`, skip this step.
+
+| Original beta.4 | Beta.5 |
+| --- | --- |
+| `any PaginatedSource<Posts>` | `any Source<Posts> & Paginating` |
+| `S: PaginatedSource<Posts>` | `S: Source<Posts> & Paginating` |
+| `extension Feed: PaginatedSource` | `extension Feed: Source, Paginating` |
+
+A control that only reads `pagination` and calls `loadNext()` can accept `any Paginating`. Include `Source<Posts>` when it also loads the first page, displays posts or observes errors.
