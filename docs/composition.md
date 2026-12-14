@@ -18,7 +18,7 @@ let overview = Composition {
 
 | Input | Behavior |
 | --- | --- |
-| `Input(source)` | Observe a `Source` and forward composition load requests to it. |
+| `Input(source)` | Observe a `Source` and ask it to load. [Policy forwarding](#load-the-composition) depends on the source. |
 | `Input(source, loads: false)` | Observe a source without loading it through this input. |
 | `Input { expression }` | Read an always-available value and track the observable properties it reads. |
 | `.optional()` | Supply the available value, or `nil` when the input is unavailable. Any input error still contributes to `Composition.error`. |
@@ -40,6 +40,10 @@ await overview.load(using: .remoteWhenAvailable)
 | `.automatic` | Reuse fresh publications, refresh stale snapshots directly from remote, and read local storage first for unloaded buckets. |
 | `.local` | Read local data regardless of freshness. A local miss leaves the input unavailable. |
 | `.remoteWhenAvailable` | Fetch directly from the remote source when the bucket has one. Read local data for local-only buckets. |
+
+The policy travels through nested compositions to their bucket inputs, even when a bucket is passed as `any Source<Profile>`.
+
+**Custom sources receive `load()` for every policy.** If `Input(source)` wraps your own `Source` conformance, `.remoteWhenAvailable` can reuse cached data and `.local` can still make a network request. Adding a `load(using:)` overload to your type alone does not change this. [Pass a load closure](#forward-a-policy-to-a-custom-source) to make the choice explicit.
 
 For a [local page query](pagination.md#read-pages-from-a-database), `.automatic` keeps the loaded rows. Both `.local` and `.remoteWhenAvailable` restart at page one.
 
@@ -140,3 +144,21 @@ func makeBadge(
 Read observable properties inside `update:`. An unavailable value with no error signals a reset. The external object owns its loading and subscriptions.
 
 Pass the same object as `id:` to share one load across branches of a composition. Only one of those closures runs, so use a separate identity for each independent request. Without an ID, each separately constructed input loads independently.
+
+## Forward a policy to a custom source
+
+Suppose `profiles` is your own `Source<Profile>` and also implements `load(using: CompositionLoadPolicy)`. Pass the concrete object to the closures so Swift can call that overload.
+
+```swift
+let profile = Composition {
+  Input(id: profiles, update: {
+    Update(value: profiles.value, error: profiles.error)
+  }) { policy in
+    await profiles.load(using: policy)
+  }
+} transform: { $0 }
+
+await profile.load(using: .remoteWhenAvailable)
+```
+
+The closure receives the requested policy. Your implementation decides how to honour it. Use the same adapter everywhere that shares this identity in a composition. Mixing `Input(profiles)` and the adapter under the same ID lets whichever branch loads first decide how to load. To observe without requesting a load, use `Input(profiles, loads: false)`.

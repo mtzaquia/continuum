@@ -1,24 +1,40 @@
 # Changelog
 
-## Unreleased
+## 3.0.0-beta.4
+
+Continuum 3.0 lets a screen load a bucket or composition through the same interface and page through a local database or a remote feed.
 
 ### Added
 
-- Read a [local database feed](docs/pagination.md#read-pages-from-a-database) with `local: .initial { … } next: { … }`. Use `.local` to restart the query. Reset discards the in-memory rows and cursor.
+- Accept `any Source<Profile>` for observation and automatic loading. Use `any PaginatedSource<Posts>` when the screen also needs forward navigation. [Choosing a source](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/loading.md#accept-a-bucket-or-composition)
+- Read a database one page at a time with `local: .initial { … } next: { … }`. The bucket accumulates rows in memory. An explicit local load restarts at page one. Reset leaves the database intact. [Local pagination](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/pagination.md#read-pages-from-a-database)
+- Use `load(using: .local)` to read external changes from storage. A remote-backed bucket can show a cache hit while its refresh runs. [Load policies](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/loading.md#select-a-load-policy)
 
 ### Changed
 
-- Cancelling a caller now ends its [wait for a bucket load](docs/operation-ordering.md#understand-cancellation) promptly. Snapshot loads return normally and `loadNext()` throws `CancellationError`. Active work can still publish after the caller returns.
-- For explicit bucket types, replace `RemoteKind.None`, `.Snapshot` and `.Paginated` with `LoadingKind.Local`, `.Remote` and `.RemotePaginated` respectively. Generic constraints on `RemoteSourceKind` become `BucketLoadingKind`. Inferred initializers stay the same. [Loading kinds](docs/loading.md#configure-sources)
-- Switch on `LocalWrite` in snapshot stores and `PaginatedLocalWrite` in paginated stores. `.replace(.unavailable)` removes data. A `.reset` request lets the store retain or clear data and must return `.unavailable`. [Persistence](docs/persistence.md)
-- Accept buckets and compositions through `Source<Snapshot>` and use `PaginatedSource<Snapshot>` for forward paging. Indexed lookup works on either protocol. Replace external `UpdateSource` conformances and `loadForComposition(using:)` with [input closures](docs/composition.md#observe-an-external-source).
-- Replace `source.latest.value` and `source.latest.error` with `source.value` and `source.error` on buckets and compositions. Async iteration still emits `Update` with both fields. [Custom sources](docs/composition.md#observe-an-external-source)
-- Remove `try` from `await bucket.load()` and `await bucket.load(using:)`. Move snapshot failure handling from `catch` to `bucket.error`. Check `Task.isCancelled` before follow-up work that should stop on cancellation. [Loading snapshots](docs/loading.md)
-- Keep `try await bucket.loadNext()`. Handle page fetch and write failures at the call site. A failed page keeps its cursor for retry, and a successful page preserves any earlier snapshot error. Calling before the first page is established still throws `ContinuumError.initialPageNotLoaded`. [Pagination](docs/pagination.md)
+- One snapshot type flows through storage, remote loads, edits and composition inputs. Use arrays to preserve duplicates or identified arrays for ordered lookup by ID.
+- Snapshot loads return without throwing. Read `value` and `error` independently, including when a failed refresh leaves cached data on screen. Each asynchronous update pairs both fields.
+- A paginated remote supplies the cursor. Local storage decides how to merge each page and returns the complete committed snapshot. A reset can retain stored rows. [Persistence](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/persistence.md)
+- Cancelling a caller ends its wait promptly. Shared work can still publish, including a page whose callers all cancelled. [Cancellation](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/operation-ordering.md#understand-cancellation)
+- Compositions observe declared inputs together. A value or error change can rerun the transform whenever all required values are available. Relationship resolvers share one lookup per distinct ID in each input. [Composition](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/composition.md)
 
 ### Fixed
 
-- Snapshot loads preserve the current value and error when a local read, remote fetch or snapshot write throws `CancellationError`. Cancellation no longer appears as a load failure in buckets, compositions or async updates. [Cancellation](docs/operation-ordering.md#understand-cancellation)
+- A snapshot source throwing `CancellationError` leaves the current value and error intact. A cancelled cache read never triggers a remote fallback.
+- If a confirmed edit fails to save locally, the confirmed value stays visible. Pagination retries that write before merging the next page. Handle `.completedWithPersistenceFailure` without submitting the edit again.
+- A failed reset restores the committed snapshot, error, freshness and cursor while it owns the bucket. A reset that interrupts a persisted optimistic edit restores the earlier stored value before asking the store to reset.
+
+### Migration notes
+
+- Pin `3.0.0-beta.4` in Swift Package Manager. Replace key-based builders with `Bucket(Profile.self, remote: .snapshot { … })` or `Bucket(IdentifiedArrayOf<Post>.self, …)`. Replace `PartitionedBucket` with `Partitioned { key in … }`. [Quick start](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/README.md#five-minute-start)
+- Combine local storage into `.read { … } write: { … }`. Handle `.replace` and `.reset` in snapshot stores. Paginated stores also receive `.initialPage` and `.nextPage`. Return the committed availability after each write.
+- Replace `.cached` with `.automatic`. To validate on every automatic load, set `staleAfter: .zero` on the remote. Use `.remote` to skip the cache read. Replace `latest` with `value` and `error`.
+- Use `Page(value:next:)` and `.initial { … } next: { cursor in … }`. Read `pagination.hasNextPage` and `pagination.isLoadingNextPage`. Catch failures from `try await bucket.loadNext()` at the call site. Retry explicitly using the retained cursor.
+- Move entry fetching into a service or `Input(posts).resolving(\.authorID) { id in … }`. Use `posts[id]` for a published lookup. [Relationships](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/composition.md#resolve-related-entries)
+- Replace `Mutate` and direct mutation closures with a typed `mutate:` handler returning one `MutationPlan`. Submit operations with `try await bucket.mutate(operation)`. [Typed edits](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/remote-mutations.md)
+- Adapt external `UpdateSource` implementations with `Input(id:update:load:)` to receive the requested policy. A custom `Source` passed directly receives plain `load()` for every policy. [Policy forwarding](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/docs/composition.md#forward-a-policy-to-a-custom-source)
+
+[Full changelog](https://github.com/mtzaquia/continuum/compare/v2.1.0...v3.0.0-beta.4)
 
 ## 3.0.0-beta.3
 

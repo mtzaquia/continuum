@@ -154,7 +154,9 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     /// continue. Custom input closures must cooperate with cancellation.
     /// Observe failures through ``error``.
     ///
-    /// - Parameter policy: How to load each input using its available sources.
+    /// - Parameter policy: Forwarded to buckets, nested compositions and
+    ///   explicit `Input` load closures. A custom ``Source`` passed directly
+    ///   to `Input` receives only `load()`, even for `.local`.
     public func load(using policy: CompositionLoadPolicy) async {
         await load(in: SourceLoadContext(policy: policy))
     }

@@ -4,7 +4,7 @@
 
 ## Match the consumer's version
 
-Check the app’s `Package.resolved` or local package path. This file describes the [unreleased API](CHANGELOG.md#unreleased). Bucket loads throw in [beta.3](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme). For [2.1.0](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme), use the examples at that tag.
+Check the app’s `Package.resolved` or local package path. This file describes [3.0.0-beta.4](CHANGELOG.md#300-beta4). Bucket loads throw in [beta.3](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme). See [migration steps](docs/migrating-from-beta-3.md). For [2.1.0](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme), use the examples at that tag.
 
 ## Build a feature
 
@@ -28,7 +28,7 @@ Check the app’s `Package.resolved` or local package path. This file describes 
 - A cancelled caller stops waiting. Shared work can still publish. Snapshot loads return normally. Page callers receive `CancellationError`. Check `Task.isCancelled` before follow-up work.
 - Supply a synchronous `mutate:` handler returning one `MutationPlan` per operation. Missing input skips the edit but a paired endpoint can still run. Catch errors from `try await bucket.mutate(edit)`. A `.completedWithPersistenceFailure` result means the edit was confirmed. Retrying the endpoint could repeat the action.
 - `try await bucket.reset()` clears the snapshot, error, freshness and cursor. A custom store receives `.reset`. A failed reset can restore the prior snapshot. Awaiting a queued operation on the same bucket inside its own source or mutation closure can deadlock.
-- Declare dependencies with `Input`. A composition runs its transform when all required values are available, including on error-only changes. Keep transforms pure. Adapt external state with `Input(update:load:)`. `Input(root).resolving` caches lookups per input. The root drives updates. A resolver can call the network even under `.local`.
+- Declare dependencies with `Input`. A composition runs its transform when all required values are available, including on error-only changes. Keep transforms pure. A direct custom `Source` input receives plain `load()` even for `.local` or `.remoteWhenAvailable`. [Use `Input(id:update:load:)`](docs/composition.md#forward-a-policy-to-a-custom-source) to forward the policy. `Input(root).resolving` caches lookups per input. The root drives updates. A resolver can call the network even under `.local`.
 
 ## Find the contract and implementation
 

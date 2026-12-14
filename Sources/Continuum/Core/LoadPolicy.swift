@@ -47,7 +47,9 @@ public enum LoadPolicy: Sendable {
 
 /// Selects how a composition loads its participating inputs.
 ///
-/// Relationship resolvers run independently of this policy, even for local loads.
+/// Buckets, nested compositions and explicit input load closures receive
+/// this policy. Direct custom ``Source`` inputs use `load()` for every policy.
+/// Relationship resolvers run independently, even for local loads.
 public enum CompositionLoadPolicy: Sendable {
     /// Reuses fresh snapshots and lets each input load missing or stale data.
     case automatic

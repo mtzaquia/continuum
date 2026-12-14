@@ -91,6 +91,10 @@ nonisolated public struct Update<Snapshot: Sendable>: Sendable {
 /// its storage or mutation types. Iteration through an existential uses
 /// `for try await`. Iteration alone never starts a load. An update pairs
 /// availability and error. Observe progress separately through ``isLoading``.
+///
+/// A custom conformer passed to `Input(source)` receives ``load()`` for
+/// every composition policy. Use `Input(id:update:load:)` to handle the
+/// requested ``CompositionLoadPolicy`` explicitly.
 @MainActor
 public protocol Source<Snapshot>: AnyObject, Observable, AsyncSequence
 where AsyncIterator == AsyncStream<Update<Snapshot>>.Iterator {

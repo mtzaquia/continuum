@@ -6,6 +6,6 @@
 
 ## Continuum
 
-- Start with [llms.txt](llms.txt) for the public contracts and source map. Match examples to the consumer's resolved version. The beta.3 migration guide describes that tag.
+- Start with [llms.txt](llms.txt) for the public contracts and source map. Match examples to the consumer's resolved version. Migration guides describe the versions named in their titles.
 - Check behaviour against the relevant suite in [Tests/ContinuumTests](Tests/ContinuumTests). Run `swift test` for the package. The [Ensemble fixture](IntegrationTests/EnsembleConsumer/README.md) and [sample app](SampleApp/README.md) exercise consumers separately.
-- When a public contract changes, keep the Swift comments, affected guides, examples and [unreleased notes](CHANGELOG.md#unreleased) in sync. Check [llms.txt](llms.txt) for the same rule.
+- When a public contract changes, keep the Swift comments, affected guides, examples and [changelog](CHANGELOG.md) in sync. Check [llms.txt](llms.txt) for the same rule.

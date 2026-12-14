@@ -1,6 +1,6 @@
 # Migrate from 3.0.0-beta.2 to beta.3
 
-This guide describes the [beta.3 tag](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme). Its types, throwing bucket loads and write requests belong to that tag. To continue to the current checkout, follow the [unreleased migration notes](../CHANGELOG.md#unreleased).
+This guide describes the [beta.3 tag](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme). Its types, throwing bucket loads and write requests belong to that tag. Continue with [beta.3 to beta.4](migrating-from-beta-3.md) for the next set of changes.
 
 Pin `3.0.0-beta.3` in Swift Package Manager and keep `import Continuum`. Start with the snapshot type used by your store, then use that type in the remote source, mutation plan and composition.
 

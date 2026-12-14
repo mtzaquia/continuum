@@ -35,6 +35,26 @@ struct BucketTypeTests {
         #expect(pages[2].map(\.code) == .available("b"))
     }
 
+    @Test("A custom Source receives load() unless its input explicitly forwards the policy",
+          arguments: [CompositionLoadPolicy.automatic, .local, .remoteWhenAvailable])
+    func customSourcePolicy(policy: CompositionLoadPolicy) async {
+        let source = CustomSource()
+        let direct = Composition { Input(source) } transform: { $0 }
+        await direct.load(using: policy)
+        #expect(source.automaticCalls == 1)
+        #expect(source.policies.isEmpty)
+        #expect(direct.value == .available(1))
+
+        let adapted = Composition {
+            Input(id: source, update: { Update(value: source.value, error: source.error) }) { requested in
+                await source.load(using: requested)
+            }
+        } transform: { $0 }
+        await adapted.load(using: policy)
+        #expect(source.automaticCalls == 1)
+        #expect(source.policies == [policy])
+        #expect(adapted.value == .available(policy == .remoteWhenAvailable ? 2 : 1))
+    }
 
     @Test("Getting an available nil succeeds, while getting an unavailable value throws")
     func availabilityGet() throws {
@@ -435,5 +455,43 @@ extension BucketTypeTests {
         await rows.load()
         #expect(try rows.value.get().ids == [7, 0, 2])
         #expect(try rows.value.get()[id: 7]?.title == "C")
+    }
+}
+
+/// A consumer-defined wrapper with its own policy-aware overload.
+@MainActor
+@Observable
+private final class CustomSource: Source {
+    typealias Snapshot = Int
+    typealias Element = Update<Int>
+
+    private let bucket = Bucket(
+        Int.self,
+        local: .inMemory(initialValue: .available(1)),
+        remote: .snapshot { 2 }
+    )
+    private(set) var automaticCalls = 0
+    private(set) var policies: [CompositionLoadPolicy] = []
+
+    var value: Availability<Int> { bucket.value }
+    var error: (any Error)? { bucket.error }
+    var isLoading: Bool { bucket.isLoading }
+
+    func load() async {
+        automaticCalls += 1
+        await bucket.load()
+    }
+
+    func load(using policy: CompositionLoadPolicy) async {
+        policies.append(policy)
+        switch policy {
+        case .automatic: await bucket.load()
+        case .local: await bucket.load(using: .local)
+        case .remoteWhenAvailable: await bucket.load(using: .remote)
+        }
+    }
+
+    nonisolated func makeAsyncIterator() -> AsyncStream<Element>.Iterator {
+        bucket.makeAsyncIterator()
     }
 }
