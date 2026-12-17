@@ -2,6 +2,8 @@
 
 Give a bucket a set of named operations. Each operation takes one input, runs in the bucket's queue and returns its own output. For example, a create call can return the new post with its server-assigned ID even if another operation changes the list before the caller resumes.
 
+If your bucket uses a `mutate:` handler, follow the [beta.5 migration guide](migrating-from-beta-5.md).
+
 ## Declare the operations
 
 Choose the set by what the operations need. Swift checks the requirement when you construct the bucket.

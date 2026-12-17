@@ -14,17 +14,17 @@ if let error = posts.error { showRefreshError(error) }
 
 ## Install
 
-Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. These examples follow this checkout. [Named mutations](docs/remote-mutations.md) and [explicit staleness](docs/loading.md#mark-a-bucket-stale) are unreleased.
+Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. These examples target 3.0.0-beta.6. Until the tag is available, use a local checkout.
 
 | Version | Swift Package Manager dependency | Guide |
 | --- | --- | --- |
 | This checkout | `.package(path: "../Continuum")` for a sibling checkout | [Five-minute start](#five-minute-start) |
-| 3.0 prerelease | `.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.5")` | [Beta.5 guide](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.5#readme) |
+| 3.0 prerelease | `.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.6")` | [Release notes](CHANGELOG.md#300-beta6) |
 | Stable 2.x | `.package(url: "https://github.com/mtzaquia/continuum.git", from: "2.1.0")` | [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) |
 
-In Xcode, add the local package or use the [repository URL](https://github.com/mtzaquia/continuum) with **Exact Version** for beta.5 or **Up to Next Major Version** for 2.1.0. [Releases](https://github.com/mtzaquia/continuum/releases)
+In Xcode, add the local package or use the [repository URL](https://github.com/mtzaquia/continuum) with **Exact Version** for a [published beta](https://github.com/mtzaquia/continuum/releases) or **Up to Next Major Version** for 2.1.0.
 
-For the changes since beta.5, see the [unreleased changelog](CHANGELOG.md#unreleased). Upgrading from [beta.4](docs/migrating-from-beta-4.md), [beta.3](docs/migrating-from-beta-3.md) or [beta.2](docs/migrating-from-beta-2.md)? Start with the guide for your version.
+Still on [beta.5](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.5#readme)? The [beta.6 migration guide](docs/migrating-from-beta-5.md) covers named mutations, direct outputs and `markStale()`. For earlier betas, start with the guide for [beta.4](docs/migrating-from-beta-4.md), [beta.3](docs/migrating-from-beta-3.md) or [beta.2](docs/migrating-from-beta-2.md).
 
 ## Five-minute start
 
@@ -73,6 +73,8 @@ Ask for the [capabilities](docs/loading.md#combine-capabilities) the caller uses
 All six capabilities are `Sendable`. You can [pass them to child tasks](docs/loading.md#refresh-sources-concurrently) while keeping bucket state on the main actor.
 
 Read `value` and `error` independently. An empty collection or an optional `nil` can be a loaded value. Use `.unavailable` for a missing snapshot.
+
+Each [named mutation](docs/remote-mutations.md) declares its own output. For example, `let post = try await posts.mutations.create(draft)` lets you open the new post by ID even if it lands on a later page. If the change also affects a different bucket, call [`markStale()`](docs/loading.md#mark-a-bucket-stale) on that bucket to refresh it the next time it loads.
 
 | Operation | Where to handle failure |
 | --- | --- |
