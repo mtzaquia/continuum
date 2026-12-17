@@ -140,7 +140,7 @@ If `loadNext()` arrives during an initial load or refresh, it waits and checks t
 
 For a remote feed, a published local hit preserves the current cursor and validation time. A published local miss, reset or invalidation clears both. A cache read cannot change the collection under an active page request.
 
-For remote feeds, [freshness](loading.md#refresh-stale-snapshots) affects `load()`. Once the interval expires, the next automatic load requests page one. In memory, a successful refresh replaces the accumulated pages. A custom store decides how to apply `.initialPage`. Calling `loadNext()` continues from the current cursor even after the interval expires.
+For remote feeds, [freshness](loading.md#refresh-stale-snapshots) affects `load()`. After the interval expires or you [call `markStale()`](loading.md#mark-a-bucket-stale), the next automatic load requests page one. In memory, a successful refresh replaces the accumulated pages. A custom store decides how to apply `.initialPage`. Calling `loadNext()` continues from the current cursor and leaves the bucket stale.
 
 ## Observe and retry
 

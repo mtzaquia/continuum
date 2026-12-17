@@ -106,6 +106,7 @@ public extension MutationDefinition where Operations: RemoteMutationSet {
     ///
     /// An endpoint failure throws and skips the refresh. A refresh failure leaves
     /// the endpoint output intact and publishes the load error on the bucket.
+    /// The bucket stays stale so the next automatic load retries the refresh only.
     /// Reset can revoke the refresh without discarding the endpoint output.
     /// A cancelled caller waits for an ongoing refresh before receiving cancellation.
     ///

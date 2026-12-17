@@ -100,8 +100,14 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
         var operation: String { self == .nextPage ? "next-page" : "load" }
     }
 
+    // Identity distinguishes marks made during a fetch or reset. The mark
+    // belongs to the bucket, independent of snapshot replacement and rollback.
+    private final class StaleMark {}
+    @ObservationIgnored private var staleMark: StaleMark?
+
     private struct FetchTask {
         let request: FetchRequest
+        let staleMark: StaleMark?
         let operationID: String
         let task: SharedLoad
     }
@@ -229,8 +235,8 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
 
     /// Loads the complete snapshot using automatic source selection.
     ///
-    /// Joins an active snapshot fetch. Otherwise reuses a fresh snapshot
-    /// or refreshes a stale one directly from the remote. An unloaded bucket
+    /// Joins a snapshot fetch unless it predates an explicit stale mark.
+    /// Otherwise reuses a fresh snapshot or refreshes a stale one. An unloaded bucket
     /// reads local storage first and can fetch remotely on a miss or when
     /// validation is due. A local page query reads page one on first load.
     ///
@@ -274,6 +280,7 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
         try Task.checkCancellation()
         try await ContinuumLogContext.withOperation {
             supersedeSourceWork(replacement: BucketMutationKind.resetLocal.rawValue)
+            let mark = staleMark
             // A second reset inherits the first reset's checkpoint until the
             // reset commits. Never capture the temporary empty publication.
             let previous = mutationQueue.rollback ?? RollbackPoint(publication: publication)
@@ -283,6 +290,7 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
 
             try await runMutation(.resetLocal) { [self] queue in
                 try await resetStorage(restoring: previous, in: queue)
+                if staleMark === mark { staleMark = nil }
             }
         }
     }
@@ -328,6 +336,15 @@ public extension Bucket where Loading: LocalLoadingKind {
 }
 
 public extension Bucket where Loading: RemoteLoadingKind {
+    /// Makes the next automatic load validate remotely, even with unlimited cache reuse.
+    ///
+    /// This starts no work and emits no update. Local reads, subsequent pages and
+    /// optimistic edits leave the mark in place. A failed refresh keeps it for retry.
+    /// A successful full fetch started after the mark or a successful reset clears it.
+    func markStale() {
+        staleMark = StaleMark()
+    }
+
     /// Loads the complete snapshot with an explicit source policy.
     ///
     /// A local hit preserves the last remote validation time and page cursor.
@@ -335,6 +352,7 @@ public extension Bucket where Loading: RemoteLoadingKind {
     /// A local read can publish during a remote snapshot fetch. It cannot
     /// replace a page's base, a newer snapshot or an unpersisted confirmation.
     /// A forced refresh joins a snapshot fetch and supersedes a page fetch.
+    /// If the snapshot fetch predates a stale mark, a new fetch follows it.
     /// Once the load reserves its local write, a forced refresh waits for
     /// the commit and starts a separate load. Observe ``value`` for the
     /// published snapshot and ``error`` for any load failure.
@@ -425,14 +443,24 @@ extension Bucket {
         activeFetch = nil
     }
 
-    private func waitForMutations(waitingForCommit: @autoclosure () -> Bool = false) async throws {
+    // Page requests wait only for mutations here. They handle active fetches in loadPage().
+    private func waitForLoadTurn(snapshot policy: LoadPolicy? = nil) async throws {
         let queue = mutationQueue
         while true {
             try Task.checkCancellation()
             guard mutationQueue === queue else { throw CancellationError() }
             if let pending = queue.tail {
                 try await pending.waitUnlessCancelled()
-            } else if waitingForCommit(), let commit = persistence?.commit {
+                continue
+            }
+            guard let policy else { return }
+            if policy != .local, let staleMark, let current = activeFetch,
+               current.request == .snapshot, current.staleMark !== staleMark {
+                // An older response can publish but cannot satisfy this caller.
+                // Recheck ownership and share any new fetch after the wait.
+                try await current.task.wait()
+            } else if let commit = persistence?.commit,
+                      policy != .automatic || activeFetch?.request == .nextPage {
                 try await commit.waitUnlessCancelled()
             } else {
                 return
@@ -515,6 +543,8 @@ extension Bucket {
                 await persistence?.waitForCommit()
                 guard mutationQueue === queue else { return }
                 supersedeSourceWork(replacement: BucketMutationKind.mutate.rawValue)
+                // A failed reload must leave the next load eligible to retry.
+                staleMark = StaleMark()
                 await refreshSnapshot().task.waitUntilFinished()
             }
         )
@@ -635,16 +665,14 @@ extension Bucket {
                     established: isLoaded
                 )
             )
+            try await waitForLoadTurn(snapshot: policy)
             switch policy {
             case .automatic:
-                try await waitForMutations(waitingForCommit: activeFetch?.request == .nextPage)
                 try await loadAutomatic()
             case .local where Loading.self != LoadingKind.LocalPaginated.self:
-                try await waitForMutations(waitingForCommit: true)
                 try await loadLocal(automatic: false)
             case .local, .remote:
                 // A forced load from the page provider restarts navigation.
-                try await waitForMutations(waitingForCommit: true)
                 try await refreshSnapshot().task.wait()
             }
         }
@@ -757,6 +785,7 @@ extension Bucket {
     // MARK: - Snapshot and page fetches
 
     private var snapshotFreshness: SnapshotFreshness {
+        if staleMark != nil { return .explicitlyStale }
         guard let staleAfter = loader?.staleAfter else { return .unlimited }
         guard let checkpoint = publication.checkpoint else { return .unvalidated(staleAfter: staleAfter) }
         return .validated(age: checkpoint.validatedAt.duration(to: now()), staleAfter: staleAfter)
@@ -796,7 +825,10 @@ extension Bucket {
                 try Task.checkCancellation()
                 let snapshot = try await storeFetchedSnapshot(response.snapshot, appendingTo: base?.snapshot)
                 try Task.checkCancellation()
-                if request == .snapshot { inputRevision.refresh &+= 1 }
+                if request == .snapshot {
+                    if staleMark === current.staleMark { staleMark = nil }
+                    inputRevision.refresh &+= 1
+                }
                 publish(Publication(
                     value: .available(snapshot),
                     loadFailure: request == .snapshot ? nil : publication.loadFailure,
@@ -821,7 +853,7 @@ extension Bucket {
                 }
             }
         }
-        let load = FetchTask(request: request, operationID: currentOperationID, task: task)
+        let load = FetchTask(request: request, staleMark: staleMark, operationID: currentOperationID, task: task)
         activeFetch = load
         return load
     }
@@ -858,7 +890,7 @@ extension Bucket {
 private extension Bucket where Loading: PaginatedLoadingKind {
     private func loadPage() async throws {
         while true {
-            try await waitForMutations()
+            try await waitForLoadTurn()
             if let current = activeFetch, current.request == .snapshot {
                 continuumDebug(.paginationWaitingForLoad(logIdentity, activeOperationID: current.operationID))
                 try await current.task.wait()

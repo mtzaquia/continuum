@@ -166,6 +166,10 @@ struct DiagnosticsTests {
                 .renderedMessage(operationID: "12AB34CD") == "\(memory) freshness=fresh age=9.0s stale-after=10.0s"
         )
         #expect(
+            ContinuumLogEvent.loadRequiresValidation(identity, freshness: .explicitlyStale)
+                .renderedMessage(operationID: "12AB34CD") == "\(validation) freshness=stale reason=explicit"
+        )
+        #expect(
             ContinuumLogEvent.loadRequiresValidation(identity, freshness: .unvalidated(staleAfter: .seconds(10)))
                 .renderedMessage(operationID: "12AB34CD") == "\(validation) freshness=unvalidated stale-after=10.0s"
         )

@@ -141,6 +141,12 @@ public protocol LocalLoading: Sendable {
 public protocol RemoteLoading: Sendable {
     /// Selects automatic loading, a local read or a remote refresh.
     func load(using policy: LoadPolicy) async
+
+    /// Requests remote validation on the next automatic load without loading now.
+    ///
+    /// Keep the current value, load error and page cursor. A successful full
+    /// remote load started after this call or a successful reset clears the mark.
+    func markStale()
 }
 
 /// Advances a local or remote collection in forward order.

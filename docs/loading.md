@@ -46,7 +46,7 @@ When the caller also needs to display the result, add `Source`. For example, a f
 | Capability | What the caller can do |
 | --- | --- |
 | `LocalLoading` | Choose `.automatic` or `.local` on a local-only bucket. |
-| `RemoteLoading` | Choose `.automatic`, `.local` or `.remote` on a remote-backed bucket. |
+| `RemoteLoading` | Choose `.automatic`, `.local` or `.remote`, or [mark the bucket stale](#mark-a-bucket-stale). |
 | `Paginating` | Inspect `pagination` and call `try await loadNext()` on a local or remote feed. |
 | `Mutating<PostMutations>` | Call named operations. A [remote mutation](remote-mutations.md#run-an-endpoint-and-refresh) refreshes the snapshot even when the caller only holds `Mutating`. |
 | `Resetting` | Call `try await reset()` to [discard the loaded state](invalidation.md). |
@@ -119,7 +119,7 @@ Use `load()` for ordinary display, `load(using: .local)` to reread storage and `
 
 | Bucket state | Automatic behavior |
 | --- | --- |
-| Snapshot fetch in progress | Join the fetch. An active local read can supply the local step when needed. |
+| Snapshot fetch in progress | Join the fetch unless it predates a stale mark. An active local read can supply the local step when needed. |
 | Fresh snapshot | Reuse the value without starting a new read. |
 | Stale snapshot | Refresh directly from remote. Keep the published value visible until the refresh succeeds. |
 | No snapshot | Read the local source. With a remote, fetch on a miss or when validation is due. A local read error ends the attempt. |
@@ -128,7 +128,7 @@ For a [local page query](pagination.md#read-pages-from-a-database), `load()` kee
 
 For a remote-backed bucket, `.local` reads only the cache. An available result, including `.available([])` or `.available(nil)`, is a hit. Publishing a miss clears the snapshot and its error. A local read can publish during a remote snapshot fetch, subject to the [ordering rules](operation-ordering.md#read-while-a-refresh-runs).
 
-A forced `.remote` load skips the cache read. It joins an active snapshot fetch or starts a new one, superseding an active page fetch. A custom store writes the result before the bucket publishes it. A refresh requested during a commit waits for that commit and then starts a new fetch.
+A forced `.remote` load skips the cache read. It joins an active snapshot fetch unless that fetch predates a stale mark. Starting a new snapshot fetch supersedes an active page fetch. A custom store writes the result before the bucket publishes it. A refresh requested during a commit waits for that commit and then starts a new fetch.
 
 After an optimistic edit’s confirmation fails to save, automatic loads protect the confirmed state from stale storage. An explicit local snapshot read still runs but cannot overwrite that state. [Persistence after confirmation](persistence.md#know-when-writes-happen)
 
@@ -148,8 +148,27 @@ For example, with a 60-second interval, a bucket with no published value can dis
 
 - `nil` (the default) disables time-based validation. A cache hit alone can satisfy `load()`. `.zero` requires validation on every automatic snapshot load with a remote source. Durations must be nonnegative.
 - Only a successful full remote load starts a new interval. This includes the refresh after a [remote mutation](remote-mutations.md#run-an-endpoint-and-refresh). An optimistic confirmation keeps the existing interval.
-- Clearing the snapshot clears freshness. Rollback restores the prior interval.
+- Clearing the snapshot clears its validation time. Rollback restores the prior interval.
 - Expiration takes effect on the next automatic load.
+
+## Mark a bucket stale
+
+When a change elsewhere affects a bucket, call `markStale()` to refresh it the next time someone loads it. For example, after creating a card, the limits screen may need new data when it opens.
+
+```swift
+@MainActor
+func cardCreated(limits: any RemoteLoading) {
+  limits.markStale()
+}
+```
+
+The mark belongs to that bucket, including when several partitions share a remote source. It starts no request, emits no update and keeps the value, error and cursor intact. It works even with `staleAfter: nil`. Local-only buckets have no `markStale()`.
+
+- **Load automatically.** The next `await limits.load(using: .automatic)` validates remotely. Calling `load()` on the bucket or a participating composition does the same. An unloaded bucket still tries local storage first. A cached value can appear during validation.
+- **Keep using the snapshot.** A local read, optimistic confirmation or next page leaves the mark in place. A feed refresh starts at page one.
+- **Restore freshness.** A successful full remote fetch started after the latest mark clears it once storage succeeds. A failed or cancelled fetch leaves it for the next load. A successful reset discards the prior mark along with the snapshot.
+
+An earlier fetch can still publish its response. A caller loading after the mark waits for that fetch and shares a new one with other callers. [Overlapping operations](operation-ordering.md#choose-which-work-to-share)
 
 ## Read indexed items
 

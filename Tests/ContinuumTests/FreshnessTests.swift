@@ -1,4 +1,5 @@
 @testable import Continuum
+import Observation
 import Testing
 
 @Suite("Snapshot freshness", .timeLimit(.minutes(1)))
@@ -523,6 +524,258 @@ struct FreshnessTests {
         _ = try await mutation.value
         await cached.value
         #expect(bucket.value == .available(2))
+    }
+
+    @Test("Marking stale is silent and only refreshes the selected input on demand")
+    func explicitStaleness() async {
+        let service = Service()
+        let source = RemoteSource.snapshot { try await service.load() }
+        let feeds = Partitioned { (_: Int) in Bucket(remote: source) }
+        let first = feeds[1]
+        let second = feeds[2]
+        let both = Composition {
+            Input(first)
+            Input(second)
+        } transform: { (a: Int, b: Int) in [a, b] }
+        await first.load()
+        await second.load()
+        service.failLoad = true
+        await first.load(using: .remote)
+        #expect(first.error is Failure)
+
+        let (changes, observer) = AsyncStream<Void>.makeStream()
+        withObservationTracking {
+            _ = (first.value, first.error, first.isLoading, both.value, both.error)
+        } onChange: {
+            observer.yield(())
+        }
+        first.markStale()
+        first.markStale()
+        observer.finish()
+        var events = changes.makeAsyncIterator()
+        #expect(await events.next() == nil)
+        #expect(first.value == .available(1))
+        #expect(first.error is Failure)
+        #expect(!first.isLoading)
+        #expect(service.calls == 3)
+
+        service.failLoad = false
+        await both.load()
+        #expect(both.value == .available([4, 2]))
+        #expect(first.error == nil)
+        await both.load()
+        #expect(service.calls == 4)
+    }
+
+    @Test("A mark before the first load survives a cache hit and local reads")
+    func staleCache() async throws {
+        let service = Service(snapshot: 9)
+        let bucket = Bucket(
+            Int.self,
+            local: LocalSource.optionalFixture { await service.snapshot } write: { try await service.persist($0) },
+            remote: .snapshot { try await service.load() }
+        )
+        bucket.markStale()
+        await bucket.load()
+        #expect(bucket.value == .available(1))
+        bucket.markStale()
+        try service.persist(7)
+        await bucket.load(using: .local)
+        #expect(bucket.value == .available(7))
+        await bucket.load(using: .automatic)
+        #expect(bucket.value == .available(2))
+        await bucket.load()
+        #expect(service.calls == 2)
+    }
+
+    @Test("A page keeps the mark and a new first page clears it")
+    func stalePage() async throws {
+        let service = Service()
+        let bucket = Bucket(
+            remote: .initial(staleAfter: .seconds(600)) {
+                Page(value: [try await service.load()], next: 7)
+            } next: { Page(value: [$0], next: nil) }
+        )
+        await bucket.load()
+        bucket.markStale()
+        #expect(bucket.pagination.hasNextPage)
+        try await bucket.loadNext()
+        #expect(bucket.value == .available([1, 7]))
+        await bucket.load()
+        #expect(bucket.value == .available([2]))
+        #expect(bucket.pagination.hasNextPage)
+        await bucket.load()
+        #expect(service.calls == 2)
+    }
+
+    @Test("Only a successful reset drops an outstanding mark", arguments: [false, true])
+    func resetMarkedBucket(fails: Bool) async throws {
+        let service = Service()
+        let bucket = Bucket(
+            Int.self,
+            local: .read { .available(9) } write: { request in
+                if case .reset = request, fails { throw Failure.failed }
+                return request.cacheValue
+            },
+            remote: .snapshot { try await service.load() }
+        )
+        await bucket.load()
+        bucket.markStale()
+        if fails {
+            await #expect(throws: Failure.failed) { try await bucket.reset() }
+        } else {
+            try await bucket.reset()
+        }
+        await bucket.load()
+        #expect(bucket.value == .available(fails ? 1 : 9))
+        #expect(service.calls == (fails ? 1 : 0))
+    }
+
+    @Test("Post-mark callers wait for the older fetch and share a new one", arguments: [LoadPolicy.automatic, .remote])
+    func overlappingMarks(policy: LoadPolicy) async {
+        let gate = RemoteGate()
+        let bucket = Bucket(remote: .snapshot { try await gate.load() })
+        bucket.markStale()
+        let old = Task { await bucket.load() }
+        await until { gate.pending != nil }
+        bucket.markStale()
+        let (arrivals, started) = AsyncStream<Void>.makeStream()
+        let callers = (0..<3).map { _ in
+            Task {
+                started.yield(())
+                await bucket.load(using: policy)
+            }
+        }
+        for await _ in arrivals.prefix(3) {}
+        #expect(gate.calls == 1)
+        gate.finish(with: .success(1))
+        await old.value
+        await until { gate.pending != nil }
+        #expect(bucket.value == .available(1))
+        #expect(gate.calls == 2)
+        gate.finish(with: .success(2))
+        for caller in callers { await caller.value }
+        #expect(bucket.value == .available(2))
+        await bucket.load()
+        #expect(gate.calls == 2)
+    }
+
+    @Test("Marking during a commit keeps its value but requires another validation")
+    func markDuringCommit() async {
+        let service = Service()
+        let commit = OperationGate<Void>()
+        let bucket = Bucket(
+            Int.self,
+            local: LocalSource.optionalFixture { await service.snapshot } write: { value in
+                if value == 1 { await commit.wait() }
+                try await service.persist(value)
+            },
+            remote: .snapshot { try await service.load() }
+        )
+        let old = Task { await bucket.load() }
+        await commit.started()
+        bucket.markStale()
+        await commit.finish(())
+        await old.value
+        #expect(bucket.value == .available(1))
+        #expect(service.calls == 1)
+        await bucket.load()
+        #expect(bucket.value == .available(2))
+        #expect(service.writes == [1, 2])
+    }
+
+    @Test("Cancelling the only caller waiting behind an older fetch leaves the mark for later")
+    func cancelPostMarkCaller() async {
+        let gate = RemoteGate()
+        let bucket = Bucket(remote: .snapshot { try await gate.load() })
+        let old = Task { await bucket.load() }
+        await until { gate.pending != nil }
+        bucket.markStale()
+        let (arrivals, started) = AsyncStream<Void>.makeStream()
+        let waiting = Task {
+            started.finish()
+            await bucket.load()
+        }
+        for await _ in arrivals {}
+        waiting.cancel()
+        await waiting.value
+        gate.finish(with: .success(1))
+        await old.value
+        #expect(gate.calls == 1)
+        #expect(!bucket.isLoading)
+        let retry = Task { await bucket.load() }
+        await until { gate.pending != nil }
+        gate.finish(with: .success(2))
+        await retry.value
+        #expect(bucket.value == .available(2))
+    }
+
+    @Test("A mark survives both optimistic confirmation and rollback", arguments: [false, true])
+    func markDuringEdit(reject: Bool) async throws {
+        let service = Service()
+        let endpoint = OperationGate<Void>()
+        let bucket = Bucket(
+            Int.self,
+            local: .inMemory(initialValue: .available(9)),
+            remote: .snapshot { try await service.load() },
+            mutations: RemoteEdits<_, Void, Void>(
+                edit: .update { _, _ in .available(8) } remote: { _ in
+                    await endpoint.wait()
+                    if reject { throw Failure.failed }
+                    return .updated(.available(7))
+                }
+            )
+        )
+        let edit = Task { try await bucket.mutations.edit() }
+        await endpoint.started()
+        bucket.markStale()
+        await endpoint.finish(())
+        if reject {
+            await #expect(throws: Failure.failed) { try await edit.value }
+        } else {
+            _ = try await edit.value
+        }
+        #expect(bucket.value == .available(reject ? 9 : 7))
+        #expect(service.calls == 0)
+        await bucket.load()
+        #expect(bucket.value == .available(1))
+    }
+
+    @Test("A failed mutation refresh retries just the load", arguments: [false, true])
+    func mutationRefreshRetry(writeFails: Bool) async throws {
+        let service = Service(snapshot: 9)
+        var endpoints = 0
+        let bucket = Bucket(
+            Int.self,
+            local: LocalSource.optionalFixture { await service.snapshot } write: { try await service.persist($0) },
+            remote: .snapshot { try await service.load() },
+            mutations: RemoteEdits<_, Bool, Int>(
+                edit: .remote { reject in
+                    endpoints += 1
+                    if reject { throw Failure.failed }
+                    return 42
+                }
+            )
+        )
+        await bucket.load()
+        await #expect(throws: Failure.failed) { try await bucket.mutations.edit(true) }
+        await bucket.load()
+        #expect(service.calls == 0)
+        service.failLoad = !writeFails
+        service.failWrites = writeFails
+        let result = try await bucket.mutations.edit(false)
+        #expect(result.output == 42)
+        #expect(result.persistenceError == nil)
+        #expect(bucket.error is Failure)
+        #expect(bucket.value == .available(9))
+        service.failLoad = false
+        service.failWrites = false
+        await bucket.load()
+        #expect(bucket.value == .available(2))
+        #expect(bucket.error == nil)
+        await bucket.load()
+        #expect(service.calls == 2)
+        #expect(endpoints == 2)
     }
 
     private func makePartition(

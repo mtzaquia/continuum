@@ -25,7 +25,9 @@
 /// A bucket accepts at most one remote source. Automatic loads reach it on a
 /// local miss or when validation is due. A cached value can appear while
 /// validation runs. ``LoadPolicy/remote`` skips the local read.
-/// A successful `.remote` mutation starts a new full load through this source.
+/// Call ``RemoteLoading/markStale()`` to request validation on the next automatic
+/// load regardless of the interval. A successful `.remote` mutation marks its
+/// bucket stale and immediately starts a new full load through this source.
 /// The bucket writes successful results to custom storage before publication.
 /// Return the same snapshot type used by the bucket and its local source.
 nonisolated public struct RemoteSource<Snapshot: Sendable, Kind: RemoteLoadingKind>: Sendable {
@@ -40,7 +42,7 @@ nonisolated public struct RemoteSource<Snapshot: Sendable, Kind: RemoteLoadingKi
     ///
     /// - Parameters:
     ///   - staleAfter: How long a bucket may reuse a snapshot after a successful
-    ///     remote load. Use `nil` for unlimited reuse or `.zero` to validate on
+    ///     remote load. Use `nil` to disable time-based expiry or `.zero` to validate on
     ///     every automatic load. The duration must be nonnegative.
     ///   - load: The operation that returns the full snapshot.
     public static func snapshot(
@@ -57,7 +59,7 @@ nonisolated public struct RemoteSource<Snapshot: Sendable, Kind: RemoteLoadingKi
     /// - Parameters:
     ///   - staleAfter: A nonnegative interval measured from the last successful
     ///     first-page load in each bucket. Later pages do not renew it.
-    ///     Use `nil` for unlimited reuse or `.zero` to validate on every automatic load.
+    ///     Use `nil` to disable time-based expiry or `.zero` to validate on every automatic load.
     ///   - firstPage: Fetches the initial page on every full remote load.
     ///   - next: Fetches a page using the last committed cursor.
     public static func initial<Cursor: Sendable>(

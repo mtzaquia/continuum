@@ -34,7 +34,8 @@ Shared-work messages identify the operation joined. Supersession messages name
 the replacement. Each partition has its own instance identifier. Nested
 Continuum operations preserve the surrounding operation identifier.
 
-Automatic loads log when remote validation is due. An unvalidated bucket has yet
+Automatic loads log when remote validation is due. `freshness=stale reason=explicit`
+identifies a pending mark from `markStale()` or a successful remote mutation. An unvalidated bucket has yet
 to complete a full remote load. Trace-level bucket setup logs the configured
 `staleAfter` in seconds, or `unlimited` when omitted. [Snapshot freshness](loading.md#refresh-stale-snapshots)
 

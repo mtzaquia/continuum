@@ -2,13 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- [`markStale()`](docs/loading.md#mark-a-bucket-stale) on remote-backed buckets requests validation on the next automatic load while keeping the current snapshot, error and page cursor. Custom `RemoteLoading` conformers must implement the new synchronous method.
+
 ### Changed
 
 - Replace the beta.5 `mutate:` handler and `MutationPlan` switch with a [`MutationSet`](docs/remote-mutations.md). Pass it as `mutations:` and change `bucket.mutate(.create(draft))` to `bucket.mutations.create(draft)`. Use `Mutating<PostMutations>` for the capability. Read-only buckets no longer conform to `Mutating`.
 - Use `Mutation<Input, Output>` for each named declaration. An optimistic `.update` receives the snapshot or entry and the input. Its optional endpoint receives the input. For indexed edits, select the ID with a key path such as `id: \.id`.
 - [Optimistic mutations](docs/remote-mutations.md#choose-an-optimistic-output) use `MutationConfirmation<Value, Output>`. Use `.updated(value)` to return the confirmed value or `.updated(value, returning: output)` for a separate output. A `Void` mutation can discard the value or use bare `.acknowledged`.
 - Declare endpoint operations in a `RemoteMutationSet`. Both `.remote` and `.update { … } remote: { … }` require a remote-backed bucket. A plain `MutationSet` supports local edits on any matching bucket.
-- [Remote mutations](docs/remote-mutations.md#run-an-endpoint-and-refresh) now await a fresh snapshot or first page after endpoint success. Drop `apply:`, `MutationApplication` and the indexed `.remote(id:)` overload. Remove manual refreshes that duplicate this load. A failed refresh preserves the endpoint output and reports the load error on the bucket. Optimistic edits use their confirmation without reloading.
+- [Remote mutations](docs/remote-mutations.md#run-an-endpoint-and-refresh) now await a fresh snapshot or first page after endpoint success. Drop `apply:`, `MutationApplication` and the indexed `.remote(id:)` overload. Remove manual refreshes that duplicate this load. A failed refresh preserves the endpoint output, reports the load error on the bucket and leaves it stale for the next automatic load. Optimistic edits use their confirmation without reloading.
 - Replace `.completed` and `.completedWithPersistenceFailure` switches with `let (output, persistenceError) = try await …`. A remote-first operation returns the endpoint response. Read fields such as `result.output.id` directly. A failed write of an optimistic confirmation preserves the output and original storage error. Earlier failures still throw.
 
 ## 3.0.0-beta.5

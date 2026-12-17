@@ -83,6 +83,11 @@ struct BucketTypeTests {
         #expect(options["A"].value == .available(true))
         #expect(options["B"].value == .unavailable)
 
+        loader.markStale()
+        #expect(options["A"].value == .available(true))
+        await options["A"].load()
+        #expect(options["A"].value == .available(false))
+
         let resetter: any Resetting = options["A"]
         try await resetter.reset()
         #expect(options["A"].value == .unavailable)

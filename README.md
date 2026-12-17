@@ -14,7 +14,7 @@ if let error = posts.error { showRefreshError(error) }
 
 ## Install
 
-Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. These examples follow this checkout. [Named mutations](docs/remote-mutations.md) are unreleased.
+Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. These examples follow this checkout. [Named mutations](docs/remote-mutations.md) and [explicit staleness](docs/loading.md#mark-a-bucket-stale) are unreleased.
 
 | Version | Swift Package Manager dependency | Guide |
 | --- | --- | --- |
@@ -65,7 +65,7 @@ Ask for the [capabilities](docs/loading.md#combine-capabilities) the caller uses
 | --- | --- |
 | Display and load a bucket or composition | `any Source<Snapshot>` |
 | Reread a local-only bucket | `any LocalLoading` |
-| Choose a local read or remote refresh on a remote-backed bucket | `any RemoteLoading` |
+| Choose a local read, refresh remotely or mark a remote-backed bucket stale | `any RemoteLoading` |
 | Display and page through a collection | `any Source<Posts> & Paginating` |
 | Submit an edit | `any Mutating<PostMutations>` |
 | Reset a bucket | `any Resetting` |

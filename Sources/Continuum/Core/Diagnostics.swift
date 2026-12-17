@@ -95,6 +95,8 @@ nonisolated enum BucketMutationKind: String, Sendable {
 private nonisolated extension SnapshotFreshness {
     var rendered: String {
         switch self {
+        case .explicitlyStale:
+            return "freshness=stale reason=explicit"
         case .unlimited:
             return "freshness=unlimited"
         case .unvalidated(let staleAfter):

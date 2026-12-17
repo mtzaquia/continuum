@@ -74,11 +74,11 @@ let (post, _) = try await posts.mutations.create(draft)
 openPost(post.id)
 ```
 
-If the endpoint throws, the call throws and skips the refresh. On success, Continuum starts a new remote load even if the bucket was empty or already loading. A feed starts at page one. The call waits for that load and its local write before the next queued mutation runs.
+If the endpoint throws, the call throws and skips the refresh. On success, Continuum [marks the bucket stale](loading.md#mark-a-bucket-stale) and starts a new remote load even if the bucket was empty or already loading. A feed starts at page one. The call waits for that load and its local write before the next queued mutation runs.
 
 Observe `posts.isLoading` for the refresh phase. The endpoint alone does not set it. A successful refresh clears the previous load error.
 
-If the refresh or its write fails, the bucket keeps its previous snapshot and cursor and publishes the load failure through `posts.error`. The call still returns the created post with a nil `persistenceError`. Retry the load with `await posts.load(using: .remote)`. Repeating the create call could create a second post. A source that throws `CancellationError` follows the normal [silent cancellation rules](operation-ordering.md#understand-cancellation).
+If the refresh or its write fails, the bucket keeps its previous snapshot and cursor and publishes the load failure through `posts.error`. The call still returns the created post with a nil `persistenceError`. The bucket stays stale even with unlimited cache reuse. The next `await posts.load()` retries the refresh. Repeating the create call could create a second post. A source that throws `CancellationError` follows the normal [silent cancellation rules](operation-ordering.md#understand-cancellation).
 
 ### Confirm an optimistic edit
 

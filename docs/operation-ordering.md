@@ -24,6 +24,8 @@ For overlapping loads outside the mutation queue, the local read can also start 
 | `.remote` mutation | Waits for prior mutations. Reads can finish during the endpoint. On success, waits for any active commit, supersedes older reads and starts a fresh full load. The mutation keeps its place in the queue through publication. |
 | `reset()` | Waits for an active commit, then clears the publication, revokes ownership and cancels reads and queued mutations. An endpoint already running can return to its caller, while any late edit loses ownership of the snapshot. |
 
+A [stale mark](loading.md#mark-a-bucket-stale) changes which fetch can satisfy a load. Suppose a refresh starts, then a push notification calls `markStale()`. The refresh can publish its response but cannot clear the newer mark. A subsequent automatic or forced remote load waits for that fetch to finish and starts a new one. Concurrent callers can share the new fetch. Marking alone never queues more work.
+
 ## Finish persistence in order
 
 Each custom store’s reads and writes are serialized within its bucket, including across suspension points. Forced remote refreshes skip the cache read. Subsequent pages normally go straight to `write:` after fetching. A failed write must leave storage unchanged. A page keeps its cursor for retry, including when a [pending confirmation](persistence.md#know-when-writes-happen) must be saved first. If another refresh arrives during a commit, it starts a separate fetch after the commit finishes. [Commit ordering](persistence.md#commit-ordering)

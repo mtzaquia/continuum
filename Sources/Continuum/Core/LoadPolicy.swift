@@ -41,6 +41,7 @@ public enum LoadPolicy: Sendable {
     case local
 
     /// Joins a remote snapshot fetch or starts one, superseding an active page fetch.
+    /// A fetch started before the latest stale mark finishes before a new one begins.
     /// A snapshot already committing finishes before a new fetch begins.
     case remote
 }
@@ -64,6 +65,7 @@ public enum CompositionLoadPolicy: Sendable {
 }
 
 nonisolated enum SnapshotFreshness {
+    case explicitlyStale
     case unlimited
     case unvalidated(staleAfter: Duration)
     case validated(age: Duration, staleAfter: Duration)
@@ -71,7 +73,7 @@ nonisolated enum SnapshotFreshness {
     var requiresRemoteValidation: Bool {
         switch self {
         case .unlimited: false
-        case .unvalidated: true
+        case .explicitlyStale, .unvalidated: true
         case .validated(let age, let staleAfter): age >= staleAfter
         }
     }
