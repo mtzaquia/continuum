@@ -30,18 +30,22 @@ struct MutationTests {
             )
         )
 
-        try await cards.mutations.rename(.init(id: 1, name: "Unloaded"))
+        let unloaded = try await cards.mutations.rename(.init(id: 1, name: "Unloaded"))
+        #expect(unloaded.output == Card(id: 1, name: "UNLOADED"))
+        #expect(unloaded.persistenceError == nil)
         try await cards.mutations.request()
         #expect(!cards.isLoaded)
         #expect(await service.events == [.rename(1, "Unloaded"), .request])
 
         await cards.load()
-        try await cards.mutations.rename(.init(id: 1, name: "Travel"))
+        let (renamed, error) = try await cards.mutations.rename(.init(id: 1, name: "Travel"))
+        #expect(error == nil)
         try await cards.mutations.terminate(2)
         try await cards.mutations.request()
 
         let optimistic = Card(id: 1, name: "Travel")
         let confirmed = Card(id: 1, name: "TRAVEL")
+        #expect(renamed == confirmed)
         let sibling = Card(id: 2, name: "Other")
         #expect(try cards.value.get().elements == [confirmed])
         #expect(await service.events == [
@@ -68,8 +72,10 @@ struct MutationTests {
             local: LocalSource.optionalFixture { .init(uniqueElements: initial) } write: { await service.persist($0?.elements) },
             mutations: IndexedMutations(
                 optimistic: .update(id: \.self) { _, _ in replacement },
-                confirmed: .update(id: \.self) { _, _ in temporary } remote: { _ in .updated(replacement) },
-                remoteFirst: .remote(id: \.self, returning: \.id) { _ in replacement } apply: { card, id, response in
+                confirmed: .update(id: \.self) { _, _ in temporary } remote: { _ in
+                    .updated(replacement, returning: replacement.id)
+                },
+                remoteFirst: .remote(id: \.self) { _ in replacement } apply: { card, id, response in
                     #expect(card.id == id)
                     return .update(response)
                 }
@@ -79,10 +85,13 @@ struct MutationTests {
         await cards.load()
         switch edit {
         case .optimistic: try await cards.mutations.optimistic(2)
-        case .confirmed: try await cards.mutations.confirmed(2)
+        case .confirmed:
+            let (id, error) = try await cards.mutations.confirmed(2)
+            #expect(id == destination)
+            #expect(error == nil)
         case .remoteFirst:
             let result = try await cards.mutations.remoteFirst(2)
-            #expect(result.output == destination)
+            #expect(result.output == replacement)
         }
 
         let expectedIDs = destination == 99 ? [1, 99, 3, 4] : [1, 3, 4]
@@ -99,7 +108,7 @@ struct MutationTests {
     func optionalServerSnapshot() async throws {
         let bucket = Bucket(
             Int?.self, local: LocalSource.availabilityFixture { .available(1) },
-            mutations: TestEdits<_, Int>(
+            mutations: RemoteEdits<_, Int, Availability<Int?>>(
                 edit: .update { _, value in .available(value) } remote: { _ in
                     .updated(.available(nil))
                 }
@@ -107,13 +116,57 @@ struct MutationTests {
         )
         await bucket.load()
 
-        try await bucket.mutations.edit(2)
-
+        let result = try await bucket.mutations.edit(2)
+        #expect(result.output == .available(nil))
+        #expect(result.persistenceError == nil)
         #expect(bucket.isLoaded)
         guard case .available(nil) = bucket.value else {
             Issue.record("Expected the server's nil value as a successful snapshot")
             return
         }
+    }
+
+    @Test("Reset revokes the optimistic edit without discarding a successful endpoint output")
+    func optimisticOutputAfterReset() async throws {
+        let endpoint = OperationGate<Int>()
+        let bucket = Bucket(
+            Int.self, local: .inMemory(initialValue: .available(1)),
+            mutations: RemoteEdits<Int, Int, String>(
+                edit: .update { _, value in .available(value) } remote: { _ in
+                    let confirmed = await endpoint.wait()
+                    return .updated(.available(confirmed), returning: "receipt-\(confirmed)")
+                }
+            )
+        )
+
+        let edit = Task { try await bucket.mutations.edit(2) }
+        await endpoint.started()
+        #expect(bucket.value == .available(2))
+        try await bucket.reset()
+        await endpoint.finish(3)
+        let (receipt, saveError) = try await edit.value
+        #expect(receipt == "receipt-3")
+        #expect(saveError == nil)
+        #expect(!bucket.isLoaded)
+    }
+
+    @Test("An absent entry skips the local edit and returns the endpoint's explicit output")
+    func missingEntryOutput() async throws {
+        let cards = Bucket(
+            IdentifiedArrayOf<Card>.self, local: .inMemory(initialValue: .available([])),
+            mutations: RemoteEdits<_, Int, String>(
+                edit: .update(id: \.self) { card, _ in
+                    Issue.record("The entry is missing")
+                    return card
+                } remote: { id in
+                    .updated(Card(id: id, name: "Server"), returning: "receipt-\(id)")
+                }
+            )
+        )
+        let (output, error) = try await cards.mutations.edit(5)
+        #expect(output == "receipt-5")
+        #expect(error == nil)
+        #expect(try cards.value.get().isEmpty)
     }
 
     @Test("Mutations keep a prior load failure visible")
@@ -237,7 +290,9 @@ struct MutationTests {
             },
             remote: .snapshot { throw Failure.refresh },
             mutations: ConfirmationEdits(
-                optimistic: .update { _, _ in .available(2) } remote: { _ in .updated(.available(3)) },
+                optimistic: .update { _, _ in .available(2) } remote: { _ in
+                    .updated(.available(3), returning: 3)
+                },
                 remoteFirst: .remote { _ in 3 } apply: { _, _, response in .update(.available(response)) }
             )
         )
@@ -246,8 +301,8 @@ struct MutationTests {
         #expect(bucket.error as? Failure == .refresh)
 
         let mutation = Task {
-            if optimistic { return try await bucket.mutations.optimistic().persistenceError }
-            return try await bucket.mutations.remoteFirst().persistenceError
+            if optimistic { return try await bucket.mutations.optimistic() }
+            return try await bucket.mutations.remoteFirst()
         }
         for await _ in writing {}
         #expect(bucket.value == .available(3))
@@ -259,7 +314,9 @@ struct MutationTests {
         }
 
         allowWriteToFinish.finish()
-        switch (try await mutation.value, fails) {
+        let (output, saveError) = try await mutation.value
+        #expect(output == 3)
+        switch (saveError, fails) {
         case (nil, false):
             break
         case (.some(let error), true):
@@ -750,7 +807,7 @@ private struct CardMutations: MutationSet {
         let id: Int
         let name: String
     }
-    let rename: Mutation<Rename, Void>
+    let rename: Mutation<Rename, Card>
     let terminate: Mutation<Int, Void>
     let request: Mutation<Void, Void>
 }
@@ -763,13 +820,13 @@ private struct LabelMutations: MutationSet {
 private struct IndexedMutations: MutationSet {
     typealias Snapshot = IdentifiedArrayOf<Card>
     let optimistic: Mutation<Int, Void>
-    let confirmed: Mutation<Int, Void>
-    let remoteFirst: Mutation<Int, Int>
+    let confirmed: Mutation<Int, Card.ID>
+    let remoteFirst: Mutation<Int, Card>
 }
 
 private struct ConfirmationEdits: MutationSet {
     typealias Snapshot = Int
-    let optimistic: Mutation<Void, Void>
+    let optimistic: Mutation<Void, Int>
     let remoteFirst: Mutation<Void, Int>
 }
 

@@ -549,12 +549,12 @@ private final class CustomSource: Source {
 
 private struct PostMutations: MutationSet {
     typealias Snapshot = Posts
-    let create: Mutation<String, Post.ID>
+    let create: Mutation<String, Post>
     let delete: Mutation<Post.ID, Void>
 }
 
 extension BucketTypeTests {
-    @Test("A partition binds named calls to its own snapshot and returns the server ID")
+    @Test("A partition binds named calls to its own snapshot and returns the created post")
     func boundMutations() async throws {
         typealias Feed = any Source<Posts> & Mutating<PostMutations> & LocalLoading & Resetting
         let feeds = Partitioned<Int, Feed> { authorID in
@@ -562,7 +562,7 @@ extension BucketTypeTests {
                 Posts.self,
                 local: .inMemory(initialValue: .available([])),
                 mutations: PostMutations(
-                    create: .remote(returning: \.id) { title in
+                    create: .remote { title in
                         Post(id: 42, authorID: authorID, title: title)
                     } apply: { posts, title, post in
                         #expect(title == post.title)
@@ -578,43 +578,97 @@ extension BucketTypeTests {
         let second = feeds[2]
         let create = first.mutations.create
         await first.load(using: .local)
-        let (id, error) = try await create("First")
+        let (post, error) = try await create("First")
         #expect(error == nil)
-        #expect(id == 42)
-        #expect(try first[id].get() == Post(id: id, authorID: 1, title: "First"))
-        #expect(!second[id].isAvailable)
+        #expect(post == Post(id: 42, authorID: 1, title: "First"))
+        #expect(try first[post.id].get() == post)
+        #expect(!second[post.id].isAvailable)
 
-        try await first.mutations.delete(id)
+        try await first.mutations.delete(post.id)
         #expect(try first.value.get().isEmpty)
         try await first.reset()
-        let result: MutationResult<Post.ID> = try await create("Unloaded")
-        #expect(result.output == 42)
+        let result: MutationResult<Post> = try await create("Unloaded")
+        #expect(result.output == Post(id: 42, authorID: 1, title: "Unloaded"))
         #expect(result.persistenceError == nil)
         #expect(!first.isLoaded)
+    }
+
+    @Test("An optimistic create returns the server ID independently of the committed collection")
+    func optimisticCreation() async throws {
+        struct Edits: MutationSet {
+            typealias Snapshot = Posts
+            let create: Mutation<String, Post.ID>
+        }
+
+        let temporary = Post(id: -1, authorID: 1, title: "Pending")
+        let created = Post(id: 42, authorID: 1, title: "From server")
+        let stored = Post(id: 42, authorID: 1, title: "From storage")
+        let posts = Bucket(
+            Posts.self,
+            local: .read { .available([]) } write: { write in
+                if case .replace(.available(let posts)) = write, posts[id: 42] != nil {
+                    return .available([stored])
+                }
+                return write.cacheValue
+            },
+            mutations: Edits(
+                create: .update { _, _ in .available([temporary]) } remote: { _ in
+                    .updated(.available([created]), returning: created.id)
+                }
+            )
+        )
+        await posts.load()
+        let editor: any Mutating<Edits> = posts
+        let (id, error) = try await editor.mutations.create("Draft")
+        #expect(id == created.id)
+        #expect(error == nil)
+        #expect(try posts.value.get().elements == [stored])
     }
 
     @Test("Endpoint fakes supply plain outputs and remain callable from child tasks")
     func endpointOutputs() async throws {
         let editor: any Mutating<PostMutations> = Bucket(
             Posts.self,
-            mutations: PostMutations(create: .remote { $0.count }, delete: .remote { _ in })
+            mutations: PostMutations(
+                create: .remote { Post(id: $0.count, authorID: 1, title: $0) },
+                delete: .remote { _ in }
+            )
         )
         async let first = editor.mutations.create("one")
         async let second = editor.mutations.create("second")
-        let outputs = try await [first.output, second.output]
+        let outputs = try await [first.output.id, second.output.id]
         #expect(outputs == [3, 6])
         let (_, error) = try await editor.mutations.delete(3)
         #expect(error == nil)
     }
 
-    @Test("The projected ID survives failure to persist the confirmed snapshot")
+    @Test("A normalized local write changes the snapshot without changing the endpoint output")
+    func outputBeforeLocalNormalization() async throws {
+        let response = Post(id: 17, authorID: 1, title: "From server")
+        let stored = Post(id: 17, authorID: 1, title: "From storage")
+        let posts = Bucket(
+            Posts.self,
+            local: .read { .available([]) } write: { _ in .available([stored]) },
+            mutations: PostMutations(
+                create: .remote { _ in response } apply: { _, _, post in .update(.available([post])) },
+                delete: .noChange
+            )
+        )
+        await posts.load()
+        let (output, error) = try await posts.mutations.create("Draft")
+        #expect(output == response)
+        #expect(error == nil)
+        #expect(try posts[output.id].get() == stored)
+    }
+
+    @Test("The endpoint response survives failure to persist the confirmed snapshot")
     func outputAfterFailedSave() async throws {
         enum Failure: Error { case save, endpoint }
         let posts = Bucket(
             Posts.self,
             local: .read { .available([]) } write: { _ in throw Failure.save },
             mutations: PostMutations(
-                create: .remote(returning: \.id) { title in
+                create: .remote { title in
                     if title.isEmpty { throw Failure.endpoint }
                     return Post(id: 17, authorID: 1, title: title)
                 } apply: { _, _, post in .update(.available([post])) },
@@ -623,10 +677,10 @@ extension BucketTypeTests {
         )
         await posts.load(using: .local)
         await #expect(throws: Failure.endpoint) { try await posts.mutations.create("") }
-        let (id, error) = try await posts.mutations.create("Saved remotely")
-        #expect(id == 17)
+        let (post, error) = try await posts.mutations.create("Saved remotely")
+        #expect(post == Post(id: 17, authorID: 1, title: "Saved remotely"))
         #expect(error as? Failure == .save)
-        #expect(try posts[id].get().title == "Saved remotely")
+        #expect(try posts[post.id].get() == post)
         #expect(posts.error == nil)
     }
 }

@@ -39,11 +39,7 @@ struct MutationExecution<Snapshot: Sendable> {
     let publish: (Publication) async throws -> Void
     let remoteStarted: () -> Void
 
-    func apply<Input, Response>(
-        _ input: Input,
-        prepare: (Snapshot) throws -> Edit<Response>?,
-        remote: (@MainActor @Sendable (Input) async throws -> MutationConfirmation<Response>)?
-    ) async throws -> (any Error)? {
+    func apply<Response>(_ prepare: (Snapshot) throws -> Edit<Response>?) async throws -> Edit<Response>? {
         await beforeEdit()
         try requireOwnership()
         let edit: Edit<Response>?
@@ -55,19 +51,26 @@ struct MutationExecution<Snapshot: Sendable> {
             try await publish(.optimistic(edit.snapshot))
             try requireOwnership()
         }
-        guard let remote else { return nil }
-        let outcome = try await runRemote { try await remote(input) }
-        // Reset revokes the snapshot edit while the endpoint's outcome still belongs to its caller.
+        return edit
+    }
+
+    func confirm<Value, Output>(
+        _ edit: Edit<Value>?,
+        remote: @MainActor () async throws -> MutationConfirmation<Value, Output>
+    ) async throws -> MutationResult<Output> {
+        let outcome = try await runRemote(remote)
+        // A missing entry or a reset can prevent publication without losing the endpoint's output.
         guard ownsState(), let edit else {
             try Task.checkCancellation()
-            return nil
+            return (outcome.output, nil)
         }
-        switch outcome {
-        case .acknowledged:
-            return try await publishConfirmation(.acknowledged)
-        case .updated(let response):
-            return try await publishConfirmation(.confirmed(edit.confirmed(read(), response)))
+        let publication: Publication
+        if let value = outcome.replacement {
+            publication = .confirmed(edit.confirmed(read(), value))
+        } else {
+            publication = .acknowledged
         }
+        return (outcome.output, try await publishConfirmation(publication))
     }
 
     func publishConfirmation(_ publication: Publication) async throws -> (any Error)? {

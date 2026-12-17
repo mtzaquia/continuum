@@ -31,7 +31,7 @@ import IdentifiedCollections
 /// ```swift
 /// struct PostMutations: MutationSet {
 ///     typealias Snapshot = IdentifiedArrayOf<Post>
-///     let create: Mutation<Draft, Post.ID>
+///     let create: Mutation<Draft, Post>
 ///     let delete: Mutation<Post.ID, Void>
 /// }
 /// ```
@@ -45,13 +45,32 @@ public extension MutationSet {
     typealias Mutation<Input: Sendable, Output: Sendable> = MutationDefinition<Snapshot, Input, Output>
 }
 
-/// How to reconcile an optimistic edit after the endpoint succeeds.
-public enum MutationConfirmation<Value: Sendable>: Sendable {
-    /// Keep the edit that the bucket already persisted.
-    case acknowledged
+/// The endpoint's decision about an optimistic edit and the output for its caller.
+///
+/// For indexed edits, `Value` is the entry. For whole snapshots it is
+/// `Availability<Snapshot>`. The declared mutation determines `Output`.
+public struct MutationConfirmation<Value: Sendable, Output: Sendable>: Sendable {
+    // Only acknowledgement omits the replacement. An explicit clear is .some(.unavailable).
+    let replacement: Value?
+    let output: Output
 
-    /// Publish the confirmed value and attempt to persist it.
-    case updated(Value)
+    /// Publish the confirmed value and return a separate output, such as the created ID.
+    /// A mutation declaring `Void` can omit the output to discard the payload.
+    public static func updated(_ value: Value, returning output: Output = ()) -> Self {
+        Self(replacement: .some(value), output: output)
+    }
+}
+
+public extension MutationConfirmation where Output == Value {
+    /// Publish the confirmed value and return that same value to the caller.
+    static func updated(_ value: Value) -> Self {
+        .updated(value, returning: value)
+    }
+}
+
+public extension MutationConfirmation where Output == Void {
+    /// Keep the persisted optimistic edit without writing a replacement.
+    static var acknowledged: Self { Self(replacement: nil, output: ()) }
 }
 
 /// The local edit to apply after a successful remote step.
@@ -77,63 +96,36 @@ public struct MutationDefinition<Snapshot: Sendable, Input: Sendable, Output: Se
         }
     }
 
-    /// Returns the response and passes the published snapshot, original input
-    /// and response to `apply` if the snapshot is available.
-    @MainActor
-    public static func remote(
-        _ operation: @escaping @MainActor @Sendable (Input) async throws -> Output,
-        apply: @escaping @MainActor @Sendable (Snapshot, Input, Output) -> MutationApplication<Availability<Snapshot>>
-    ) -> Self {
-        remote(returning: \.self, operation, apply: apply)
-    }
-
-    /// Returns part of the response while using the full response for the edit.
+    /// Returns the endpoint response, even if the local edit is skipped or fails to save.
     ///
     /// - Parameters:
-    ///   - output: The field returned even when the local edit is skipped or fails to save.
     ///   - operation: The endpoint to run, including while the bucket is unloaded.
     ///   - apply: Receives the published snapshot, original input and full response.
     ///     Return `.noChange` to skip publication and storage or
     ///     `.update(.unavailable)` to clear the snapshot.
-    @MainActor
-    public static func remote<Response: Sendable>(
-        returning output: KeyPath<Response, Output>,
-        _ operation: @escaping @MainActor @Sendable (Input) async throws -> Response,
-        apply: @escaping @MainActor @Sendable (Snapshot, Input, Response) -> MutationApplication<Availability<Snapshot>>
+    public static func remote(
+        _ operation: @escaping @MainActor @Sendable (Input) async throws -> Output,
+        apply: @escaping @MainActor @Sendable (Snapshot, Input, Output) -> MutationApplication<Availability<Snapshot>>
     ) -> Self {
         Self { execution, input in
             let response = try await execution.runRemote { try await operation(input) }
-            let value = response[keyPath: output]
             await execution.beforeEdit()
             guard execution.ownsState(), case .available(let snapshot) = execution.read(),
-                  case .update(let updated) = apply(snapshot, input, response) else { return (value, nil) }
-            return (value, try await execution.publishConfirmation(.confirmed(updated)))
+                  case .update(let updated) = apply(snapshot, input, response) else { return (response, nil) }
+            return (response, try await execution.publishConfirmation(.confirmed(updated)))
         }
     }
 
     /// Returns the response and passes the matching entry, original input and
     /// response to `apply` if the entry is available.
-    /// The endpoint still runs if the entry is missing.
+    /// A replacement may change the ID. The endpoint still runs if the entry is missing.
     @MainActor
     public static func remote<ID, Item>(
         id: KeyPath<Input, ID>,
         _ operation: @escaping @MainActor @Sendable (Input) async throws -> Output,
         apply: @escaping @MainActor @Sendable (Item, Input, Output) -> MutationApplication<Item>
     ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
-        remote(id: id, returning: \.self, operation, apply: apply)
-    }
-
-    /// Returns a response field and updates the matching entry if it is published.
-    /// The edit receives the entry, original input and full response.
-    /// A replacement entry may have a different ID.
-    @MainActor
-    public static func remote<ID, Item, Response: Sendable>(
-        id: KeyPath<Input, ID>,
-        returning output: KeyPath<Response, Output>,
-        _ operation: @escaping @MainActor @Sendable (Input) async throws -> Response,
-        apply: @escaping @MainActor @Sendable (Item, Input, Response) -> MutationApplication<Item>
-    ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
-        remote(returning: output, operation) { snapshot, input, response in
+        remote(operation) { snapshot, input, response in
             let key = input[keyPath: id]
             guard let value = snapshot[id: key],
                   case .update(let updated) = apply(value, input, response) else { return .noChange }
@@ -142,49 +134,87 @@ public struct MutationDefinition<Snapshot: Sendable, Input: Sendable, Output: Se
     }
 }
 
-public extension MutationDefinition where Output == Void {
-    /// Completes in queue order without editing the snapshot or calling an endpoint.
-    static var noChange: Self { Self { _, _ in ((), nil) } }
-
-    /// Edits the published snapshot and writes it before running any paired endpoint.
+public extension MutationDefinition {
+    /// Writes an optimistic snapshot before running the endpoint.
     ///
-    /// An unloaded bucket skips the edit but still calls the endpoint. A thrown
-    /// endpoint error rolls back an unconfirmed edit while the bucket owns it.
+    /// An unloaded bucket skips the edit but still calls the endpoint and returns
+    /// its output. An endpoint error rolls back an unconfirmed edit the bucket owns.
     ///
     /// - Parameters:
     ///   - edit: Transforms the current snapshot and input. Return `.unavailable` to clear it.
-    ///   - remote: Confirms or replaces the edit on success.
+    ///   - remote: Confirms the edit and supplies the output. Use `.updated(value, returning: output)`
+    ///     when the output differs from the replacement snapshot.
     static func update(
         _ edit: @escaping @MainActor @Sendable (Snapshot, Input) throws -> Availability<Snapshot>,
-        remote: (@MainActor @Sendable (Input) async throws -> MutationConfirmation<Availability<Snapshot>>)? = nil
+        remote: @escaping @MainActor @Sendable (Input) async throws -> MutationConfirmation<Availability<Snapshot>, Output>
     ) -> Self {
         Self { execution, input in
-            let error = try await execution.apply(input, prepare: { snapshot in
-                .init(snapshot: try edit(snapshot, input), confirmed: { _, response in response })
-            }, remote: remote)
-            return ((), error)
+            let pending = try await execution.update { try edit($0, input) }
+            return try await execution.confirm(pending) { try await remote(input) }
         }
     }
 
-    /// Edits one entry by an ID taken from the input. Use `\.self` when the input is the ID.
-    /// A missing snapshot or entry skips the edit but still runs any paired endpoint.
+    /// Edits an entry by an ID taken from the input. Use `\.self` when the input is the ID.
+    /// A missing entry skips the local edit but still runs the endpoint and returns its output.
     @MainActor
     static func update<ID, Item>(
         id: KeyPath<Input, ID>,
         _ edit: @escaping @MainActor @Sendable (Item, Input) throws -> Item,
-        remote: (@MainActor @Sendable (Input) async throws -> MutationConfirmation<Item>)? = nil
+        remote: @escaping @MainActor @Sendable (Input) async throws -> MutationConfirmation<Item, Output>
     ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
         Self { execution, input in
-            let key = input[keyPath: id]
-            let error = try await execution.apply(input, prepare: { snapshot in
-                guard let value = snapshot[id: key] else { return nil }
-                let updated = try edit(value, input)
-                let optimisticID = updated[keyPath: snapshot.id]
-                return .init(snapshot: .available(snapshot.replacing(key, with: updated))) { stored, confirmed in
-                    stored.map { $0.replacing(optimisticID, with: confirmed) }
-                }
-            }, remote: remote)
-            return ((), error)
+            let pending = try await execution.update(id: input[keyPath: id]) { try edit($0, input) }
+            return try await execution.confirm(pending) { try await remote(input) }
+        }
+    }
+}
+
+public extension MutationDefinition where Output == Void {
+    /// Completes in queue order without editing the snapshot or calling an endpoint.
+    static var noChange: Self { Self { _, _ in ((), nil) } }
+
+    /// Writes a local edit if the snapshot is available. Return `.unavailable` to clear it.
+    static func update(
+        _ edit: @escaping @MainActor @Sendable (Snapshot, Input) throws -> Availability<Snapshot>
+    ) -> Self {
+        Self { execution, input in
+            _ = try await execution.update { try edit($0, input) }
+            return ((), nil)
+        }
+    }
+
+    /// Writes a local edit if the entry identified by the input is available.
+    @MainActor
+    static func update<ID, Item>(
+        id: KeyPath<Input, ID>,
+        _ edit: @escaping @MainActor @Sendable (Item, Input) throws -> Item
+    ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
+        Self { execution, input in
+            _ = try await execution.update(id: input[keyPath: id]) { try edit($0, input) }
+            return ((), nil)
+        }
+    }
+}
+
+private extension MutationExecution {
+    func update(
+        _ edit: (Snapshot) throws -> Availability<Snapshot>
+    ) async throws -> Edit<Availability<Snapshot>>? {
+        try await apply { snapshot in
+            .init(snapshot: try edit(snapshot), confirmed: { _, response in response })
+        }
+    }
+
+    func update<ID, Item>(
+        id: ID, _ edit: (Item) throws -> Item
+    ) async throws -> Edit<Item>? where Snapshot == IdentifiedArray<ID, Item> {
+        try await apply { snapshot in
+            guard let value = snapshot[id: id] else { return nil }
+            let updated = try edit(value)
+            let optimisticID = updated[keyPath: snapshot.id]
+            return .init(snapshot: .available(snapshot.replacing(id, with: updated))) { stored, confirmed in
+                stored.map { $0.replacing(optimisticID, with: confirmed) }
+            }
         }
     }
 }
