@@ -14,6 +14,29 @@ if let error = posts.error {
 
 These properties describe shared state. After cancellation, the call can return while the bucket is still loading. Check `Task.isCancelled` before continuing work for that caller. [Cancellation](operation-ordering.md#understand-cancellation)
 
+## Await a value
+
+In this checkout (unreleased), use `loadValue(using:)` when the next step needs the result of a particular load. For example, a caller can use a cached profile for display and require a successful refresh before exporting it.
+
+```swift
+@MainActor
+func exportProfile(_ source: any Source<Profile> & RemoteLoading) async throws {
+  let preview = try await source.loadValue()
+  showPreview(preview)
+  let refreshed = try await source.loadValue(using: .remote)
+  export(refreshed)
+}
+```
+
+Buckets use the [same policies](#select-a-load-policy) and share work with `load()` and `load(using:)`.
+
+- The default `.automatic` can return fresh data even if `error` still describes an earlier failed refresh. If validation is due, the call waits for it. A cached value shown during validation cannot satisfy that call.
+- `.remote` requires a successful refresh. It can join an in-flight fetch. With a custom store, the result is the snapshot the store committed. A read, fetch or write failure throws the original error even when observers can still see an older snapshot.
+- `.local` requests only the local result. A miss throws `AvailabilityError.unavailable`. An empty collection and an available optional `nil` are successful results. Local-only buckets support `.automatic` and `.local` through `any Source<Profile> & LocalLoading`.
+- Cancelling a caller ends its wait with `CancellationError` and leaves shared work running. Superseded work also throws `CancellationError`. A successful return describes the completed load. Later edits, refreshes or resets can change the bucket.
+
+A custom conformer to `Source` and a loading protocol exposes only shared state. The convenience method calls its policy overload, checks cancellation, throws any current `error`, then reads `value.get()`. A prior error can therefore affect a custom source, and overlapping operations cannot be distinguished. The bucket-specific guarantees require the bucket itself, including through a protocol existential.
+
 ## Accept a bucket or composition
 
 Use `any Source<Profile>` for a screen that needs `value`, `error`, `isLoading`, `isLoaded` and `load()`. Identified snapshots also support lookup by ID.

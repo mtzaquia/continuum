@@ -143,6 +143,49 @@ public protocol RemoteLoading: Sendable {
     func load(using policy: LoadPolicy) async
 }
 
+// A bucket can return the outcome of the exact operation the caller joined.
+// Keep this separate from the public, snapshot-independent loading protocols.
+protocol SnapshotLoading<Snapshot>: Source {
+    func loadSnapshotValue(using policy: LoadPolicy) async throws -> Snapshot
+}
+
+public extension Source where Self: RemoteLoading {
+    /// Returns the snapshot selected by the policy, including an empty or nil payload.
+    ///
+    /// A bucket shares work with ``load()``. A required refresh throws its own
+    /// failure even when an older value remains visible. Cancellation ends only
+    /// this caller's wait. Superseded work throws `CancellationError`.
+    /// A missing snapshot throws ``AvailabilityError/unavailable``.
+    /// Custom sources report their current error first, then their value.
+    func loadValue(using policy: LoadPolicy = .automatic) async throws -> Snapshot {
+        try await loadResult(using: policy) { await load(using: policy) }
+    }
+}
+
+public extension Source where Self: LocalLoading {
+    /// Returns the published snapshot or reads local storage. Use `.local` to reread.
+    ///
+    /// Throws the read error, ``AvailabilityError/unavailable`` on a miss, or
+    /// `CancellationError` for cancellation or supersession of a bucket read.
+    /// Custom sources report their current error first, then their value.
+    func loadValue(using policy: LocalLoadPolicy = .automatic) async throws -> Snapshot {
+        try await loadResult(using: policy == .local ? .local : .automatic) { await load(using: policy) }
+    }
+}
+
+private extension Source {
+    func loadResult(using policy: LoadPolicy, fallback: () async -> Void) async throws -> Snapshot {
+        try Task.checkCancellation()
+        if let bucket = self as? any SnapshotLoading<Snapshot> {
+            return try await bucket.loadSnapshotValue(using: policy)
+        }
+        await fallback()
+        try Task.checkCancellation()
+        if let error { throw error }
+        return try value.get()
+    }
+}
+
 /// Advances a local or remote collection in forward order.
 ///
 /// Use `any Source<Posts> & Paginating` to also load and observe the snapshot.

@@ -71,24 +71,29 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
         }
     }
 
+    // Paging waits for a snapshot attempt to settle, even if it failed.
+    // Keep that outcome separate from cancellation of the wait itself.
+    private typealias LoadResult = Result<Snapshot, any Error>
+
     // An automatic caller can share the read with local-only callers. Only
     // automatic callers wait for a refresh that follows or overlaps that read.
     @MainActor
     private final class LocalRead {
-        let task: SharedLoad
+        let task: SharedLoad<LoadResult>
         var mayPublish: Bool
         var automatic = false
         var refresh: FetchTask?
 
-        init(task: SharedLoad, mayPublish: Bool) {
+        init(task: SharedLoad<LoadResult>, mayPublish: Bool) {
             self.task = task
             self.mayPublish = mayPublish
         }
 
-        func wait(automatic: Bool) async throws {
+        func wait(automatic: Bool) async throws -> LoadResult {
             if automatic { self.automatic = true }
-            try await task.wait()
-            if automatic { try await refresh?.task.wait() }
+            let local = try await task.wait()
+            if automatic, let refresh { return try await refresh.task.wait() }
+            return local
         }
     }
 
@@ -102,7 +107,7 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
     private struct FetchTask {
         let request: FetchRequest
         let operationID: String
-        let task: SharedLoad
+        let task: SharedLoad<LoadResult>
     }
 
     // A replacement affects every observer. An edit or a load failure can
@@ -289,7 +294,7 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
 
 // MARK: - Source capabilities
 
-extension Bucket: Source, CompositionSource, Resetting {}
+extension Bucket: Source, SnapshotLoading, CompositionSource, Resetting {}
 
 extension Bucket: Mutating where Operations: MutationSet, Operations.Snapshot == Snapshot {
     /// The named mutations bound to this bucket's queue and snapshot.
@@ -622,8 +627,12 @@ extension Bucket {
     // MARK: - Load policy
 
     private func loadSnapshot(using policy: LoadPolicy) async {
-        // Snapshot tasks publish their failures. Cancellation and supersession are silent.
-        try? await ContinuumLogContext.withOperation {
+        // Shared tasks publish failures for observers. Cancellation stays silent.
+        _ = try? await loadSnapshotValue(using: policy)
+    }
+
+    func loadSnapshotValue(using policy: LoadPolicy) async throws -> Snapshot {
+        let result: LoadResult = try await ContinuumLogContext.withOperation {
             continuumDebug(
                 .loadRequested(
                     logIdentity,
@@ -634,19 +643,21 @@ extension Bucket {
             switch policy {
             case .automatic:
                 try await waitForMutations(waitingForCommit: activeFetch?.request == .nextPage)
-                try await loadAutomatic()
+                return try await loadAutomatic()
             case .local where Loading.self != LoadingKind.LocalPaginated.self:
                 try await waitForMutations(waitingForCommit: true)
-                try await loadLocal(automatic: false)
+                return try await loadLocal(automatic: false)
             case .local, .remote:
                 // A forced load from the page provider restarts navigation.
                 try await waitForMutations(waitingForCommit: true)
-                try await refreshSnapshot().task.wait()
+                return try await refreshSnapshot().task.wait()
             }
         }
+        try Task.checkCancellation()
+        return try result.get()
     }
 
-    private func loadAutomatic() async throws {
+    private func loadAutomatic() async throws -> LoadResult {
         if let current = activeFetch, current.request == .snapshot {
             continuumDebug(.loadJoined(logIdentity, activeOperationID: current.operationID))
             return try await current.task.wait()
@@ -666,28 +677,28 @@ extension Bucket {
         }
         if hasPublication && !validate {
             continuumDebug(.loadReturnedMemory(logIdentity, count: countPublishedValues, freshness: freshness))
-            return
+            return Result { try value.get() }
         }
         if loader != nil {
-            try await refreshSnapshot().task.wait()
-        } else {
-            publishLocalMiss()
+            return try await refreshSnapshot().task.wait()
         }
+        publishLocalMiss()
+        return .failure(AvailabilityError.unavailable)
     }
 
     // MARK: - Local reads
 
-    private func loadLocal(automatic: Bool) async throws {
+    private func loadLocal(automatic: Bool) async throws -> LoadResult {
         guard let persistence else {
             if !isLoaded && activeFetch == nil { publishLocalMiss() }
-            return
+            return Result { try value.get() }
         }
         let read = localRead ?? startLocalRead(persistence)
-        try await read.wait(automatic: automatic)
+        return try await read.wait(automatic: automatic)
     }
 
     private func startLocalRead(_ persistence: LocalPersistenceCoordinator<Snapshot>) -> LocalRead {
-        let task = SharedLoad { [weak self] in
+        let task = SharedLoad<LoadResult> { [weak self] in
             try Task.checkCancellation()
             guard let self, let read = localRead else { throw CancellationError() }
             defer { if localRead === read { localRead = nil } }
@@ -702,12 +713,13 @@ extension Bucket {
             // A page owns its base until it finishes. A snapshot fetch can
             // accept a local publication until it reserves its write.
             guard read.mayPublish, !isCommitting, activeFetch?.request != .nextPage else {
-                return
+                return .failure(CancellationError())
             }
             switch result {
             case .failure(let error):
                 setLoadFailure(.local(error))
                 logFailure(error, operation: "load")
+                return .failure(error)
             case .success(let local):
                 let refresh = read.automatic && hasRemoteSource
                     && (!local.isAvailable || snapshotFreshness.requiresRemoteValidation)
@@ -727,6 +739,7 @@ extension Bucket {
                 if refresh && read.refresh == nil {
                     _ = refreshSnapshot()
                 }
+                return Result { try local.get() }
             }
         }
         let read = LocalRead(
@@ -778,7 +791,7 @@ extension Bucket {
         let request: FetchRequest = base == nil ? .snapshot : .nextPage
         let origin = hasRemoteSource ? "remote" : "local"
         supersedeFetch(replacement: request == .nextPage ? request.operation : "\(origin)-load")
-        let task = SharedLoad { [weak self] in
+        let task = SharedLoad<LoadResult> { [weak self] in
             try Task.checkCancellation()
             guard let self, let current = activeFetch else { throw CancellationError() }
             defer { if activeFetch?.task === current.task { activeFetch = nil } }
@@ -808,13 +821,14 @@ extension Bucket {
                         logIdentity, count: snapshotCount(snapshot), hasNextPage: response.next != nil
                     ))
                 }
+                return .success(snapshot)
             } catch {
                 try Task.checkCancellation()
                 logFailure(error, operation: request.operation)
-                switch request {
-                case .snapshot: setLoadFailure(hasRemoteSource ? .remote(error) : .local(error))
-                case .nextPage: throw error
+                if request == .snapshot {
+                    setLoadFailure(hasRemoteSource ? .remote(error) : .local(error))
                 }
+                return .failure(error)
             }
         }
         let load = FetchTask(request: request, operationID: currentOperationID, task: task)
@@ -857,9 +871,9 @@ private extension Bucket where Loading: PaginatedLoadingKind {
             try await waitForMutations()
             if let current = activeFetch, current.request == .snapshot {
                 continuumDebug(.paginationWaitingForLoad(logIdentity, activeOperationID: current.operationID))
-                try await current.task.wait()
+                _ = try await current.task.wait()
             } else if let read = localRead, read.automatic && !isLoaded {
-                try await read.wait(automatic: true)
+                _ = try await read.wait(automatic: true)
             } else {
                 break
             }
@@ -868,7 +882,8 @@ private extension Bucket where Loading: PaginatedLoadingKind {
             continuumDebug(.paginationJoined(
                 logIdentity, activeOperationID: current.operationID
             ))
-            return try await current.task.wait()
+            _ = try await current.task.wait().get()
+            return
         }
 
         guard let checkpoint = publication.checkpoint, case .available(let establishedSnapshot) = value else {
@@ -883,7 +898,7 @@ private extension Bucket where Loading: PaginatedLoadingKind {
         }
 
         let load = startFetch(fetch: fetch, continuing: (establishedSnapshot, checkpoint.validatedAt))
-        try await load.task.wait()
+        _ = try await load.task.wait().get()
     }
 }
 

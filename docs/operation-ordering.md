@@ -31,14 +31,14 @@ Source and mutation closures must finish for queued work to advance. Awaiting an
 
 If a local read, remote fetch or snapshot write throws `CancellationError`, the bucket finishes loading without publishing a failure or retrying. It keeps the value and error visible at that point, including any cached value published before a remote refresh. A cancelled local read does not trigger a remote fetch. Translate transport-specific cancellation errors into `CancellationError` in your source if they should be silent.
 
-The bucket owns the load. Each caller can stop waiting independently. When a caller cancels, `load()` and `load(using:)` return promptly and `loadNext()` throws `CancellationError`. Check `Task.isCancelled` before starting follow-up work after a snapshot load.
+The bucket owns the load. Each caller can stop waiting independently. When a caller cancels, `load()` and `load(using:)` return promptly. [`loadValue(using:)`](loading.md#await-a-value) and `loadNext()` throw `CancellationError`. Check `Task.isCancelled` before starting follow-up work after a snapshot load.
 
 - **Already started.** The bucket finishes the shared operation even if every caller cancels. An automatic read can still trigger its refresh. A page can still advance the cursor. The bucket's loading flags track that work until it finishes.
 - **Still queued.** A cancelled caller waiting behind a mutation or commit leaves without starting a new fetch. Cancelling a page request while it waits for the initial page also skips the next page.
 
 For example, if two screens request the same page and one disappears, its task can handle cancellation immediately. The other screen still receives the page or its error. Cancelling a caller never changes `bucket.error` by itself.
 
-Resetting or editing the snapshot cancels both active reads. Superseded snapshot loads return silently and superseded page calls throw `CancellationError`. A late response cannot publish a value or error.
+Resetting or editing the snapshot cancels both active reads. On supersession, `load()` and `load(using:)` return silently. Calls to `loadValue(using:)` and `loadNext()` throw `CancellationError`. A late response cannot publish a value or error.
 
 Cancelling a mutation rolls back unconfirmed edits while the mutation owns the snapshot. A failed or cancelled reset that interrupts an optimistic edit restores the last committed publication and attempts to restore its corresponding stored value. If a second reset supersedes the first before its write starts, it inherits the original rollback point. Acknowledged and confirmed edits survive that rollback. An endpoint already in progress can still produce a server side effect. Refresh explicitly if its late response might have changed server state.
 
