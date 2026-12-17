@@ -77,6 +77,7 @@ Read `value` and `error` independently. An empty collection or an optional `nil`
 | Operation | Where to handle failure |
 | --- | --- |
 | `await source.load()` | Observe `source.error` alongside `source.value`. |
+| `try await source.loadValue()` (unreleased) | [Await a bucket value](docs/loading.md#await-a-value). Use `try await source.loadValue(using: .remote)` to require a successful refresh. |
 | `try await feed.loadNext()` | Catch the error at the call site. Retry the same page explicitly. |
 | `try await posts.mutations.create(draft)` | Catch thrown failures. The result keeps the new ID in `output` even when `persistenceError` reports a failed save. |
 | `try await bucket.reset()` | Catch the error. A failed reset restores the prior committed state while it still owns the bucket. |

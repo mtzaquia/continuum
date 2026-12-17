@@ -6,7 +6,7 @@
 
 Check the app’s `Package.resolved` or local package path before suggesting code.
 
-- This file describes the [unreleased checkout](CHANGELOG.md#unreleased). Named mutations are new here. For [3.0.0-beta.5](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.5/llms.txt), use its `mutate:` handler and `bucket.mutate(edit)`.
+- This file describes the [unreleased checkout](CHANGELOG.md#unreleased). Named mutations and `loadValue(using:)` are new here. For [3.0.0-beta.5](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.5/llms.txt), use its `mutate:` handler and `bucket.mutate(edit)`.
 - [Beta.4](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/llms.txt) requires the concrete bucket for reset and does not guarantee sendable capability values. [Migrate from beta.4](docs/migrating-from-beta-4.md), including apps that still see `PaginatedSource`.
 - Bucket loads throw in [beta.3](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme). See [beta.3 to beta.4](docs/migrating-from-beta-3.md). For [2.1.0](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme), use the examples at that tag.
 
@@ -30,8 +30,9 @@ Check the app’s `Package.resolved` or local package path before suggesting cod
 ## Handle operations
 
 - `await bucket.load()` reuses fresh data. With no snapshot it tries local storage first. Observe `bucket.error` alongside `bucket.value`. A local read failure ends the attempt. Use `await bucket.load(using: .remote)` to force a remote refresh, including page one when the cache has rows but no cursor. Only a successful full remote load renews freshness.
+- On `any Source<Profile> & RemoteLoading`, [`try await source.loadValue()`](docs/loading.md#await-a-value) uses automatic selection. `try await source.loadValue(using: .remote)` requires a successful refresh. Buckets throw the operation’s failure even with retained data. Local-only buckets accept only automatic and local policies.
 - `try await bucket.loadNext()` throws before the first page, does nothing at the end and preserves the cursor on page failure. Catch failures at the call site. They leave `bucket.error` unchanged. Use `isLoading` for full loads and `pagination.isLoadingNextPage` for later pages.
-- A cancelled caller stops waiting. Shared work can still publish. Snapshot loads return normally. Page callers receive `CancellationError`. Check `Task.isCancelled` before follow-up work.
+- A cancelled caller stops waiting. Shared work can still publish. `load` returns normally. `loadValue` and `loadNext` callers receive `CancellationError`. Check `Task.isCancelled` before follow-up work.
 - Pass `mutations: PostMutations(...)` to a bucket. Declare a `MutationSet` with a matching `Snapshot` and stored `let` properties of type `Mutation<Input, Output>`. Avoid computed mutations in extensions. Lookup accepts matching key paths regardless of origin.
 - Use `.update` for an optimistic edit with `Void` output. Use `.remote(returning: \.id) { … } apply: { posts, input, response in … }` to return an ID. `apply:` receives the current snapshot or entry, original input and full response. A missing snapshot or entry skips the local edit. A paired endpoint still runs.
 - `let (id, saveError) = try await posts.mutations.create(draft)` returns a named tuple (`output`, `persistenceError`). Endpoints return plain values. Catch thrown failures. A non-nil save error means the endpoint succeeded. Retrying it could repeat the action.

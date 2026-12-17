@@ -67,22 +67,22 @@ final class OperationCompletion {
 
 /// The bucket owns the task. Its result is shared even if all callers leave.
 @MainActor
-final class SharedLoad {
+final class SharedLoad<Output: Sendable> {
     private let completion = OperationCompletion()
-    private let task: Task<Void, any Error>
+    private let task: Task<Output, any Error>
 
-    init(_ operation: @escaping @MainActor () async throws -> Void) {
+    init(_ operation: @escaping @MainActor () async throws -> Output) {
         task = Task { [completion] in
             defer { completion.finish() }
-            try await operation()
+            return try await operation()
         }
     }
 
-    func wait() async throws {
+    func wait() async throws -> Output {
         try await completion.waitUnlessCancelled()
         let result = await task.result
         try Task.checkCancellation()
-        try result.get()
+        return try result.get()
     }
 
     func cancel() { task.cancel() }

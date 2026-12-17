@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- [Await a bucket value](docs/loading.md#await-a-value) with `try await source.loadValue()` or select a policy explicitly. A required refresh throws its failure even when an older snapshot stays visible. Existing `load` calls remain nonthrowing.
+
 ### Changed
 
 - Replace the beta.5 `mutate:` handler and `MutationPlan` switch with a [`MutationSet`](docs/remote-mutations.md). Pass it as `mutations:` and change `bucket.mutate(.create(draft))` to `bucket.mutations.create(draft)`. Use `Mutating<PostMutations>` for the capability. Read-only buckets no longer conform to `Mutating`.
