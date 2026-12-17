@@ -271,7 +271,8 @@ struct BucketTypeTests {
         let gate = OperationGate<Void>()
         let bucket = Bucket(
             IdentifiedArrayOf<Card>.self, local: .inMemory(initialValue: .available([Card(id: 1, code: "a")])),
-            mutations: TestEdits<IdentifiedArrayOf<Card>, Int>(
+            remote: .unexpectedRefresh,
+            mutations: RemoteEdits<IdentifiedArrayOf<Card>, Int, Void>(
                 edit: .update(id: \.self) { _, _ in Card(id: 2, code: "b") } remote: { _ in
                     await gate.wait()
                     throw Failure.rejected
@@ -547,7 +548,7 @@ private final class CustomSource: Source {
     }
 }
 
-private struct PostMutations: MutationSet {
+private struct PostMutations: RemoteMutationSet {
     typealias Snapshot = Posts
     let create: Mutation<String, Post>
     let delete: Mutation<Post.ID, Void>
@@ -556,19 +557,21 @@ private struct PostMutations: MutationSet {
 extension BucketTypeTests {
     @Test("A partition binds named calls to its own snapshot and returns the created post")
     func boundMutations() async throws {
-        typealias Feed = any Source<Posts> & Mutating<PostMutations> & LocalLoading & Resetting
+        typealias Feed = any Source<Posts> & Mutating<PostMutations> & RemoteLoading & Resetting
+        @MainActor final class FeedStore {
+            var posts = Posts()
+        }
         let feeds = Partitioned<Int, Feed> { authorID in
-            Bucket(
+            let store = FeedStore()
+            return Bucket(
                 Posts.self,
                 local: .inMemory(initialValue: .available([])),
+                remote: .snapshot { await store.posts },
                 mutations: PostMutations(
                     create: .remote { title in
-                        Post(id: 42, authorID: authorID, title: title)
-                    } apply: { posts, title, post in
-                        #expect(title == post.title)
-                        var posts = posts
-                        posts.updateOrAppend(post)
-                        return .update(.available(posts))
+                        let post = Post(id: 42, authorID: authorID, title: title)
+                        store.posts.updateOrAppend(post)
+                        return post
                     },
                     delete: .update { posts, id in .available(posts.filter { $0.id != id }) }
                 )
@@ -590,12 +593,12 @@ extension BucketTypeTests {
         let result: MutationResult<Post> = try await create("Unloaded")
         #expect(result.output == Post(id: 42, authorID: 1, title: "Unloaded"))
         #expect(result.persistenceError == nil)
-        #expect(!first.isLoaded)
+        #expect(try first[result.output.id].get() == result.output)
     }
 
     @Test("An optimistic create returns the server ID independently of the committed collection")
     func optimisticCreation() async throws {
-        struct Edits: MutationSet {
+        struct Edits: RemoteMutationSet {
             typealias Snapshot = Posts
             let create: Mutation<String, Post.ID>
         }
@@ -611,6 +614,7 @@ extension BucketTypeTests {
                 }
                 return write.cacheValue
             },
+            remote: .unexpectedRefresh,
             mutations: Edits(
                 create: .update { _, _ in .available([temporary]) } remote: { _ in
                     .updated(.available([created]), returning: created.id)
@@ -629,6 +633,7 @@ extension BucketTypeTests {
     func endpointOutputs() async throws {
         let editor: any Mutating<PostMutations> = Bucket(
             Posts.self,
+            remote: .snapshot { [] },
             mutations: PostMutations(
                 create: .remote { Post(id: $0.count, authorID: 1, title: $0) },
                 delete: .remote { _ in }
@@ -649,8 +654,9 @@ extension BucketTypeTests {
         let posts = Bucket(
             Posts.self,
             local: .read { .available([]) } write: { _ in .available([stored]) },
+            remote: .snapshot { [response] },
             mutations: PostMutations(
-                create: .remote { _ in response } apply: { _, _, post in .update(.available([post])) },
+                create: .remote { _ in response },
                 delete: .noChange
             )
         )
@@ -661,26 +667,28 @@ extension BucketTypeTests {
         #expect(try posts[output.id].get() == stored)
     }
 
-    @Test("The endpoint response survives failure to persist the confirmed snapshot")
+    @Test("A failed refresh write preserves the endpoint response and reports a load error")
     func outputAfterFailedSave() async throws {
         enum Failure: Error { case save, endpoint }
         let posts = Bucket(
             Posts.self,
             local: .read { .available([]) } write: { _ in throw Failure.save },
+            remote: .snapshot { [Post(id: 17, authorID: 1, title: "Reloaded")] },
             mutations: PostMutations(
                 create: .remote { title in
                     if title.isEmpty { throw Failure.endpoint }
                     return Post(id: 17, authorID: 1, title: title)
-                } apply: { _, _, post in .update(.available([post])) },
+                },
                 delete: .noChange
             )
         )
         await posts.load(using: .local)
         await #expect(throws: Failure.endpoint) { try await posts.mutations.create("") }
+        #expect(posts.error == nil)
         let (post, error) = try await posts.mutations.create("Saved remotely")
         #expect(post == Post(id: 17, authorID: 1, title: "Saved remotely"))
-        #expect(error as? Failure == .save)
-        #expect(try posts[post.id].get() == post)
-        #expect(posts.error == nil)
+        #expect(error == nil)
+        #expect(try posts.value.get().isEmpty)
+        #expect(posts.error as? Failure == .save)
     }
 }

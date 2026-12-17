@@ -164,6 +164,8 @@ public protocol Paginating: Sendable {
 /// Exposes a set of named edits independently of observation and loading.
 ///
 /// Use `any Mutating<PostMutations>` to give a caller just the edit capability.
+/// A `.remote` mutation refreshes its bucket automatically. Include ``Source``
+/// when the caller also needs the refreshed snapshot or its load error.
 @MainActor
 public protocol Mutating<Operations>: Sendable {
     /// The declarations that determine the available calls.

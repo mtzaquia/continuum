@@ -73,9 +73,10 @@ In memory, publishing a snapshot completes the write. The following order applie
 | --- | --- |
 | Whole-snapshot remote | Persist the complete snapshot, then publish the write result. |
 | Paginated remote | Send `.initialPage` or `.nextPage` and publish the complete stored snapshot with the new cursor. |
+| `.remote` mutation | After endpoint success, fetch a fresh snapshot and write it as a full load. A failed write keeps the old snapshot, sets `bucket.error` and preserves the endpoint output. |
 | Optimistic edit | Read the previous stored value for rollback, publish the edit, then adopt the write result before calling the endpoint. A failed write throws before the endpoint starts. |
 | Mutation acknowledgment | Keep the stored result of the optimistic edit. |
-| Confirmed mutation edit | Show the server confirmation while writing it, then adopt the stored result. If the write fails while the mutation owns the snapshot, return the output and the original error in `result.persistenceError`. |
+| Confirmation of an optimistic edit | Show the server confirmation while writing it, then adopt the stored result. If the write fails while the mutation owns the snapshot, return the output and the original error in `result.persistenceError`. |
 | `reset()` | Clear the publication and pagination, restore any persisted unconfirmed edit to its previous value, then send `.reset`. |
 
 If an optimistic write fails, the store must still contain the previous value. Continuum restores the prior publication. A previously successful write may still need undoing. For example, if the endpoint rejects a persisted optimistic edit, Continuum attempts to restore the earlier stored snapshot.

@@ -1,14 +1,15 @@
 import Continuum
+import Testing
 
 struct TestEdits<Snapshot: Sendable, Input: Sendable>: MutationSet {
     let edit: Mutation<Input, Void>
 }
 
-struct RemoteEdits<Snapshot: Sendable, Input: Sendable, Output: Sendable>: MutationSet {
+struct RemoteEdits<Snapshot: Sendable, Input: Sendable, Output: Sendable>: RemoteMutationSet {
     let edit: Mutation<Input, Output>
 }
 
-struct SaveAndRemove<Snapshot: Sendable>: MutationSet {
+struct SaveAndRemove<Snapshot: Sendable>: RemoteMutationSet {
     let save: Mutation<Void, Void>
     let remove: Mutation<Void, Void>
 }
@@ -33,5 +34,14 @@ struct ItemEdits<ID: Hashable & Sendable, Item: Sendable>: MutationSet {
         var items = items
         items.remove(id: id)
         return .available(items)
+    }
+}
+
+extension RemoteSource where Kind == LoadingKind.Remote {
+    static var unexpectedRefresh: Self {
+        .snapshot {
+            Issue.record("An optimistic edit should not reload the bucket")
+            throw CancellationError()
+        }
     }
 }

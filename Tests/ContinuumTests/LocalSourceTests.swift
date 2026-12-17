@@ -47,7 +47,8 @@ struct LocalSourceTests {
                     return value
                 }
             },
-            mutations: TestEdits<_, Int>(
+            remote: .unexpectedRefresh,
+            mutations: RemoteEdits<_, Int, Void>(
                 edit: .update { _, value in .available(value) } remote: { _ in
                     await endpoint.wait()
                     return .acknowledged
@@ -125,7 +126,7 @@ struct LocalSourceTests {
     @Test("Paging repairs a failed confirmation before merging into the stored snapshot")
     func pageAfterFailedConfirmation() async throws {
         let store = Store<[Int]>(nil)
-        let rejectReplacement = Store(true)
+        let rejectReplacement = Store(false)
         let rejectPage = Store(false)
         let bucket = Bucket(
             [Int].self,
@@ -149,7 +150,10 @@ struct LocalSourceTests {
             },
             remote: .initial { Page(value: [1], next: 3) } next: { Page(value: [$0], next: nil) },
             mutations: RemoteEdits<_, [Int], [Int]>(
-                edit: .remote { items in items } apply: { _, _, response in .update(.available(response)) }
+                edit: .update { current, _ in .available(current) } remote: { items in
+                    await rejectReplacement.write(true)
+                    return .updated(.available(items), returning: items)
+                }
             )
         )
         await bucket.load()
@@ -318,7 +322,8 @@ struct LocalSourceTests {
                 await store.write(try stored.get())
                 return stored
             },
-            mutations: TestEdits<_, Int>(
+            remote: .unexpectedRefresh,
+            mutations: RemoteEdits<_, Int, Void>(
                 edit: .update { current, delta in .available(current + delta) } remote: { delta in
                     if delta > 0 {
                         #expect(await store.value == 10)
@@ -370,7 +375,8 @@ struct LocalSourceTests {
                 await store.write(result)
                 return .available(result)
             },
-            mutations: TestEdits<_, Entry>(
+            remote: .unexpectedRefresh,
+            mutations: RemoteEdits<_, Entry, Void>(
                 edit: .update(id: \.id) { _, entry in
                     entry
                 } remote: { _ in
@@ -908,7 +914,8 @@ struct LocalSourceTests {
         let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await store.value } write: { await store.write($0) },
-            mutations: TestEdits<_, Int>(
+            remote: .unexpectedRefresh,
+            mutations: RemoteEdits<_, Int, Void>(
                 edit: .update { _, value in .available(value) } remote: { _ in
                     throw Failure.rejected
                 }

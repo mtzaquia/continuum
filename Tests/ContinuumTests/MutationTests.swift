@@ -12,7 +12,7 @@ struct MutationTests {
             local: LocalSource.optionalFixture { [Card(id: 1, name: "Old"), Card(id: 2, name: "Other")] } write: {
                 await service.persist($0?.elements)
             },
-            remote: .snapshot { IdentifiedArrayOf<Card>() },
+            remote: .unexpectedRefresh,
             mutations: CardMutations(
                 rename: .update(id: \.id) { card, input in
                     Card(id: card.id, name: input.name)
@@ -25,23 +25,20 @@ struct MutationTests {
                     try Task.checkCancellation()
                     await service.terminate(id)
                     return .acknowledged
-                },
-                request: .remote { _ in await service.request() }
+                }
             )
         )
 
         let unloaded = try await cards.mutations.rename(.init(id: 1, name: "Unloaded"))
         #expect(unloaded.output == Card(id: 1, name: "UNLOADED"))
         #expect(unloaded.persistenceError == nil)
-        try await cards.mutations.request()
         #expect(!cards.isLoaded)
-        #expect(await service.events == [.rename(1, "Unloaded"), .request])
+        #expect(await service.events == [.rename(1, "Unloaded")])
 
         await cards.load()
         let (renamed, error) = try await cards.mutations.rename(.init(id: 1, name: "Travel"))
         #expect(error == nil)
         try await cards.mutations.terminate(2)
-        try await cards.mutations.request()
 
         let optimistic = Card(id: 1, name: "Travel")
         let confirmed = Card(id: 1, name: "TRAVEL")
@@ -50,13 +47,11 @@ struct MutationTests {
         #expect(try cards.value.get().elements == [confirmed])
         #expect(await service.events == [
             .rename(1, "Unloaded"),
-            .request,
             .persist([optimistic, sibling]),
             .rename(1, "Travel"),
             .persist([confirmed, sibling]),
             .persist([confirmed]),
             .terminate(2),
-            .request,
         ])
     }
 
@@ -70,14 +65,11 @@ struct MutationTests {
         let cards = Bucket(
             IdentifiedArrayOf<Card>.self,
             local: LocalSource.optionalFixture { .init(uniqueElements: initial) } write: { await service.persist($0?.elements) },
+            remote: .unexpectedRefresh,
             mutations: IndexedMutations(
                 optimistic: .update(id: \.self) { _, _ in replacement },
                 confirmed: .update(id: \.self) { _, _ in temporary } remote: { _ in
                     .updated(replacement, returning: replacement.id)
-                },
-                remoteFirst: .remote(id: \.self) { _ in replacement } apply: { card, id, response in
-                    #expect(card.id == id)
-                    return .update(response)
                 }
             )
         )
@@ -89,9 +81,6 @@ struct MutationTests {
             let (id, error) = try await cards.mutations.confirmed(2)
             #expect(id == destination)
             #expect(error == nil)
-        case .remoteFirst:
-            let result = try await cards.mutations.remoteFirst(2)
-            #expect(result.output == replacement)
         }
 
         let expectedIDs = destination == 99 ? [1, 99, 3, 4] : [1, 3, 4]
@@ -108,6 +97,7 @@ struct MutationTests {
     func optionalServerSnapshot() async throws {
         let bucket = Bucket(
             Int?.self, local: LocalSource.availabilityFixture { .available(1) },
+            remote: .unexpectedRefresh,
             mutations: RemoteEdits<_, Int, Availability<Int?>>(
                 edit: .update { _, value in .available(value) } remote: { _ in
                     .updated(.available(nil))
@@ -131,6 +121,7 @@ struct MutationTests {
         let endpoint = OperationGate<Int>()
         let bucket = Bucket(
             Int.self, local: .inMemory(initialValue: .available(1)),
+            remote: .unexpectedRefresh,
             mutations: RemoteEdits<Int, Int, String>(
                 edit: .update { _, value in .available(value) } remote: { _ in
                     let confirmed = await endpoint.wait()
@@ -154,6 +145,7 @@ struct MutationTests {
     func missingEntryOutput() async throws {
         let cards = Bucket(
             IdentifiedArrayOf<Card>.self, local: .inMemory(initialValue: .available([])),
+            remote: .unexpectedRefresh,
             mutations: RemoteEdits<_, Int, String>(
                 edit: .update(id: \.self) { card, _ in
                     Issue.record("The entry is missing")
@@ -169,14 +161,14 @@ struct MutationTests {
         #expect(try cards.value.get().isEmpty)
     }
 
-    @Test("Mutations keep a prior load failure visible")
+    @Test("Optimistic edits keep a prior load failure visible")
     func preservesLoadError() async throws {
         let gate = OperationGate<Void>()
         let bucket = Bucket(
             Int.self,
             local: LocalSource.testStore { 1 },
             remote: .snapshot { throw Failure.refresh },
-            mutations: TestEdits<_, Int>(
+            mutations: RemoteEdits<_, Int, Void>(
                 edit: .update { _, value in .available(value) } remote: { value in
                     if value == 2 { return .acknowledged }
                     await gate.wait()
@@ -205,16 +197,14 @@ struct MutationTests {
         #expect((composition.error as? CompositionError)?.errors.first as? Failure == .refresh)
     }
 
-    @Test("An optimistic or confirmed clear emits one unavailable update with no error", arguments: [false, true])
-    func mutationClearDropsLoadError(remoteFirst: Bool) async throws {
+    @Test("A local clear emits one unavailable update with no error")
+    func mutationClearDropsLoadError() async throws {
         let bucket = Bucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: .snapshot { throw Failure.refresh },
             mutations: TestEdits<Int, Void>(
-                edit: remoteFirst
-                    ? .remote { _ in } apply: { _, _, _ in .update(.unavailable) }
-                    : .update { _, _ in .unavailable }
+                edit: .update { _, _ in .unavailable }
             )
         )
         await bucket.load(using: .remote)
@@ -247,7 +237,7 @@ struct MutationTests {
             Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: .snapshot { throw Failure.refresh },
-            mutations: TestEdits<_, Bool>(
+            mutations: RemoteEdits<_, Bool, Void>(
                 edit: .update { _, reject in .unavailable } remote: { reject in
                     await gate.wait()
                     if reject { throw Failure.edit }
@@ -274,8 +264,8 @@ struct MutationTests {
         #expect(bucket.value == .available(reject ? 1 : 2))
     }
 
-    @Test("The confirmed value stays visible when its local write settles", arguments: [false, true], [false, true])
-    func confirmedWrite(fails: Bool, optimistic: Bool) async throws {
+    @Test("The confirmed value stays visible when its local write settles", arguments: [false, true])
+    func confirmedWrite(fails: Bool) async throws {
         let (writing, didStartWrite) = AsyncStream<Void>.makeStream()
         let (resume, allowWriteToFinish) = AsyncStream<Void>.makeStream()
         let (writes, recordedWrite) = AsyncStream<Int?>.makeStream()
@@ -289,21 +279,17 @@ struct MutationTests {
                 if fails { throw Failure.persistence }
             },
             remote: .snapshot { throw Failure.refresh },
-            mutations: ConfirmationEdits(
-                optimistic: .update { _, _ in .available(2) } remote: { _ in
+            mutations: RemoteEdits<_, Void, Int>(
+                edit: .update { _, _ in .available(2) } remote: { _ in
                     .updated(.available(3), returning: 3)
-                },
-                remoteFirst: .remote { _ in 3 } apply: { _, _, response in .update(.available(response)) }
+                }
             )
         )
         await bucket.load()
         await bucket.load(using: .remote)
         #expect(bucket.error as? Failure == .refresh)
 
-        let mutation = Task {
-            if optimistic { return try await bucket.mutations.optimistic() }
-            return try await bucket.mutations.remoteFirst()
-        }
+        let mutation = Task { try await bucket.mutations.edit() }
         for await _ in writing {}
         #expect(bucket.value == .available(3))
         let (updates, observedUpdate) = AsyncStream<Void>.makeStream()
@@ -333,7 +319,7 @@ struct MutationTests {
         recordedWrite.finish()
         var snapshots: [Int?] = []
         for await snapshot in writes { snapshots.append(snapshot) }
-        #expect(snapshots == (optimistic ? [2, 3] : [3]))
+        #expect(snapshots == [2, 3])
         if fails {
             await bucket.load()
             #expect(bucket.value == .available(3))
@@ -348,12 +334,11 @@ struct MutationTests {
         let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await store.value } write: { try await store.write($0) },
+            remote: .unexpectedRefresh,
             mutations: RemoteEdits<_, Availability<Int>, Availability<Int>>(
-                edit: .remote { value in
+                edit: .update { current, _ in .available(current) } remote: { value in
                     await store.setRejectWrites(true)
-                    return value
-                } apply: { _, _, response in
-                    .update(response)
+                    return .updated(value)
                 }
             )
         )
@@ -398,12 +383,16 @@ struct MutationTests {
         let gate = OperationGate<Void>()
         let bucket = Bucket(
             Int.self,
-            local: .read { .available(1) } write: { _ in
+            local: .read { .available(1) } write: { write in
+                guard case .replace(.available(2)) = write else { return write.cacheValue }
                 await gate.wait()
                 throw CancellationError()
             },
+            remote: .unexpectedRefresh,
             mutations: RemoteEdits<_, Int, Int>(
-                edit: .remote { value in value } apply: { _, _, response in .update(.available(response)) }
+                edit: .update { current, _ in .available(current) } remote: { value in
+                    .updated(.available(value), returning: value)
+                }
             )
         )
         await bucket.load()
@@ -427,7 +416,7 @@ struct MutationTests {
     @Test("Rollback preserves an unpersisted confirmation until a later write succeeds")
     func rollbackKeepsUnpersistedConfirmation() async throws {
         let store = ConfirmationStore()
-        struct RollbackEdits: MutationSet {
+        struct RollbackEdits: RemoteMutationSet {
             typealias Snapshot = Int
             let confirm: Mutation<Void, Void>
             let reject: Mutation<Void, Void>
@@ -436,6 +425,7 @@ struct MutationTests {
         let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await store.value } write: { try await store.write($0) },
+            remote: .unexpectedRefresh,
             mutations: RollbackEdits(
                 confirm: .update { _, _ in .available(2) } remote: { _ in
                     await store.setRejectWrites(true)
@@ -489,11 +479,9 @@ struct MutationTests {
                 return 3
             },
             mutations: RemoteEdits<_, Void, Int>(
-                edit: .remote { _ in
+                edit: .update { current, _ in .available(current) } remote: { _ in
                     await store.setRejectWrites(true)
-                    return 2
-                } apply: { _, _, response in
-                    .update(.available(response))
+                    return .updated(.available(2), returning: 2)
                 }
             )
         )
@@ -522,7 +510,8 @@ struct MutationTests {
     func rollbackKeepsAcknowledgedEdit() async throws {
         let bucket = Bucket(
             Int.self, local: LocalSource.testStore { 1 },
-            mutations: TestEdits<_, Int>(
+            remote: .unexpectedRefresh,
+            mutations: RemoteEdits<_, Int, Void>(
                 edit: .update { _, value in .available(value) } remote: { value in
                     if value == 3 { throw Failure.edit }
                     return .acknowledged
@@ -573,42 +562,41 @@ struct MutationTests {
         #expect(snapshots == [2])
     }
 
-    @Test("A remote response can skip a snapshot edit or explicitly clear it")
-    func skipOrClearSnapshot() async throws {
-        let service = CardService()
-        let original = Card(id: 1, name: "Original")
+    @Test("A remote mutation restarts pagination only after a successful refresh", arguments: [false, true])
+    func remotePageRefresh(fails: Bool) async throws {
+        actor Feed {
+            var changed = false
+            func submit() { changed = true }
+        }
+        let feed = Feed()
         let bucket = Bucket(
-            [Card].self,
-            local: LocalSource.optionalFixture { [original] } write: { await service.persist($0) },
-            mutations: TestEdits<[Card], Bool>(
+            [Int].self,
+            remote: .initial {
+                if await feed.changed {
+                    if fails { throw Failure.refresh }
+                    return Page(value: [10], next: 11)
+                }
+                return Page(value: [1], next: 2)
+            } next: { cursor in
+                Page(value: [cursor], next: cursor + 1)
+            },
+            mutations: RemoteEdits<_, Void, String>(
                 edit: .remote { _ in
-                    await service.request()
-                } apply: { _, clear, _ in
-                    clear ? .update(.unavailable) : .noChange
+                    await feed.submit()
+                    return "receipt"
                 }
             )
         )
         await bucket.load()
-        let (updates, observedUpdate) = AsyncStream<Void>.makeStream()
-        withObservationTracking {
-            _ = (bucket.value, bucket.error)
-        } onChange: {
-            observedUpdate.yield(())
-        }
-
-        guard try await bucket.mutations.edit(false).persistenceError == nil else {
-            Issue.record("Expected the remote request to complete without a local edit")
-            return
-        }
-        #expect(bucket.value == .available([original]))
-        #expect(await service.events == [.request])
-        observedUpdate.finish()
-        var iterator = updates.makeAsyncIterator()
-        #expect(await iterator.next() == nil)
-
-        try await bucket.mutations.edit(true)
-        #expect(!bucket.isLoaded)
-        #expect(await service.events == [.request, .request, .persist(nil)])
+        try await bucket.loadNext()
+        #expect(bucket.value == .available([1, 2]))
+        let (output, error) = try await bucket.mutations.edit()
+        #expect(output == "receipt")
+        #expect(error == nil)
+        #expect(bucket.error as? Failure == (fails ? .refresh : nil))
+        #expect(bucket.value == .available(fails ? [1, 2] : [10]))
+        try await bucket.loadNext()
+        #expect(bucket.value == .available(fails ? [1, 2, 3] : [10, 11]))
     }
 
     @Test("A committed snapshot clear discards the pagination cursor", arguments: SnapshotClear.allCases)
@@ -622,8 +610,7 @@ struct MutationTests {
             },
             mutations: ClearEdits(
                 local: .update { _, _ in .unavailable },
-                acknowledged: .update { _, _ in .unavailable } remote: { _ in .acknowledged },
-                remoteFirst: .remote { _ in } apply: { _, _, _ in .update(.unavailable) }
+                acknowledged: .update { _, _ in .unavailable } remote: { _ in .acknowledged }
             )
         )
         await bucket.load(using: .remote)
@@ -632,7 +619,6 @@ struct MutationTests {
         switch clear {
         case .local: try await bucket.mutations.local()
         case .acknowledged: try await bucket.mutations.acknowledged()
-        case .remoteFirst: try await bucket.mutations.remoteFirst()
         }
         #expect(!bucket.isLoaded)
         #expect(!bucket.pagination.hasNextPage)
@@ -660,7 +646,7 @@ struct MutationTests {
             } next: { cursor in
                 Page(value: indexedInts([cursor]), next: nil)
             },
-            mutations: TestEdits<_, Bool>(
+            mutations: RemoteEdits<_, Bool, Void>(
                 edit: .update { _, reject in .unavailable } remote: { reject in
                     didStartRequest.finish()
                     for await _ in resume {}
@@ -703,64 +689,37 @@ struct MutationTests {
         #expect(bucket["second"].value == .available("second"))
     }
 
-    @Test("Remote-first entry edits apply only a successful response owned by the bucket")
-    func remoteFirstEntry() async throws {
-        let service = CardService()
-        let (started, didStartRequest) = AsyncStream<Void>.makeStream()
-        let (resume, allowRequestToFinish) = AsyncStream<Void>.makeStream()
-        let original = Card(id: 1, name: "Original")
+    @Test("Reset revokes a remote mutation during its endpoint or refresh", arguments: [false, true])
+    func resetRemoteMutation(duringRefresh: Bool) async throws {
+        let gate = OperationGate<Int>()
         let bucket = Bucket(
-            IdentifiedArrayOf<Card>.self,
-            local: LocalSource.optionalFixture { [original] } write: { await service.persist($0?.elements) },
-            mutations: RemoteEdits<IdentifiedArrayOf<Card>, ConfirmedRename, String>(
-                edit: .remote(id: \.id) { operation in
-                    if operation.reject { throw Failure.edit }
-                    if operation.wait {
-                        didStartRequest.finish()
-                        for await _ in resume {}
-                    }
-                    return "Confirmed"
-                } apply: { card, operation, name in
-                    if operation.skip { return .noChange }
-                    return .update(Card(id: card.id, name: name))
+            Int.self,
+            local: .inMemory(initialValue: .available(1)),
+            remote: .snapshot {
+                guard duringRefresh else {
+                    Issue.record("A revoked mutation started a refresh")
+                    return 0
+                }
+                return await gate.wait()
+            },
+            mutations: RemoteEdits<_, Void, Int>(
+                edit: .remote { _ in
+                    if duringRefresh { return 42 }
+                    return await gate.wait()
                 }
             )
         )
-        await bucket.load()
-
-        await #expect(throws: Failure.edit) {
-            try await bucket.mutations.edit(ConfirmedRename(id: 1, reject: true))
-        }
-        #expect(try bucket.value.get().elements == [original])
-        #expect(await service.events.isEmpty)
-
-        let missing = try await bucket.mutations.edit(ConfirmedRename(id: 2))
-        #expect(missing.output == "Confirmed")
-        #expect(try bucket.value.get().elements == [original])
-        #expect(await service.events.isEmpty)
-
-        let skipped = try await bucket.mutations.edit(ConfirmedRename(id: 1, skip: true))
-        #expect(skipped.output == "Confirmed")
-        #expect(try bucket.value.get().elements == [original])
-        #expect(await service.events.isEmpty)
-
-        try await bucket.mutations.edit(ConfirmedRename(id: 1))
-        let confirmed = Card(id: 1, name: "Confirmed")
-        #expect(try bucket.value.get().elements == [confirmed])
-        #expect(await service.events == [.persist([confirmed])])
-
-        let mutation = Task { try await bucket.mutations.edit(ConfirmedRename(id: 1, wait: true)) }
-        for await _ in started {}
-        #expect(try bucket.value.get().elements == [confirmed])
-        #expect(await service.events == [.persist([confirmed])])
+        let mutation = Task { try await bucket.mutations.edit() }
+        await gate.started()
+        #expect(bucket.isLoading == duringRefresh)
+        #expect(bucket.value == .available(1))
         try await bucket.reset()
-        allowRequestToFinish.finish()
+        await gate.finish(42)
         let (output, error) = try await mutation.value
-        #expect(output == "Confirmed")
+        #expect(output == 42)
         #expect(error == nil)
-
         #expect(!bucket.isLoaded)
-        #expect(await service.events == [.persist([confirmed]), .persist(nil)])
+        #expect(bucket.error == nil)
     }
 
     fileprivate enum Failure: Error {
@@ -772,13 +731,11 @@ struct MutationTests {
     enum IndexedEdit: CaseIterable, Sendable {
         case optimistic
         case confirmed
-        case remoteFirst
     }
 
     enum SnapshotClear: CaseIterable, Sendable {
         case local
         case acknowledged
-        case remoteFirst
     }
 }
 
@@ -801,7 +758,7 @@ private nonisolated struct Card: Identifiable, Equatable, Sendable {
     let name: String
 }
 
-private struct CardMutations: MutationSet {
+private struct CardMutations: RemoteMutationSet {
     typealias Snapshot = IdentifiedArrayOf<Card>
     struct Rename: Sendable {
         let id: Int
@@ -809,7 +766,6 @@ private struct CardMutations: MutationSet {
     }
     let rename: Mutation<Rename, Card>
     let terminate: Mutation<Int, Void>
-    let request: Mutation<Void, Void>
 }
 
 private struct LabelMutations: MutationSet {
@@ -817,31 +773,16 @@ private struct LabelMutations: MutationSet {
     let append: Mutation<String, Void>
 }
 
-private struct IndexedMutations: MutationSet {
+private struct IndexedMutations: RemoteMutationSet {
     typealias Snapshot = IdentifiedArrayOf<Card>
     let optimistic: Mutation<Int, Void>
     let confirmed: Mutation<Int, Card.ID>
-    let remoteFirst: Mutation<Int, Card>
 }
 
-private struct ConfirmationEdits: MutationSet {
-    typealias Snapshot = Int
-    let optimistic: Mutation<Void, Int>
-    let remoteFirst: Mutation<Void, Int>
-}
-
-private struct ClearEdits: MutationSet {
+private struct ClearEdits: RemoteMutationSet {
     typealias Snapshot = IdentifiedArray<Int, Int>
     let local: Mutation<Void, Void>
     let acknowledged: Mutation<Void, Void>
-    let remoteFirst: Mutation<Void, Void>
-}
-
-private nonisolated struct ConfirmedRename: Sendable {
-    let id: Int
-    var reject = false
-    var wait = false
-    var skip = false
 }
 
 private actor CardService {
@@ -849,7 +790,6 @@ private actor CardService {
         case persist([Card]?)
         case rename(Int, String)
         case terminate(Int)
-        case request
     }
 
     private(set) var events: [Event] = []
@@ -862,6 +802,4 @@ private actor CardService {
     }
 
     func terminate(_ id: Int) { events.append(.terminate(id)) }
-
-    func request() { events.append(.request) }
 }

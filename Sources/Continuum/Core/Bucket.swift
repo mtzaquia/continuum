@@ -27,6 +27,7 @@ import Observation
 /// Local storage, remote loads, edits, compositions and updates use the same
 /// snapshot type. For ordered lookup by ID use an `IdentifiedArray` snapshot.
 /// Supply a ``MutationSet`` to call named edits through `bucket.mutations`.
+/// A ``RemoteMutationSet`` requires a remote snapshot or page provider.
 /// Omitting `mutations:` infers `Never` and hides that capability.
 ///
 /// Pass a bucket as `any Source<Snapshot>` to consumers that only observe
@@ -204,8 +205,8 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
     /// A snapshot source throwing `CancellationError` leaves the error unchanged.
     /// Loading a subsequent page leaves it unchanged.
     /// Compositions collect snapshot load failures in ``Composition/error``.
-    /// Page failures throw to the caller. Mutation failures throw or appear
-    /// in the mutation result. Neither changes this property by itself.
+    /// Page and endpoint failures throw to the caller. The full refresh after
+    /// a successful `.remote` mutation reports load failures here.
     public var error: (any Error)? {
         access(keyPath: \.publication)
         access(keyPath: \.error)
@@ -291,18 +292,16 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
 
 extension Bucket: Source, CompositionSource, Resetting {}
 
-extension Bucket: Mutating where Operations: MutationSet, Operations.Snapshot == Snapshot {
+extension Bucket: Mutating, MutationOwner where Operations: MutationSet, Operations.Snapshot == Snapshot {
     /// The named mutations bound to this bucket's queue and snapshot.
     public var mutations: BoundMutations<Operations> {
         // Only read-only initializers (Operations == Never) omit the definitions.
         guard let definitions else { preconditionFailure("Missing mutation set") }
         return BoundMutations(definitions: definitions, owner: self)
     }
-}
 
-extension Bucket: MutationOwner {
     func submit<Input, Output>(
-        _ definition: MutationDefinition<Snapshot, Input, Output>, input: Input
+        _ definition: MutationDefinition<Operations, Input, Output>, input: Input
     ) async throws -> MutationResult<Output> {
         try await runMutation(.mutate) { [self] queue in
             try await performMutation(definition, input: input, in: queue)
@@ -494,10 +493,10 @@ extension Bucket {
     }
 
     private func performMutation<Input, Output>(
-        _ definition: MutationDefinition<Snapshot, Input, Output>,
+        _ definition: MutationDefinition<Operations, Input, Output>,
         input: Input,
         in queue: Mutations
-    ) async throws -> MutationResult<Output> {
+    ) async throws -> MutationResult<Output> where Operations: MutationSet, Operations.Snapshot == Snapshot {
         let execution = MutationExecution<Snapshot>(
             read: { self.value },
             beforeEdit: { await self.persistence?.waitForCommit() },
@@ -508,6 +507,15 @@ extension Bucket {
             },
             remoteStarted: { [logIdentity] in
                 continuumDebug(.remoteMutationStarted(logIdentity, kind: .mutate))
+            },
+            reload: { [self] in
+                // A public load would wait for this mutation. Start a fresh fetch
+                // here so a read begun before the endpoint cannot satisfy it.
+                guard mutationQueue === queue else { return }
+                await persistence?.waitForCommit()
+                guard mutationQueue === queue else { return }
+                supersedeSourceWork(replacement: BucketMutationKind.mutate.rawValue)
+                await refreshSnapshot().task.waitUntilFinished()
             }
         )
 
@@ -528,12 +536,6 @@ extension Bucket {
         _ change: MutationExecution<Snapshot>.Publication,
         in queue: Mutations
     ) async throws {
-        if case .optimistic = change { try Task.checkCancellation() }
-        // A confirmation of an optimistic edit already owns the snapshot.
-        if queue.rollback == nil {
-            supersedeSourceWork(replacement: BucketMutationKind.mutate.rawValue)
-        }
-
         let snapshot: Availability<Snapshot>
         let storedBeforeEdit: Availability<Snapshot>?
         switch change {
@@ -541,6 +543,8 @@ extension Bucket {
             queue.rollback = nil
             return
         case .optimistic(let edit):
+            try Task.checkCancellation()
+            supersedeSourceWork(replacement: BucketMutationKind.mutate.rawValue)
             let checkpoint = RollbackPoint(publication: publication)
             storedBeforeEdit = try await persistence?.read()
             try Task.checkCancellation()

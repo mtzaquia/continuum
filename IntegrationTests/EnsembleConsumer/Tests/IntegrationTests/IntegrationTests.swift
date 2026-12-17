@@ -8,7 +8,7 @@ final class External {
     var update: Update<Int> = .init(value: .unavailable)
 }
 
-private struct CounterMutations: MutationSet {
+private struct CounterMutations: RemoteMutationSet {
     typealias Snapshot = Int
     let set: Mutation<Int, Void>
 }

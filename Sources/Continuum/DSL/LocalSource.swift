@@ -216,7 +216,8 @@ public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
 /// Each bucket keeps the loaded rows and its cursor in memory. An explicit
 /// `load(using: .local)` reads a new first page. Reset and invalidation
 /// discard the loaded rows and cursor without modifying the database.
-/// Typed edits change the loaded snapshot. Persist database edits explicitly.
+/// Local edits change the loaded snapshot. Write to the database separately
+/// and reload with `.local`. This bucket cannot accept a ``RemoteMutationSet``.
 /// To store pages fetched from a remote instead, use ``PaginatedLocalSource``.
 public struct LocalPageSource<Snapshot: Sendable>: Sendable {
     let storage: LocalSource<Snapshot>

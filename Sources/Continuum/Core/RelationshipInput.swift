@@ -192,9 +192,9 @@ public extension Input where Value: Collection {
     /// Resolves each distinct ID in this collection and publishes the root and related values together.
     ///
     /// The input observes the root. Reads inside `resolve` do not establish dependencies.
-    /// Pages and edits reuse results for IDs still present. A successful remote
-    /// refresh or local page restart resolves all IDs again. Resetting the root
-    /// discards the pair.
+    /// Pages and local or optimistic edits reuse results for IDs still present.
+    /// A successful full refresh, including one triggered by a `.remote` mutation,
+    /// or a local page restart resolves all IDs again. Resetting the root discards the pair.
     ///
     /// A failed lookup preserves the last complete pair. The first failure in
     /// root order contributes to the composition's errors. Loading the composition

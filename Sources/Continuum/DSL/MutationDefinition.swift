@@ -24,25 +24,44 @@ import IdentifiedCollections
 
 /// The named edits supported by a bucket with a particular snapshot.
 ///
+/// Use this protocol for local edits on any bucket. Choose ``RemoteMutationSet``
+/// if a declaration needs an endpoint, including an optimistic confirmation.
+///
 /// Declare mutations as stored `let` properties. Avoid adding computed mutations
 /// in extensions. Key-path lookup checks the type, so those properties would
 /// also be callable even though the bucket owner never supplied them.
 ///
 /// ```swift
-/// struct PostMutations: MutationSet {
+/// struct DraftMutations: MutationSet {
 ///     typealias Snapshot = IdentifiedArrayOf<Post>
-///     let create: Mutation<Draft, Post>
 ///     let delete: Mutation<Post.ID, Void>
 /// }
 /// ```
 public protocol MutationSet: Sendable {
     /// The complete value that these edits can change.
     associatedtype Snapshot: Sendable
+
+    /// The minimum loading capability. Use ``RemoteMutationSet`` to require a remote source.
+    associatedtype Requirement: BucketLoadingKind = LoadingKind.Local
 }
+
+/// A set that can call endpoints as well as perform local edits.
+///
+/// Supply this set only to buckets with a remote snapshot or remote page provider.
+/// Use `.remote` to refresh after success or `.update` with `remote:` to confirm
+/// an optimistic edit without a refresh.
+///
+/// ```swift
+/// struct PostMutations: RemoteMutationSet {
+///     typealias Snapshot = IdentifiedArrayOf<Post>
+///     let create: Mutation<Draft, Post>
+/// }
+/// ```
+public protocol RemoteMutationSet: MutationSet where Requirement == LoadingKind.Remote {}
 
 public extension MutationSet {
     /// A declaration for this set's snapshot. Use `Void` for no input or output.
-    typealias Mutation<Input: Sendable, Output: Sendable> = MutationDefinition<Snapshot, Input, Output>
+    typealias Mutation<Input: Sendable, Output: Sendable> = MutationDefinition<Self, Input, Output>
 }
 
 /// The endpoint's decision about an optimistic edit and the output for its caller.
@@ -73,69 +92,36 @@ public extension MutationConfirmation where Output == Void {
     static var acknowledged: Self { Self(replacement: nil, output: ()) }
 }
 
-/// The local edit to apply after a successful remote step.
-public enum MutationApplication<Value: Sendable>: Sendable {
-    /// Keep the current value without publishing or writing it.
-    case noChange
-
-    /// Apply the supplied value. For a whole snapshot, `.update(.unavailable)` clears it.
-    case update(Value)
-}
-
 /// A reusable description of one operation. A bucket supplies the snapshot
 /// and serializes calls through its own queue. See ``MutationSet``.
-public struct MutationDefinition<Snapshot: Sendable, Input: Sendable, Output: Sendable>: Sendable {
-    let execute: @MainActor @Sendable (MutationExecution<Snapshot>, Input) async throws -> MutationResult<Output>
+public struct MutationDefinition<Operations: MutationSet, Input: Sendable, Output: Sendable>: Sendable {
+    /// The snapshot shared by all operations in this set.
+    public typealias Snapshot = Operations.Snapshot
 
-    /// Runs an endpoint without editing the snapshot. Its response is the output.
-    public static func remote(
+    let execute: @MainActor @Sendable (MutationExecution<Snapshot>, Input) async throws -> MutationResult<Output>
+}
+
+public extension MutationDefinition where Operations: RemoteMutationSet {
+    /// Runs the endpoint, then awaits a fresh remote snapshot, starting at page one for feeds.
+    ///
+    /// An endpoint failure throws and skips the refresh. A refresh failure leaves
+    /// the endpoint output intact and publishes the load error on the bucket.
+    /// Reset can revoke the refresh without discarding the endpoint output.
+    /// A cancelled caller waits for an ongoing refresh before receiving cancellation.
+    ///
+    /// - Parameter operation: The endpoint to call with the mutation input, even
+    ///   when the bucket has no published snapshot.
+    static func remote(
         _ operation: @escaping @MainActor @Sendable (Input) async throws -> Output
     ) -> Self {
         Self { execution, input in
-            (try await execution.runRemote { try await operation(input) }, nil)
+            let output = try await execution.runRemote { try await operation(input) }
+            await execution.reload()
+            return (output, nil)
         }
     }
 
-    /// Returns the endpoint response, even if the local edit is skipped or fails to save.
-    ///
-    /// - Parameters:
-    ///   - operation: The endpoint to run, including while the bucket is unloaded.
-    ///   - apply: Receives the published snapshot, original input and full response.
-    ///     Return `.noChange` to skip publication and storage or
-    ///     `.update(.unavailable)` to clear the snapshot.
-    public static func remote(
-        _ operation: @escaping @MainActor @Sendable (Input) async throws -> Output,
-        apply: @escaping @MainActor @Sendable (Snapshot, Input, Output) -> MutationApplication<Availability<Snapshot>>
-    ) -> Self {
-        Self { execution, input in
-            let response = try await execution.runRemote { try await operation(input) }
-            await execution.beforeEdit()
-            guard execution.ownsState(), case .available(let snapshot) = execution.read(),
-                  case .update(let updated) = apply(snapshot, input, response) else { return (response, nil) }
-            return (response, try await execution.publishConfirmation(.confirmed(updated)))
-        }
-    }
-
-    /// Returns the response and passes the matching entry, original input and
-    /// response to `apply` if the entry is available.
-    /// A replacement may change the ID. The endpoint still runs if the entry is missing.
-    @MainActor
-    public static func remote<ID, Item>(
-        id: KeyPath<Input, ID>,
-        _ operation: @escaping @MainActor @Sendable (Input) async throws -> Output,
-        apply: @escaping @MainActor @Sendable (Item, Input, Output) -> MutationApplication<Item>
-    ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
-        remote(operation) { snapshot, input, response in
-            let key = input[keyPath: id]
-            guard let value = snapshot[id: key],
-                  case .update(let updated) = apply(value, input, response) else { return .noChange }
-            return .update(.available(snapshot.replacing(key, with: updated)))
-        }
-    }
-}
-
-public extension MutationDefinition {
-    /// Writes an optimistic snapshot before running the endpoint.
+    /// Writes an optimistic snapshot and uses the endpoint confirmation without reloading.
     ///
     /// An unloaded bucket skips the edit but still calls the endpoint and returns
     /// its output. An endpoint error rolls back an unconfirmed edit the bucket owns.

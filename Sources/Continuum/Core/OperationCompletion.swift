@@ -85,5 +85,11 @@ final class SharedLoad {
         try result.get()
     }
 
+    // A confirmed mutation must keep its queue slot through the refresh,
+    // even if its caller cancels. The load publishes its own errors.
+    func waitUntilFinished() async {
+        await completion.waitUntilFinished()
+    }
+
     func cancel() { task.cancel() }
 }

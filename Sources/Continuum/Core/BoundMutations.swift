@@ -22,31 +22,32 @@
 
 /// The output of a successful operation and any failure saving its confirmed edit.
 ///
-/// A non-nil `persistenceError` is the original storage error. Retrying the
-/// endpoint can repeat an action that already succeeded.
+/// A remote refresh reports failures on the bucket and leaves `persistenceError` nil.
+/// For optimistic edits, a non-nil `persistenceError` is the original storage error.
+/// Retrying the endpoint can repeat an action that already succeeded.
 public typealias MutationResult<Output> = (output: Output, persistenceError: (any Error)?)
 
 @MainActor
-protocol MutationOwner<Snapshot>: AnyObject, Sendable {
-    associatedtype Snapshot: Sendable
+protocol MutationOwner<Operations>: AnyObject, Sendable {
+    associatedtype Operations: MutationSet
 
     func submit<Input, Output>(
-        _ definition: MutationDefinition<Snapshot, Input, Output>, input: Input
+        _ definition: MutationDefinition<Operations, Input, Output>, input: Input
     ) async throws -> MutationResult<Output>
 }
 
 /// The callable mutations of one bucket. Retaining this value retains the bucket.
 ///
 /// Access a stored declaration by name, for example `posts.mutations.create(draft)`.
-/// Only declarations matching the bucket's snapshot participate in lookup.
+/// Only declarations from the bucket's mutation set participate in lookup.
 @dynamicMemberLookup
 public struct BoundMutations<Operations: MutationSet>: Sendable {
     let definitions: Operations
-    let owner: any MutationOwner<Operations.Snapshot>
+    let owner: any MutationOwner<Operations>
 
     /// Binds a declaration to this bucket. The call itself enters the queue.
     public subscript<Input, Output>(
-        dynamicMember key: KeyPath<Operations, MutationDefinition<Operations.Snapshot, Input, Output>>
+        dynamicMember key: KeyPath<Operations, MutationDefinition<Operations, Input, Output>>
     ) -> BoundMutation<Input, Output> {
         let definition = definitions[keyPath: key]
         return BoundMutation { [owner] input in

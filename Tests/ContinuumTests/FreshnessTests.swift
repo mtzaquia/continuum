@@ -435,7 +435,7 @@ struct FreshnessTests {
             remote: .initial(staleAfter: .seconds(10)) {
                 Page(value: [try await service.load()], next: 7)
             } next: { Page(value: [$0], next: nil) },
-            mutations: TestEdits<_, [Int]>(
+            mutations: RemoteEdits<_, [Int], Void>(
                 edit: .update { _, replacement in .unavailable } remote: { replacement in .updated(.available(replacement)) }
             )
         )
@@ -504,7 +504,7 @@ struct FreshnessTests {
         let service = Service()
         let bucket = Bucket(
             Int.self, remote: .snapshot(staleAfter: .seconds(10)) { try await service.load() },
-            mutations: TestEdits<_, Int>(
+            mutations: RemoteEdits<_, Int, Void>(
                 edit: .update { _, value in .available(value) } remote: { _ in
                     .updated(.available(try await gate.load()))
                 }

@@ -606,7 +606,7 @@ struct BucketTests {
                 await writes.record(snapshot)
             },
             remote: .snapshot { Labels() },
-            mutations: TestEdits<_, Label>(
+            mutations: RemoteEdits<_, Label, Void>(
                 edit: .update { _, draft in .available([draft]) } remote: { _ in
                     let response = await remoteStore.load()
                     try Task.checkCancellation()
@@ -654,7 +654,7 @@ struct BucketTests {
                 [existing]
             },
             remote: .snapshot { Labels() },
-            mutations: TestEdits<_, Label>(
+            mutations: RemoteEdits<_, Label, Void>(
                 edit: .update(id: \.id) { _, draft in
                     draft
                 } remote: { _ in
@@ -677,6 +677,7 @@ struct BucketTests {
         let removed = Counter()
         let count = Bucket(
             Int.self, local: LocalSource.testStore { 0 },
+            remote: .unexpectedRefresh,
             mutations: SaveAndRemove(
                 save: .update { _, _ in .available(3) } remote: { _ in
                     await stored.record(3)
@@ -715,7 +716,7 @@ struct BucketTests {
                 await writes.record(snapshot)
             },
             remote: .snapshot { Labels() },
-            mutations: TestEdits<_, Label>(
+            mutations: RemoteEdits<_, Label, Void>(
                 edit: .update { current, label in .available(current + [label]) } remote: { _ in
                     _ = await remoteStore.load()
                     throw TestError.failed
@@ -764,7 +765,8 @@ struct BucketTests {
             local: LocalSource.optionalFixture { nil } write: { snapshot in
                 await writes.record(snapshot)
             },
-            mutations: TestEdits<_, Int>(
+            remote: .unexpectedRefresh,
+            mutations: RemoteEdits<_, Int, Void>(
                 edit: .update { _, value in
                     Issue.record("The local edit should be skipped on an unloaded bucket")
                     return .available(value)
@@ -795,7 +797,7 @@ struct BucketTests {
                 await writes.record(snapshot)
             },
             remote: .snapshot { Labels() },
-            mutations: TestEdits<_, Int>(
+            mutations: RemoteEdits<_, Int, Void>(
                 edit: .update { current, id in .available(current.filter { $0.id != id }) } remote: { _ in
                     await remoteRemove.load()
                     throw TestError.failed
@@ -839,7 +841,7 @@ struct BucketTests {
                 }
             },
             remote: .snapshot { Labels() },
-            mutations: TestEdits<_, Label>(
+            mutations: RemoteEdits<_, Label, Void>(
                 edit: .update { current, label in .available(current + [label]) } remote: { _ in
                     await remoteStores.increment()
                     return .acknowledged

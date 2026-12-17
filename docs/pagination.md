@@ -35,13 +35,13 @@ await messages.load(using: .local)   // Starts again at the first page
 
 `LocalPageSource` reads the query and keeps the loaded rows in memory. A successful restart replaces them. A failed restart keeps the rows and cursor available. Compositions reuse those rows with `.automatic` and restart the query with `.local` or `.remoteWhenAvailable`.
 
-Reset and invalidation discard the rows and cursor in memory. The database stays intact. Typed edits also affect only the loaded snapshot. To persist an edit, run the database operation explicitly in your [mutation](remote-mutations.md). A reload sees the database's current rows.
+Reset and invalidation discard the rows and cursor in memory. The database stays intact. Typed edits also affect only the loaded snapshot. Write to the database separately and call `await messages.load(using: .local)` to read the new first page. A local feed accepts a [local mutation set](remote-mutations.md#declare-the-operations) only.
 
 Use `local: .initial(appending: \.posts)` for a nested collection. To discard the loaded pages on an event, pass [`invalidationSignal:`](invalidation.md#observe-application-events) to `.initial`. A local query owns the cursor, so its bucket accepts no `remote:` argument. When the server owns the cursor and the database caches its pages, use a [paginated store](#store-pages-yourself) instead.
 
 ## Append pages to a list
 
-Use `.initial` to fetch the first page and `next:` to fetch each subsequent page. Swift infers `LoadingKind.RemotePaginated`, which adds `loadNext()` and `pagination` to the bucket. [Loading kinds](loading.md#configure-sources)
+Use `.initial` to fetch the first page and `next:` to fetch each subsequent page. Swift infers `LoadingKind.RemotePaginated`, which adds `loadNext()` and `pagination` to the bucket. [Loading kinds](loading.md#annotate-a-bucket)
 
 ```swift
 let posts = Bucket(
@@ -61,7 +61,9 @@ if posts.pagination.hasNextPage {
 }
 ```
 
-With a remote feed, omit `local:` for arrays and identified arrays. In memory, a first page replaces the entire snapshot. Each subsequent page appends to the published collection.
+For arrays and identified arrays, omit `local:` to store the feed in memory. The first page replaces the entire snapshot. Each subsequent page appends to the published collection.
+
+A [remote mutation](remote-mutations.md#run-an-endpoint-and-refresh) requests page one again. If a feed has three pages loaded, a successful refresh leaves just the new first page in memory. An optimistic edit with `remote:` keeps the loaded pages and cursor unless it clears the snapshot.
 
 - Arrays preserve duplicates. Appending `[2, 3]` to `[1, 2]` gives `[1, 2, 2, 3]`.
 - Identified arrays update overlapping IDs in place and append new IDs in page order. Use the same [ID key path](loading.md#read-indexed-items) for every page.
@@ -120,7 +122,7 @@ let local = PaginatedLocalSource<IdentifiedArrayOf<Post>>.read {
 }
 ```
 
-Pass this source as `local: local` in the list example. Every full remote load sends `.initialPage`, including a refresh. Mutations and rollback send `.replace` with the requested availability. A reset sends `.reset`. This cache deletes rows in both absence cases. An authoritative store can retain rows on reset. Keep each write atomic. [Local persistence](persistence.md)
+Pass this source as `local: local` in the list example. Every full remote load sends `.initialPage`, including the refresh after a successful `.remote` mutation. A failed refresh keeps the previous snapshot and cursor together. Local edits, optimistic confirmations and rollback send `.replace` with the requested availability. A reset sends `.reset`. This cache deletes rows in both absence cases. An authoritative store can retain rows on reset. Keep each write atomic. [Local persistence](persistence.md)
 
 ## Start or restart navigation
 

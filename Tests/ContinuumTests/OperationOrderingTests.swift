@@ -131,7 +131,7 @@ struct OperationOrderingTests {
                 Issue.record("Unexpected page read")
                 return Page(value: [], next: nil)
             },
-            mutations: TestEdits<_, Int>(
+            mutations: RemoteEdits<_, Int, Void>(
                 edit: .update { _, value in .available([value]) } remote: { _ in
                     await endpoint.wait()
                     try Task.checkCancellation()
@@ -262,7 +262,7 @@ struct OperationOrderingTests {
         #expect(reopened.value == bucket.value)
     }
 
-    @Test("An edit uses the committed value even when its endpoint finishes during the write",
+    @Test("A local edit or a post-mutation refresh waits for an active commit",
           arguments: [false, true])
     func editDuringCommit(remoteFirst: Bool) async throws {
         let disk = OrderedDisk()
@@ -270,10 +270,13 @@ struct OperationOrderingTests {
         let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
-            remote: .snapshot { 1 },
-            mutations: TestEdits<Int, Void>(
+            remote: .snapshot {
+                if await disk.value == 1 { return 2 }
+                return 1
+            },
+            mutations: RemoteEdits<Int, Void, Void>(
                 edit: remoteFirst
-                    ? .remote { _ in requested.finish() } apply: { value, _, _ in .update(.available(value + 1)) }
+                    ? .remote { _ in requested.finish() }
                     : .update { value, _ in .available(value + 1) }
             )
         )
@@ -304,8 +307,10 @@ struct OperationOrderingTests {
             let stored = min(proposed, 1)
             await disk.write(stored)
             return .available(stored)
-        }, mutations: RemoteEdits<_, Void, Int>(
-            edit: .remote { _ in 5 } apply: { _, _, response in .update(.available(response)) }
+        }, remote: .unexpectedRefresh, mutations: RemoteEdits<_, Void, Int>(
+            edit: .update { current, _ in .available(current) } remote: { _ in
+                .updated(.available(5), returning: 5)
+            }
         ))
         await disk.write(0)
         await bucket.load()
@@ -367,7 +372,8 @@ struct OperationOrderingTests {
                 if snapshot == nil { throw EditFailure.rejected }
                 await disk.write(snapshot)
             },
-            mutations: TestEdits<_, Int>(
+            remote: .unexpectedRefresh,
+            mutations: RemoteEdits<_, Int, Void>(
                 edit: .update { _, value in .available(value) } remote: { value in
                     if value == 10 { return .acknowledged }
                     await endpoint.wait()
@@ -447,7 +453,7 @@ struct OperationOrderingTests {
             Int.self,
             local: LocalSource.optionalFixture { 0 } write: { await disk.write($0) },
             remote: .snapshot { await disk.value ?? -1 },
-            mutations: TestEdits<_, Int>(
+            mutations: RemoteEdits<_, Int, Void>(
                 edit: .update { _, value in .available(value) } remote: { _ in
                     let response = await gate.wait()
                     try Task.checkCancellation()
@@ -475,37 +481,30 @@ struct OperationOrderingTests {
         #expect(await disk.writes == [4, 2, 2])
     }
 
-    @Test("Mutations that skip snapshot edits let the active load publish", arguments: NonEditingPlan.allCases)
-    func nonEditingMutationKeepsActiveLoad(_ plan: NonEditingPlan) async throws {
+    @Test("A rejected endpoint or skipped optimistic edit lets an active load publish", arguments: [false, true])
+    func nonEditingMutationKeepsActiveLoad(reject: Bool) async throws {
         let source = OperationGate<[Int]>()
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
-            local: .inMemory(initialValue: plan == .declinedEdit ? .available(indexedInts([1])) : .unavailable),
             remote: .snapshot { indexedInts(await source.wait()) },
-            mutations: NonEditingMutations(
-                endpointOnly: .remote { _ in },
-                skippedUpdate: .update(id: \.self) { value, _ in
+            mutations: RemoteEdits<_, Int, Void>(
+                edit: reject ? .remote { _ in throw EditFailure.rejected } : .update(id: \.self) { value, _ in
                     Issue.record("Expected to skip the edit while the bucket was unloaded")
                     return value
-                } remote: { _ in .updated(3) },
-                declinedEdit: .remote { _ in 3 } apply: { snapshot, _, _ in
-                    #expect(snapshot.elements == [1])
-                    return .noChange
-                }
+                } remote: { _ in .updated(3) }
             )
         )
         let composition = Composition { Input(bucket) } transform: { $0.count }
-        let policy: CompositionLoadPolicy = plan == .declinedEdit ? .remoteWhenAvailable : .automatic
-        let loading = Task { await composition.load(using: policy) }
+        let loading = Task { await composition.load() }
         await source.started()
 
-        switch plan {
-        case .endpointOnly: try await bucket.mutations.endpointOnly()
-        case .skippedUpdate: try await bucket.mutations.skippedUpdate(1)
-        case .declinedEdit: _ = try await bucket.mutations.declinedEdit()
+        if reject {
+            await #expect(throws: EditFailure.rejected) { try await bucket.mutations.edit(1) }
+        } else {
+            try await bucket.mutations.edit(1)
         }
         #expect(bucket.isLoading)
-        #expect(bucket.isLoaded == (plan == .declinedEdit))
+        #expect(!bucket.isLoaded)
 
         await source.finish([1, 2])
         await loading.value
@@ -517,73 +516,98 @@ struct OperationOrderingTests {
         }
     }
 
-    @Test("A remote-first edit supersedes an active load only when applying its response", arguments: [false, true])
-    func remoteFirstEditOverlapsLoad(loadFinishesFirst: Bool) async throws {
-        let source = OperationGate<Int>()
+    @Test("A successful endpoint always starts a new fetch", arguments: [false, true])
+    func remoteEditOverlapsLoad(loadFinishesFirst: Bool) async throws {
+        let old = OperationGate<Int>()
+        let source = SessionSource(old: old)
         let endpoint = OperationGate<Int>()
         let bucket = Bucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
-            remote: .snapshot { await source.wait() },
+            remote: .snapshot { await source.load() },
             mutations: RemoteEdits<_, Void, Int>(
-                edit: .remote { _ in await endpoint.wait() } apply: { snapshot, _, response in
-                    .update(.available(snapshot + response))
+                edit: .remote { _ in
+                    let result = await endpoint.wait()
+                    await source.switchSession()
+                    return result
                 }
             )
         )
         let load = Task { await bucket.load(using: .remote) }
-        await source.started()
+        await old.started()
         let mutation = Task { try await bucket.mutations.edit() }
         await endpoint.started()
         #expect(bucket.isLoading)
-
         if loadFinishesFirst {
-            await source.finish(2)
+            await old.finish(7)
+            await load.value
+            #expect(bucket.value == .available(7))
+        }
+        await endpoint.finish(10)
+        let result = try await mutation.value
+        #expect(result.output == 10)
+        #expect(bucket.value == .available(2))
+        if !loadFinishesFirst {
+            await old.finish(7)
             await load.value
             #expect(bucket.value == .available(2))
-            await endpoint.finish(10)
-            _ = try await mutation.value
-            #expect(bucket.value == .available(12))
-        } else {
-            await endpoint.finish(10)
-            let edited = await mutation.result
-            await source.finish(2)
-            _ = try edited.get()
-            await load.value
-            #expect(bucket.value == .available(11))
         }
     }
 
-    @Test("A failed edit restores the snapshot that loaded before the edit began")
-    func rollbackKeepsSnapshotPublishedDuringMutation() async throws {
-        struct CounterEdits: MutationSet {
+    @Test("A mutation refresh supersedes an active next page")
+    func remoteEditOverlapsPage() async throws {
+        let page = OperationGate<Int>()
+        let bucket = Bucket(
+            [Int].self,
+            remote: .initial {
+                Page(value: [1], next: 2)
+            } next: { _ in
+                Page(value: [await page.wait()], next: nil)
+            },
+            mutations: RemoteEdits<_, Void, Void>(edit: .remote { _ in })
+        )
+        await bucket.load()
+        let next = Task { try await bucket.loadNext() }
+        await page.started()
+        try await bucket.mutations.edit()
+        #expect(!bucket.pagination.isLoadingNextPage)
+        await page.finish(2)
+        await #expect(throws: CancellationError.self) { try await next.value }
+        #expect(bucket.value == .available([1]))
+        #expect(bucket.pagination.hasNextPage)
+    }
+
+    @Test("The next edit waits for the refresh and rolls back to its committed snapshot", arguments: [false, true])
+    func rollbackAfterMutationRefresh(cancelCaller: Bool) async throws {
+        struct CounterEdits: RemoteMutationSet {
             typealias Snapshot = Int
             let wait: Mutation<Void, Void>
             let increment: Mutation<Void, Void>
         }
         let source = OperationGate<Int>()
-        let endpoint = OperationGate<Void>()
         let disk = OrderedDisk()
         let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
             remote: .snapshot { await source.wait() },
             mutations: CounterEdits(
-                wait: .remote { _ in await endpoint.wait() },
+                wait: .remote { _ in },
                 increment: .update { value, _ in .available(value + 1) } remote: { _ in throw EditFailure.rejected }
             )
         )
-        let load = Task { await bucket.load(using: .remote) }
-        await source.started()
         let first = Task { try await bucket.mutations.wait() }
-        await endpoint.started()
+        await source.started()
+        if cancelCaller { first.cancel() }
         let mutation = Task { try await bucket.mutations.increment() }
+        await Task.yield()
+        #expect(bucket.isLoading)
+        #expect(!bucket.isLoaded)
         await source.finish(2)
-        await load.value
-        #expect(bucket.value == .available(2))
-        await endpoint.finish(())
-        _ = try await first.value
-
+        if cancelCaller {
+            await #expect(throws: CancellationError.self) { try await first.value }
+        } else {
+            _ = try await first.value
+        }
         await #expect(throws: EditFailure.rejected) { try await mutation.value }
         #expect(bucket.value == .available(2))
         #expect(await disk.writes == [2, 3, 2])
@@ -616,12 +640,12 @@ struct OperationOrderingTests {
         #expect(bucket.value == .available(2))
     }
 
-    @Test("Reset prevents queued mutations from starting and lets an active endpoint-only mutation finish")
+    @Test("Reset prevents queued mutations from starting and lets an active endpoint finish")
     func resetDiscardsQueuedMutations() async throws {
         let endpoint = OperationGate<Void>()
         let (queued, requested) = AsyncStream<Void>.makeStream()
         var startedQueuedMutation = false
-        let bucket = Bucket(Int.self, mutations: TestEdits<Int, Bool>(edit: .remote { queued in
+        let bucket = Bucket(Int.self, remote: .snapshot { 1 }, mutations: RemoteEdits<Int, Bool, Void>(edit: .remote { queued in
             if queued {
                 startedQueuedMutation = true
                 return
@@ -654,7 +678,7 @@ struct OperationOrderingTests {
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
             remote: .snapshot { 9 },
-            mutations: TestEdits<_, Int>(
+            mutations: RemoteEdits<_, Int, Void>(
                 edit: .update { _, value in .available(value) } remote: { _ in
                     _ = await gate.wait()
                     try Task.checkCancellation()
@@ -687,7 +711,7 @@ struct OperationOrderingTests {
                 await pageEntered.finish(())
                 return Page(value: indexedInts([3]), next: Optional<Int>.none)
             },
-            mutations: TestEdits<_, Int>(
+            mutations: RemoteEdits<_, Int, Void>(
                 edit: .update { items, item in
                     var items = items
                     items.updateOrAppend(item)
@@ -723,7 +747,7 @@ struct OperationOrderingTests {
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
             remote: .snapshot { 9 },
-            mutations: TestEdits<Int, Edit>(
+            mutations: RemoteEdits<Int, Edit, Void>(
                 edit: .update { current, edit in
                     planned.append(edit)
                     if edit == .first { return .available(4) }
@@ -832,7 +856,7 @@ struct OperationOrderingTests {
             Int.self,
             local: LocalSource.testStore { 0 },
             remote: .snapshot { 9 },
-            mutations: TestEdits<_, Int>(
+            mutations: RemoteEdits<_, Int, Void>(
                 edit: .update { _, value in .available(value) } remote: { _ in
                     .updated(.available(await gate.wait()))
                 }
@@ -954,19 +978,6 @@ struct OperationOrderingTests {
             return
         }
     }
-    struct NonEditingMutations: MutationSet {
-        typealias Snapshot = IdentifiedArray<Int, Int>
-        let endpointOnly: Mutation<Void, Void>
-        let skippedUpdate: Mutation<Int, Void>
-        let declinedEdit: Mutation<Void, Int>
-    }
-
-    enum NonEditingPlan: CaseIterable, Sendable {
-        case endpointOnly
-        case skippedUpdate
-        case declinedEdit
-    }
-
     private enum EditFailure: Error {
         case rejected
     }

@@ -38,6 +38,7 @@ struct MutationExecution<Snapshot: Sendable> {
     let ownsState: () -> Bool
     let publish: (Publication) async throws -> Void
     let remoteStarted: () -> Void
+    let reload: () async -> Void
 
     func apply<Response>(_ prepare: (Snapshot) throws -> Edit<Response>?) async throws -> Edit<Response>? {
         await beforeEdit()
@@ -73,7 +74,7 @@ struct MutationExecution<Snapshot: Sendable> {
         return (outcome.output, try await publishConfirmation(publication))
     }
 
-    func publishConfirmation(_ publication: Publication) async throws -> (any Error)? {
+    private func publishConfirmation(_ publication: Publication) async throws -> (any Error)? {
         do {
             try await publish(publication)
             return nil

@@ -8,7 +8,9 @@ For a [local page query](pagination.md#read-pages-from-a-database), `.local` joi
 
 Suppose a remote refresh is waiting for a response and a second caller requests `.local`. The local caller can see the stored snapshot and return immediately after the read. The remote caller keeps waiting. A successful response replaces the cached value with the committed result. If the refresh fails, the bucket keeps the cached value alongside the error.
 
-The same applies when the local read starts first. Once the remote has reserved its write, an earlier local read can finish but cannot publish over the commit. A local read also leaves the snapshot alone if it starts or finishes while a page is being fetched. That keeps the collection and cursor together.
+A local load requested during a mutation waits for the entire mutation, including its refresh.
+
+For overlapping loads outside the mutation queue, the local read can also start first. Once the remote has reserved its write, an earlier local read can finish but cannot publish over the commit. A local read also leaves the snapshot alone if it starts or finishes while a page is being fetched. That keeps the collection and cursor together.
 
 ## Choose which work to share
 
@@ -16,9 +18,10 @@ The same applies when the local read starts first. Once the remote has reserved 
 | --- | --- |
 | `.automatic` | Joins a snapshot fetch. Reuses fresh publications and refreshes stale ones directly from remote. An unloaded bucket reads local storage first, sharing an active read. Only automatic callers wait for a follow-up refresh. |
 | `.local` | Joins a local read or starts one. Can run during a snapshot fetch. Waits for mutations, resets and commits. |
-| `.remote` | Joins a snapshot fetch, supersedes a page fetch and leaves a local read running. Waits for mutations, resets and commits. A forced refresh requested during a commit starts a new fetch afterward. |
+| `load(using: .remote)` | Joins a snapshot fetch, supersedes a page fetch and leaves a local read running. Waits for mutations, resets and commits. A forced refresh requested during a commit starts a new fetch afterward. |
 | `loadNext()` | Waits for mutations, resets and initial loading. Concurrent requests share the same page through publication. |
-| `bucket.mutations.create(draft)` | Waits for prior mutations. Active reads continue until the operation edits the snapshot. An edit waits for an active commit before reading its input, including when a remote-first endpoint finishes during the write. |
+| `.update` mutation | Waits for prior mutations and active commits before reading its input. An edit supersedes active reads. A skipped edit leaves them running. |
+| `.remote` mutation | Waits for prior mutations. Reads can finish during the endpoint. On success, waits for any active commit, supersedes older reads and starts a fresh full load. The mutation keeps its place in the queue through publication. |
 | `reset()` | Waits for an active commit, then clears the publication, revokes ownership and cancels reads and queued mutations. An endpoint already running can return to its caller, while any late edit loses ownership of the snapshot. |
 
 ## Finish persistence in order
@@ -40,6 +43,8 @@ For example, if two screens request the same page and one disappears, its task c
 
 Resetting or editing the snapshot cancels both active reads. Superseded snapshot loads return silently and superseded page calls throw `CancellationError`. A late response cannot publish a value or error.
 
-Cancelling a mutation rolls back unconfirmed edits while the mutation owns the snapshot. A failed or cancelled reset that interrupts an optimistic edit restores the last committed publication and attempts to restore its corresponding stored value. If a second reset supersedes the first before its write starts, it inherits the original rollback point. Acknowledged and confirmed edits survive that rollback. An endpoint already in progress can still produce a server side effect. Refresh explicitly if its late response might have changed server state.
+Cancelling a mutation rolls back unconfirmed edits while the mutation owns the snapshot. Once a `.remote` endpoint returns successfully, the bucket finishes its refresh even if the caller cancels. The cancelled call then throws `CancellationError`. Reset can still prevent or supersede that refresh.
+
+A failed or cancelled reset that interrupts an optimistic edit restores the last committed publication and attempts to restore its corresponding stored value. If a second reset supersedes the first before its write starts, it inherits the original rollback point. Acknowledged and confirmed edits survive that rollback. An endpoint already in progress can still produce a server side effect. If the endpoint throws after changing server state, request a fresh load when appropriate for the current session.
 
 [Loading snapshots](loading.md) · [Remote mutations](remote-mutations.md)

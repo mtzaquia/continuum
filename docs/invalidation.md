@@ -14,6 +14,8 @@ Every bucket supports `Resetting`. A session owner can take `any Resetting` with
 
 Reset waits for any active commit, cancels older reads and clears the value, error, freshness and cursor before asking storage to reset. If an interrupted optimistic edit reached storage, the bucket first attempts to restore the previous stored value. If reset fails, it throws and restores the prior committed state while it still owns the bucket. [Operation ordering](operation-ordering.md)
 
+Reset also revokes pending mutations. An endpoint that was already running can still succeed and return its output. Its response cannot start a refresh or publish a confirmation into the new session. If a refresh has already started, reset supersedes it unless a local write has begun.
+
 A reset alone cannot guarantee deletion from a custom store. An explicit `.replace(.unavailable)` requests removal. [Write requests](persistence.md#return-the-stored-snapshot)
 
 ## Observe application events

@@ -25,6 +25,7 @@
 /// A bucket accepts at most one remote source. Automatic loads reach it on a
 /// local miss or when validation is due. A cached value can appear while
 /// validation runs. ``LoadPolicy/remote`` skips the local read.
+/// A successful `.remote` mutation starts a new full load through this source.
 /// The bucket writes successful results to custom storage before publication.
 /// Return the same snapshot type used by the bucket and its local source.
 nonisolated public struct RemoteSource<Snapshot: Sendable, Kind: RemoteLoadingKind>: Sendable {

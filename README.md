@@ -78,7 +78,8 @@ Read `value` and `error` independently. An empty collection or an optional `nil`
 | --- | --- |
 | `await source.load()` | Observe `source.error` alongside `source.value`. |
 | `try await feed.loadNext()` | Catch the error at the call site. Retry the same page explicitly. |
-| `try await posts.mutations.create(draft)` | Catch thrown failures. The result keeps the [declared output](docs/remote-mutations.md#choose-an-optimistic-output) even when `persistenceError` reports a failed save. |
+| [Remote mutation](docs/remote-mutations.md#run-an-endpoint-and-refresh) with `.remote` | Catch endpoint failures. A successful endpoint triggers a fresh load. Observe `posts.error` if that load fails. |
+| [Optimistic edit](docs/remote-mutations.md#confirm-an-optimistic-edit) with `.update` and `remote:` | Catch edit, initial write and endpoint failures. Check `result.persistenceError` if saving the confirmation can fail. |
 | `try await bucket.reset()` | Catch the error. A failed reset restores the prior committed state while it still owns the bucket. |
 
 ## Documentation
@@ -89,7 +90,7 @@ The guides assume `import Continuum` and main-actor access. Examples use app-spe
 - [Partition a bucket](docs/partitioning.md) by account, filter, or another identity.
 - [Compose live values](docs/composition.md), [resolve related entries](docs/composition.md#resolve-related-entries), or [observe an external source](docs/composition.md#observe-an-external-source).
 - Paginate a [database query](docs/pagination.md#read-pages-from-a-database) or [remote feed](docs/pagination.md#append-pages-to-a-list) and retry a failed page.
-- [Persist snapshots](docs/persistence.md), [apply optimistic mutations](docs/remote-mutations.md), or [reset invalid data](docs/invalidation.md).
+- [Persist snapshots](docs/persistence.md), [choose remote or optimistic mutations](docs/remote-mutations.md), or [reset invalid data](docs/invalidation.md).
 - [Understand ordering and cancellation](docs/operation-ordering.md), [manage lifetime](docs/resource-lifetime.md), and [inspect diagnostics](docs/diagnostics.md).
 
 ## Sample app

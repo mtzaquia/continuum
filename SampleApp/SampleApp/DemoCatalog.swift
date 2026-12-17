@@ -11,7 +11,7 @@ nonisolated struct Product: Identifiable, Hashable, Sendable {
 
 typealias Products = IdentifiedArrayOf<Product>
 
-struct CatalogMutations: MutationSet {
+struct CatalogMutations: RemoteMutationSet {
     typealias Snapshot = Products
     let store: Mutation<Product, Void>
     let remove: Mutation<Product.ID, Void>

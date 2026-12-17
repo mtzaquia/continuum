@@ -48,7 +48,7 @@ When the caller also needs to display the result, add `Source`. For example, a f
 | `LocalLoading` | Choose `.automatic` or `.local` on a local-only bucket. |
 | `RemoteLoading` | Choose `.automatic`, `.local` or `.remote` on a remote-backed bucket. |
 | `Paginating` | Inspect `pagination` and call `try await loadNext()` on a local or remote feed. |
-| `Mutating<PostMutations>` | Call `try await posts.mutations.create(draft)` and inspect `output` and `persistenceError`. |
+| `Mutating<PostMutations>` | Call named operations. A [remote mutation](remote-mutations.md#run-an-endpoint-and-refresh) refreshes the snapshot even when the caller only holds `Mutating`. |
 | `Resetting` | Call `try await reset()` to [discard the loaded state](invalidation.md). |
 
 Each bucket conforms to one loading protocol. A remote bucket handles local reads through `RemoteLoading`. Both loading protocols let callers request a load without observing it. Include `Source` to inspect `error`.
@@ -109,7 +109,7 @@ Swift infers the loading kind from the sources. Use that kind as the final gener
 | `remote: .snapshot { … }` | `LoadingKind.Remote` | Also supports `load(using: .remote)` and time-based validation |
 | `remote: .initial { … } next: { … }` | `LoadingKind.RemotePaginated` | Explicit snapshot policies and freshness, plus `pagination` and `loadNext()` |
 
-[Pagination and local storage](pagination.md)
+A plain `MutationSet` works with all four configurations. A `RemoteMutationSet` requires one of the two `remote:` configurations, even if a test double supplies all the data. [Pagination and local storage](pagination.md)
 
 ## Select a load policy
 
@@ -130,7 +130,7 @@ For a remote-backed bucket, `.local` reads only the cache. An available result, 
 
 A forced `.remote` load skips the cache read. It joins an active snapshot fetch or starts a new one, superseding an active page fetch. A custom store writes the result before the bucket publishes it. A refresh requested during a commit waits for that commit and then starts a new fetch.
 
-After a confirmed edit fails to save, automatic loads protect the confirmed state from stale storage. An explicit local snapshot read still runs but cannot overwrite that state. [Persistence after confirmation](persistence.md#know-when-writes-happen)
+After an optimistic edit’s confirmation fails to save, automatic loads protect the confirmed state from stale storage. An explicit local snapshot read still runs but cannot overwrite that state. [Persistence after confirmation](persistence.md#know-when-writes-happen)
 
 For a policy variable, use `LocalLoadPolicy` for local-only buckets and `LoadPolicy` for remote-backed ones.
 
@@ -147,7 +147,8 @@ let posts = Bucket(
 For example, with a 60-second interval, a bucket with no published value can display cached rows while it fetches fresh ones. A seeded bucket already has a value and goes directly to validation. A successful remote load starts the clock after the local write completes. Reading the cache or [loading the next page](pagination.md) leaves that clock unchanged.
 
 - `nil` (the default) disables time-based validation. A cache hit alone can satisfy `load()`. `.zero` requires validation on every automatic snapshot load with a remote source. Durations must be nonnegative.
-- Only a successful full remote load starts a new interval. Clearing the snapshot clears freshness. Rollback restores the prior interval.
+- Only a successful full remote load starts a new interval. This includes the refresh after a [remote mutation](remote-mutations.md#run-an-endpoint-and-refresh). An optimistic confirmation keeps the existing interval.
+- Clearing the snapshot clears freshness. Rollback restores the prior interval.
 - Expiration takes effect on the next automatic load.
 
 ## Read indexed items

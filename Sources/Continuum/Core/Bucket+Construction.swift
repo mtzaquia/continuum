@@ -63,7 +63,8 @@ public extension Bucket {
         name: String? = nil,
         local: LocalSource<Snapshot> = .inMemory(),
         mutations: Operations
-    ) where Operations: MutationSet, Operations.Snapshot == Snapshot, Loading == LoadingKind.Local {
+    ) where Operations: MutationSet, Operations.Snapshot == Snapshot,
+        Operations.Requirement == LoadingKind.Local, Loading == LoadingKind.Local {
         self.init(name: name, storage: local, mutations: mutations)
     }
 
@@ -101,13 +102,13 @@ public extension Bucket where Loading == LoadingKind.LocalPaginated {
 
     /// Reads local pages with typed edits to the in-memory snapshot.
     ///
-    /// Perform any database writes in the mutation's asynchronous operation.
+    /// Write to the database separately and reload with `.local` to restart the query.
     convenience init(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
         local: LocalPageSource<Snapshot>,
         mutations: Operations
-    ) where Operations: MutationSet, Operations.Snapshot == Snapshot {
+    ) where Operations: MutationSet, Operations.Snapshot == Snapshot, Operations.Requirement == LoadingKind.Local {
         self.init(name: name, storage: local.storage, loader: local.loader, mutations: mutations)
     }
 }
