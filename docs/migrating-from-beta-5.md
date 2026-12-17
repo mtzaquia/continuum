@@ -71,6 +71,8 @@ For optimistic edits, [choose the confirmation](remote-mutations.md#choose-an-op
 
 Both failures after server success leave the bucket stale, even with `staleAfter: nil`. [Cancellation has separate rules](operation-ordering.md#understand-cancellation). Cancelling the caller can throw `CancellationError` even after the endpoint succeeds.
 
+If you filter Console output, include the `persistence` category under `eu.lelfe.continuum`. Failed confirmation and rollback writes use [error severity in every build](diagnostics.md#investigate-a-persistence-error). Debug traces now show bare operation IDs such as `[mutation][A755BC57]`.
+
 ## Update repositories and test doubles
 
 - Replace `any Mutating<PostEdit>` with `any Mutating<PostMutations>`. In explicit `Bucket` types, change the second argument to the set too. Read-only buckets no longer conform to `Mutating`.

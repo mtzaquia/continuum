@@ -51,16 +51,21 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
 
         init(
             id: ID,
+            retry: Bool,
             resolve: @escaping @MainActor @Sendable (ID) async throws -> Related,
             completed: @escaping @MainActor (Lookup) -> Void
         ) {
             self.id = id
             task = Task { [weak self] in
                 guard !Task.isCancelled else { return }
+                let logID = ContinuumLogContext.makeIdentifier()
+                continuumDebug(.lookupStarted(logID, retry: retry))
                 let outcome: Result<Related, any Error>
                 do {
                     outcome = .success(try await resolve(id))
+                    continuumDebug(.lookupFinished(logID, error: nil))
                 } catch {
+                    continuumDebug(.lookupFinished(logID, error: error))
                     outcome = .failure(error)
                 }
                 guard let self else { return }
@@ -113,7 +118,7 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
         guard !Task.isCancelled else { return }
         if !observation.change.isCurrent { observeRoot() }
         for failed in failures where lookups[id: failed.id] === failed {
-            lookups[id: failed.id] = startLookup(failed.id)
+            lookups[id: failed.id] = startLookup(failed.id, retry: true)
             pendingCount += 1
         }
         guard pendingCount > 0 else { return }
@@ -156,11 +161,13 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
         publishIfReady()
     }
 
-    private func startLookup(_ id: ID) -> Lookup {
-        Lookup(id: id, resolve: resolve) { [weak self] lookup in
-            guard let self, lookups[id: id] === lookup else { return }
-            pendingCount -= 1
-            publishIfReady()
+    private func startLookup(_ id: ID, retry: Bool = false) -> Lookup {
+        ContinuumLogContext.withOperation {
+            Lookup(id: id, retry: retry, resolve: resolve) { [weak self] lookup in
+                guard let self, lookups[id: id] === lookup else { return }
+                pendingCount -= 1
+                publishIfReady()
+            }
         }
     }
 

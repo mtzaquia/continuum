@@ -79,9 +79,9 @@ In memory, publishing a snapshot completes the write. The following order applie
 | Confirmation of an optimistic edit | Show the server confirmation while writing it, then adopt the stored result. If the write fails, keep the confirmation visible, mark the bucket stale and return the declared output. |
 | `reset()` | Clear the publication and pagination, restore any persisted unconfirmed edit to its previous value, then send `.reset`. |
 
-If an optimistic write fails, the store must still contain the previous value. Continuum restores the prior publication. A previously successful write may still need undoing. For example, if the endpoint rejects a persisted optimistic edit, Continuum attempts to restore the earlier stored snapshot.
+If an optimistic write fails, the store must still contain the previous value. Continuum restores the prior publication. A previously successful write may still need undoing. For example, if the endpoint rejects a persisted optimistic edit, Continuum attempts to restore the earlier stored snapshot. If that rollback write fails, the caller receives the endpoint error and the store may still contain the rejected edit.
 
-If saving a confirmation fails, the bucket protects the confirmed state, including a confirmed clear. A local read still runs but cannot overwrite it. The failure leaves `bucket.error` unchanged and appears in [debug diagnostics](diagnostics.md#follow-an-operation).
+If saving a confirmation fails, the bucket protects the confirmed state, including a confirmed clear. A local read still runs but cannot overwrite it. The failure leaves `bucket.error` unchanged. Both failed confirmation writes and failed rollback writes produce [persistence errors](diagnostics.md#investigate-a-persistence-error) in every build.
 
 The next automatic load validates remotely even with `staleAfter: nil`. If the load fails, the bucket reports the load error and stays stale. A successful full refresh or reset clears the mark. The mark lives in memory, so a new bucket can still read an older stored snapshot after an app restart. [Mutation results](remote-mutations.md#handle-mutation-results)
 

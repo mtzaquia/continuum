@@ -25,7 +25,7 @@ struct DiagnosticsTests {
             .loadReturnedMemory(identity, count: 2, freshness: .unlimited),
             .loadRequiresValidation(identity, freshness: .unvalidated(staleAfter: .seconds(10))),
             .loadJoined(identity, activeOperationID: "AAAA1111"),
-            .localSourceHit(identity, index: 1, count: 2),
+            .localSourceHit(identity, count: 2),
             .cachedSnapshotPublished(identity, count: 2),
             .loadCompleted(
                 identity,
@@ -64,24 +64,34 @@ struct DiagnosticsTests {
                 hasNextPage: false
             ),
             .invalidationReceived(identity),
+            .localReadSkipped(identity),
+            .localUnavailable(identity),
+            .markedStale(identity),
+            .compositionRequested("A", .automatic),
+            .compositionFinished("A", cancelled: false, available: true, errors: 1),
+            .transformFailed("A", error),
+            .lookupFinished("A", error: error),
             .invalidationStreamFailed(identity, error: error),
         ]
         let traceEvents: [ContinuumLogEvent] = [
             .bucketConfigured(
                 identity,
-                localSources: 2,
-                writableSources: 1,
+                customStorage: true,
                 hasRemote: true,
                 paginated: true,
-                invalidationSignals: 1,
+                invalidates: true,
                 staleAfter: nil
             ),
-            .localSourceStarted(identity, index: 1, total: 2),
-            .localSourceMissed(identity, index: 1),
+            .localSourceStarted(identity),
+            .localSourceMissed(identity),
             .remoteSourceStarted(identity),
             .remoteMutationStarted(identity, kind: .mutate),
-            .persistenceStarted(identity, destinations: 1),
-            .persistenceCompleted(identity, destinations: 1),
+            .compositionEvaluated("A", available: true, errors: 0),
+            .lookupStarted("A", retry: true),
+            .lookupFinished("A", error: nil),
+            .mutationStep(identity, .skippedEntry),
+            .persistenceStarted(identity, .replace),
+            .persistenceCompleted(identity, .replace),
         ]
 
         #expect(normalEvents.allSatisfy { $0.minimumLevel == .normal })
@@ -123,7 +133,7 @@ struct DiagnosticsTests {
         #expect(
             event.renderedMessage(operationID: "12ab34cd-more")
                 == """
-                [load][op:12AB34CD] ⇢ requested \
+                [load][12AB34CD] ⇢ requested \
                 bucket="posts\\n\\\"private\\\"\\\\archive" \
                 instance=FACE1234 \
                 policy=remote established=true
@@ -135,11 +145,10 @@ struct DiagnosticsTests {
     func freshnessConfigurationRendering() {
         let event = ContinuumLogEvent.bucketConfigured(
             identity,
-            localSources: 1,
-            writableSources: 1,
+            customStorage: false,
             hasRemote: true,
             paginated: false,
-            invalidationSignals: 0,
+            invalidates: false,
             staleAfter: .milliseconds(1250)
         )
 
@@ -147,15 +156,15 @@ struct DiagnosticsTests {
             event.renderedMessage(operationID: nil)
                 == """
                 [lifecycle] • configured bucket="posts" instance=FACE1234 \
-                local=1 writable=1 remote=true paginated=false invalidations=0 stale-after=1.25s
+                local=memory remote=true paginated=false invalidation=false stale-after=1.25s
                 """
         )
     }
 
     @Test("Cached load decisions report freshness, age, and interval")
     func freshnessDecisionRendering() {
-        let memory = "[load][op:12AB34CD] ✓ returned established memory bucket=\"posts\" instance=FACE1234 count=2"
-        let validation = "[load][op:12AB34CD] ↻ requires remote validation bucket=\"posts\" instance=FACE1234"
+        let memory = "[load][12AB34CD] ✓ returned established memory bucket=\"posts\" instance=FACE1234 count=2"
+        let validation = "[load][12AB34CD] ↻ requires remote validation bucket=\"posts\" instance=FACE1234"
 
         #expect(
             ContinuumLogEvent.loadReturnedMemory(identity, count: 2, freshness: .unlimited)
@@ -191,7 +200,7 @@ struct DiagnosticsTests {
         #expect(
             event.renderedMessage(operationID: "ABCDEF12")
                 == """
-                [mutation][op:ABCDEF12] ✓ completed mutate \
+                [mutation][ABCDEF12] ✓ completed mutate \
                 bucket="posts" instance=FACE1234 \
                 count=42 established=true
                 """
@@ -210,13 +219,69 @@ struct DiagnosticsTests {
         #expect(
             rendered
                 == """
-                [operation][op:BADF00D0] ✗ load failed \
+                [operation][BADF00D0] ✗ load failed \
                 bucket="posts" instance=FACE1234 \
                 error=SensitiveError
                 """
         )
         #expect(rendered.contains("never-log-me") == false)
         #expect(rendered.contains("private value") == false)
+    }
+
+    @Test("Always-on persistence errors omit bucket names and private descriptions")
+    func persistenceErrors() {
+        let privateBucket = BucketLogIdentity(namespace: "private-account", instanceID: "face1234-more")
+        let failure = SensitiveError(secret: "never-log-me")
+        ContinuumLogContext.withOperationID("abcd1234-rest") {
+            let confirmation = PersistenceFailure.confirmation.message(privateBucket, error: failure)
+            let rollback = PersistenceFailure.rollback.message(privateBucket, error: failure)
+            #if DEBUG
+            #expect(confirmation == "[persistence][ABCD1234] ✗ persist-confirmation failed instance=FACE1234 error=SensitiveError")
+            #expect(rollback == "[persistence][ABCD1234] ✗ rollback failed instance=FACE1234 error=SensitiveError")
+            #else
+            #expect(confirmation == "[persistence] ✗ persist-confirmation failed error=SensitiveError")
+            #expect(rollback == "[persistence] ✗ rollback failed error=SensitiveError")
+            #endif
+        }
+    }
+
+    @Test("A stored mutation has a safe name and computed key paths fall back")
+    func mutationNames() {
+        struct Edits: MutationSet {
+            typealias Snapshot = Int
+            let rename: Mutation<String, Void>
+            var computed: Mutation<String, Void> { rename }
+        }
+        let kind = BucketMutationKind.binding(\Edits.rename)
+        #if DEBUG
+        #expect(kind == .named("rename"))
+        #else
+        #expect(kind == .mutate)
+        #endif
+        #expect(BucketMutationKind.binding(\Edits.computed) == .mutate)
+        let event = ContinuumLogEvent.mutationRequested(identity, kind: .named("rename"), queued: true)
+        #expect(event.renderedMessage(operationID: "ABCD1234") ==
+            #"[mutation][ABCD1234] ⇢ requested rename bucket="posts" instance=FACE1234 queued=true"#)
+    }
+
+    @Test("Derived failures correlate with the load without revealing related IDs or errors")
+    func derivedFailures() {
+        let failure = SensitiveError(secret: "never-log-me")
+        let lookup = ContinuumLogEvent.lookupFinished("abc12345-rest", error: failure)
+        let transform = ContinuumLogEvent.transformFailed("face1234-rest", failure)
+        let cancelled = ContinuumLogEvent.lookupFinished("abc12345-rest", error: CancellationError())
+        #expect(lookup.renderedMessage(operationID: "AABBCCDD") ==
+            "[relationship][AABBCCDD] ✗ lookup failed lookup=ABC12345 error=SensitiveError")
+        #expect(transform.renderedMessage(operationID: "AABBCCDD") ==
+            "[composition][AABBCCDD] ✗ transform failed instance=FACE1234 error=SensitiveError")
+        #expect(cancelled.marker == "•")
+    }
+
+    @Test("Snapshot counts distinguish array entries from a single value")
+    func arrayCounts() {
+        #expect(snapshotCount([Int]()) == 0)
+        #expect(snapshotCount([1, 2, 2]) == 3)
+        #expect(snapshotCount("one value") == 1)
     }
 
     @Test("Operation identifiers follow the build configuration")

@@ -6,6 +6,7 @@ Continuum 3.0 lets a screen keep showing cached data during a refresh, submit a 
 
 ### Added
 
+- Follow a composition load through its buckets, relationship lookups and transform with correlated [diagnostics](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.6/docs/diagnostics.md). Debug traces identify named mutations, skipped edits and local writes. Failed confirmation and rollback writes emit a unified-log error in every build, even with diagnostics off.
 - Give each operation its own input and output. With `let post = try await posts.mutations.create(draft)`, you can open the new post by ID even when it falls outside the loaded pages. [Named mutations](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.6/docs/remote-mutations.md)
 - Call [`markStale()`](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.6/docs/loading.md#mark-a-bucket-stale) when a change elsewhere affects a remote-backed bucket. The call preserves the value, error and page cursor. The next automatic load refreshes the bucket.
 - Use `any Source<Profile>` to observe and load a bucket or composition. Add `LocalLoading` or `RemoteLoading` for explicit loads, `Paginating` for more pages, `Mutating<PostMutations>` for edits and `Resetting` for invalidation. All six capabilities are `Sendable` and can stand alone. [Combine capabilities](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.6/docs/loading.md#combine-capabilities)

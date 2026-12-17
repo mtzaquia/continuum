@@ -100,7 +100,7 @@ try await posts.mutations.delete(post.id)
 
 Suppose the server normalizes a title from "draft" to "Draft", but the cache fails to save "Draft". The call returns the renamed post. The bucket displays "Draft" and leaves `posts.error` unchanged. The next automatic load fetches the current list and tries to save it. Only a failure of that load appears in `posts.error`.
 
-A store that cancels its own confirmation write follows the same recovery path. Cancelling the mutation task makes the call throw `CancellationError`. For both kinds of endpoint, reset can revoke publication while a running endpoint still delivers its output. [Operation ordering](operation-ordering.md#understand-cancellation)
+A store that cancels its own confirmation write follows the same recovery path. Failed confirmation and rollback writes appear in [Console](diagnostics.md#investigate-a-persistence-error) even in Release. Cancelling the mutation task makes the call throw `CancellationError`. For both kinds of endpoint, reset can revoke publication while a running endpoint still delivers its output. [Operation ordering](operation-ordering.md#understand-cancellation)
 
 ## Choose an optimistic output
 

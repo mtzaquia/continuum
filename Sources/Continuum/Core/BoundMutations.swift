@@ -25,7 +25,7 @@ protocol MutationOwner<Operations>: AnyObject, Sendable {
     associatedtype Operations: MutationSet
 
     func submit<Input, Output>(
-        _ definition: MutationDefinition<Operations, Input, Output>, input: Input
+        _ definition: MutationDefinition<Operations, Input, Output>, input: Input, kind: BucketMutationKind
     ) async throws -> Output
 }
 
@@ -43,8 +43,9 @@ public struct BoundMutations<Operations: MutationSet>: Sendable {
         dynamicMember key: KeyPath<Operations, MutationDefinition<Operations, Input, Output>>
     ) -> BoundMutation<Input, Output> {
         let definition = definitions[keyPath: key]
+        let kind = BucketMutationKind.binding(key)
         return BoundMutation { [owner] input in
-            try await owner.submit(definition, input: input)
+            try await owner.submit(definition, input: input, kind: kind)
         }
     }
 }

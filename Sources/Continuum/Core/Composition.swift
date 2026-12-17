@@ -78,6 +78,7 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     private(set) var underlyingErrors: [any Error] = []
     private var current = Element(value: .unavailable)
     private var activeLoads = 0
+    private let logID = ContinuumLogContext.makeIdentifier()
     @ObservationIgnored private let evaluate: @MainActor (Composition) -> Void
     @ObservationIgnored private let loadSources: [SourceLoad]
     @ObservationIgnored private let observation = ObservationSubscription()
@@ -137,6 +138,7 @@ public final class Composition<Output: Sendable>: AsyncSequence {
                 do {
                     value = .available(try transform(repeat (each states).value.get()))
                 } catch {
+                    continuumDebug(.transformFailed(composition.logID, error))
                     errors.append(error)
                 }
             }
@@ -158,7 +160,9 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     ///   explicit `Input` load closures. A custom ``Source`` passed directly
     ///   to `Input` receives only `load()`, even for `.local`.
     public func load(using policy: CompositionLoadPolicy) async {
-        await load(in: SourceLoadContext(policy: policy))
+        await ContinuumLogContext.withOperation {
+            await load(in: SourceLoadContext(policy: policy))
+        }
     }
 
     /// Loads participating inputs using automatic source selection.
@@ -167,6 +171,7 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     }
 
     func load(in context: SourceLoadContext) async {
+        continuumDebug(.compositionRequested(logID, context.policy))
         activeLoads += 1
         defer { activeLoads -= 1 }
         await withDiscardingTaskGroup { group in
@@ -175,10 +180,13 @@ public final class Composition<Output: Sendable>: AsyncSequence {
             }
         }
         if !observation.change.isCurrent { recompute() }
+        continuumDebug(.compositionFinished(
+            logID, cancelled: Task.isCancelled, available: current.value.isAvailable, errors: underlyingErrors.count
+        ))
     }
 
     private func recompute() {
-        evaluate(self)
+        ContinuumLogContext.withOperation { evaluate(self) }
     }
 
     private func publish(_ update: Element, errors: [any Error], inputs: [InputStatus]) {
@@ -190,6 +198,7 @@ public final class Composition<Output: Sendable>: AsyncSequence {
             || (!current.isIdle && update.isIdle) {
             inputRevision.reset &+= 1
         }
+        continuumDebug(.compositionEvaluated(logID, available: update.value.isAvailable, errors: errors.count))
         previousInputs = inputs
         underlyingErrors = errors
         current = update

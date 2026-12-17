@@ -56,10 +56,28 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
         while let commit { await commit.waitUntilFinished() }
     }
 
+    func restore(_ stored: Availability<Snapshot>, ignoringCancellation: Bool) async throws {
+        do {
+            _ = try await write(.replace(stored), kind: .rollback, ignoringCancellation: ignoringCancellation)
+        } catch {
+            PersistenceFailure.rollback.report(logIdentity, error: error)
+            throw error
+        }
+    }
+
     @discardableResult
-    func persist(
-        _ proposal: PaginatedLocalWrite<Snapshot>,
-        rollback: Bool = false
+    func persist(_ proposal: PaginatedLocalWrite<Snapshot>) async throws -> Availability<Snapshot> {
+        let kind: StorageWrite = switch proposal {
+        case .replace: .replace
+        case .reset: .reset
+        case .initialPage: .initialPage
+        case .nextPage: .nextPage
+        }
+        return try await write(proposal, kind: kind, ignoringCancellation: false)
+    }
+
+    private func write(
+        _ proposal: PaginatedLocalWrite<Snapshot>, kind: StorageWrite, ignoringCancellation: Bool
     ) async throws -> Availability<Snapshot> {
         if !isCommitting { commit = OperationCompletion() }
         writes += 1
@@ -72,12 +90,12 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
         }
         let write = writeStored
         let logIdentity = logIdentity
-        return try await enqueue(ignoringCancellation: rollback) {
-            continuumDebug(.persistenceStarted(logIdentity, destinations: 1))
+        return try await enqueue(ignoringCancellation: ignoringCancellation) {
+            continuumDebug(.persistenceStarted(logIdentity, kind))
             // A successful return means storage changed. Let the owner record
             // that commit before checking cancellation and deciding on rollback.
             let stored = try await write(proposal)
-            continuumDebug(.persistenceCompleted(logIdentity, destinations: 1))
+            continuumDebug(.persistenceCompleted(logIdentity, kind))
             return stored
         }
     }
@@ -86,13 +104,13 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
         let logIdentity = logIdentity
         let read = readStored
         return try await enqueue {
-            continuumDebug(.localSourceStarted(logIdentity, index: 1, total: 1))
+            continuumDebug(.localSourceStarted(logIdentity))
             let snapshot = try await read()
             try Task.checkCancellation()
             if case .available(let snapshot) = snapshot {
-                continuumDebug(.localSourceHit(logIdentity, index: 1, count: snapshotCount(snapshot)))
+                continuumDebug(.localSourceHit(logIdentity, count: snapshotCount(snapshot)))
             } else {
-                continuumDebug(.localSourceMissed(logIdentity, index: 1))
+                continuumDebug(.localSourceMissed(logIdentity))
             }
             return snapshot
         }

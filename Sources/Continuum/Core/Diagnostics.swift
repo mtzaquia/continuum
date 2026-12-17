@@ -49,19 +49,21 @@ nonisolated public enum Continuum {
     ///
     /// The default is ``DebugLogLevel/off``. Set this property during app or
     /// test startup. Reads and writes are safe from any concurrency domain.
-    /// Enabled levels emit unified-log events only in debug builds.
+    /// Enabled levels emit optional events only in debug builds. Failed
+    /// confirmation and rollback writes always emit a unified-log error.
     public static var debug: DebugLogLevel {
         get { debugLock.withLock { $0 } }
         set { debugLock.withLock { $0 = newValue } }
     }
 }
 
-// Count entries in identified arrays and treat all other snapshots as one value.
+// Count entries in arrays and identified arrays and treat all other snapshots as one value.
 private nonisolated protocol CountedSnapshot {
     var count: Int { get }
 }
 
 extension IdentifiedArray: CountedSnapshot {}
+extension Array: CountedSnapshot {}
 
 nonisolated func snapshotCount<Snapshot>(_ snapshot: Snapshot) -> Int {
     (snapshot as? any CountedSnapshot)?.count ?? 1
@@ -87,9 +89,73 @@ nonisolated struct BucketLogIdentity: Equatable, Sendable {
     }
 }
 
-nonisolated enum BucketMutationKind: String, Sendable {
+nonisolated enum BucketMutationKind: Equatable, Sendable {
     case mutate
-    case resetLocal = "reset-local"
+    case named(String)
+    case resetLocal
+
+    var label: String {
+        switch self {
+        case .mutate: "mutate"
+        case .named(let name): name
+        case .resetLocal: "reset-local"
+        }
+    }
+
+    // Swift has no public property-name API. Only accept a simple stored
+    // property spelling. Never print a path, subscript argument or address.
+    static func binding<Root, Value>(_ key: KeyPath<Root, Value>) -> Self {
+        #if DEBUG
+        guard MemoryLayout<Root>.offset(of: key) != nil,
+              let name = String(describing: key).split(separator: ".").last,
+              name.first?.isLetter == true || name.first == "_",
+              name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else { return .mutate }
+        return .named(String(name))
+        #else
+        return .mutate
+        #endif
+    }
+}
+
+nonisolated enum MutationStep: String {
+    case skippedSnapshot = "skipped edit reason=missing-snapshot"
+    case skippedEntry = "skipped edit reason=missing-entry"
+    case noChange = "skipped edit reason=no-change"
+    case optimistic = "published optimistic edit"
+    case acknowledged = "acknowledged optimistic edit"
+    case confirmed = "published confirmation"
+    case reload = "refreshing after endpoint success"
+    case rollback = "restored prior publication"
+}
+
+nonisolated enum StorageWrite: String {
+    case replace, reset, rollback
+    case initialPage = "initial-page"
+    case nextPage = "next-page"
+}
+
+// These failures can leave disk out of sync with the published snapshot.
+// Keep the public, always-on message independent of user-provided names.
+nonisolated enum PersistenceFailure: String {
+    case confirmation = "persist-confirmation"
+    case rollback = "rollback"
+
+    func message(_ bucket: BucketLogIdentity, error: any Error) -> String {
+        var context = "[persistence]"
+        #if DEBUG
+        if let id = ContinuumLogContext.operationID { context += "[\(continuumShortIdentifier(id))]" }
+        #endif
+        context += " ✗ \(rawValue) failed"
+        #if DEBUG
+        context += " instance=\(continuumShortIdentifier(bucket.instanceID))"
+        #endif
+        return "\(context) error=\(continuumErrorName(error))"
+    }
+
+    func report(_ bucket: BucketLogIdentity, error: any Error) {
+        let message = message(bucket, error: error)
+        Logger(subsystem: "eu.lelfe.continuum", category: "persistence").error("\(message, privacy: .public)")
+    }
 }
 
 private nonisolated extension SnapshotFreshness {
@@ -111,11 +177,10 @@ private nonisolated extension SnapshotFreshness {
 nonisolated enum ContinuumLogEvent {
     case bucketConfigured(
         BucketLogIdentity,
-        localSources: Int,
-        writableSources: Int,
+        customStorage: Bool,
         hasRemote: Bool,
         paginated: Bool,
-        invalidationSignals: Int,
+        invalidates: Bool,
         staleAfter: Duration?
     )
     case loadRequested(
@@ -126,9 +191,9 @@ nonisolated enum ContinuumLogEvent {
     case loadReturnedMemory(BucketLogIdentity, count: Int, freshness: SnapshotFreshness)
     case loadRequiresValidation(BucketLogIdentity, freshness: SnapshotFreshness)
     case loadJoined(BucketLogIdentity, activeOperationID: String)
-    case localSourceStarted(BucketLogIdentity, index: Int, total: Int)
-    case localSourceMissed(BucketLogIdentity, index: Int)
-    case localSourceHit(BucketLogIdentity, index: Int, count: Int)
+    case localSourceStarted(BucketLogIdentity)
+    case localSourceMissed(BucketLogIdentity)
+    case localSourceHit(BucketLogIdentity, count: Int)
     case remoteSourceStarted(BucketLogIdentity)
     case cachedSnapshotPublished(BucketLogIdentity, count: Int)
     case loadCompleted(
@@ -164,8 +229,18 @@ nonisolated enum ContinuumLogEvent {
         count: Int,
         established: Bool
     )
-    case persistenceStarted(BucketLogIdentity, destinations: Int)
-    case persistenceCompleted(BucketLogIdentity, destinations: Int)
+    case persistenceStarted(BucketLogIdentity, StorageWrite)
+    case persistenceCompleted(BucketLogIdentity, StorageWrite)
+    case mutationStep(BucketLogIdentity, MutationStep)
+    case localReadSkipped(BucketLogIdentity)
+    case localUnavailable(BucketLogIdentity)
+    case markedStale(BucketLogIdentity)
+    case compositionRequested(String, CompositionLoadPolicy)
+    case compositionFinished(String, cancelled: Bool, available: Bool, errors: Int)
+    case compositionEvaluated(String, available: Bool, errors: Int)
+    case transformFailed(String, any Error)
+    case lookupStarted(String, retry: Bool)
+    case lookupFinished(String, error: (any Error)?)
     case paginationRequested(BucketLogIdentity)
     case paginationWaitingForLoad(
         BucketLogIdentity,
@@ -192,9 +267,20 @@ nonisolated enum ContinuumLogEvent {
              .remoteSourceStarted,
              .remoteMutationStarted,
              .persistenceStarted,
-             .persistenceCompleted:
+             .persistenceCompleted,
+             .mutationStep,
+             .compositionEvaluated,
+             .lookupStarted,
+             .lookupFinished(_, nil):
             .trace
-        case .loadRequested,
+        case .localReadSkipped,
+             .localUnavailable,
+             .markedStale,
+             .compositionRequested,
+             .compositionFinished,
+             .transformFailed,
+             .lookupFinished,
+             .loadRequested,
              .loadReturnedMemory,
              .loadRequiresValidation,
              .loadJoined,
@@ -221,7 +307,11 @@ nonisolated enum ContinuumLogEvent {
         switch self {
         case .bucketConfigured:
             "lifecycle"
-        case .loadRequested,
+        case .compositionRequested, .compositionFinished, .compositionEvaluated, .transformFailed:
+            "composition"
+        case .lookupStarted, .lookupFinished:
+            "relationship"
+        case .localReadSkipped, .localUnavailable, .markedStale, .loadRequested,
              .loadReturnedMemory,
              .loadRequiresValidation,
              .loadJoined,
@@ -236,7 +326,7 @@ nonisolated enum ContinuumLogEvent {
              .operationCancelled,
              .operationFailed:
             "operation"
-        case .mutationRequested,
+        case .mutationStep, .mutationRequested,
              .remoteMutationStarted,
              .mutationCompleted:
             "mutation"
@@ -257,9 +347,20 @@ nonisolated enum ContinuumLogEvent {
 
     var marker: String {
         switch self {
-        case .bucketConfigured:
+        case .mutationStep(_, .skippedSnapshot), .mutationStep(_, .skippedEntry),
+             .mutationStep(_, .noChange), .localReadSkipped, .localUnavailable:
+            "⊘"
+        case .lookupFinished(_, .some(let error)), .transformFailed(_, let error):
+            error is CancellationError ? "•" : "✗"
+        case .compositionFinished(_, let cancelled, let available, let errors):
+            if cancelled { "•" }
+            else if errors > 0 { "✗" }
+            else { available ? "✓" : "⊘" }
+        case .lookupFinished(_, nil):
+            "✓"
+        case .bucketConfigured, .mutationStep, .markedStale, .compositionEvaluated:
             "•"
-        case .loadRequested,
+        case .compositionRequested, .lookupStarted, .loadRequested,
              .localSourceStarted,
              .remoteSourceStarted,
              .mutationRequested,
@@ -295,7 +396,7 @@ nonisolated enum ContinuumLogEvent {
 
     func renderedMessage(operationID: String?) -> String {
         let trace = operationID.map {
-            "[op:\(continuumShortIdentifier($0))]"
+            "[\(continuumShortIdentifier($0))]"
         } ?? ""
         return "[\(category)]\(trace) \(marker) \(body)"
     }
@@ -304,17 +405,16 @@ nonisolated enum ContinuumLogEvent {
         switch self {
         case .bucketConfigured(
             let bucket,
-            let localSources,
-            let writableSources,
+            let customStorage,
             let hasRemote,
             let paginated,
-            let invalidationSignals,
+            let invalidates,
             let staleAfter
         ):
             """
-            configured \(bucket.rendered) local=\(localSources) \
-            writable=\(writableSources) remote=\(hasRemote) \
-            paginated=\(paginated) invalidations=\(invalidationSignals) \
+            configured \(bucket.rendered) local=\(customStorage ? "custom" : "memory") \
+            remote=\(hasRemote) \
+            paginated=\(paginated) invalidation=\(invalidates) \
             stale-after=\(staleAfter.map(continuumSeconds) ?? "unlimited")
             """
         case .loadRequested(let bucket, let policy, let established):
@@ -331,17 +431,18 @@ nonisolated enum ContinuumLogEvent {
             joined active load \(bucket.rendered) \
             active=\(continuumShortIdentifier(activeOperationID))
             """
-        case .localSourceStarted(let bucket, let index, let total):
-            """
-            trying local source \(bucket.rendered) source=\(index)/\(total)
-            """
-        case .localSourceMissed(let bucket, let index):
-            "local source missed \(bucket.rendered) source=\(index)"
-        case .localSourceHit(let bucket, let index, let count):
-            """
-            local source resolved \(bucket.rendered) source=\(index) \
-            count=\(count)
-            """
+        case .localSourceStarted(let bucket):
+            "reading local source \(bucket.rendered)"
+        case .localSourceMissed(let bucket):
+            "local source missed \(bucket.rendered)"
+        case .localSourceHit(let bucket, let count):
+            "local source resolved \(bucket.rendered) count=\(count)"
+        case .localUnavailable(let bucket):
+            "no local snapshot \(bucket.rendered)"
+        case .localReadSkipped(let bucket):
+            "skipped local publication \(bucket.rendered)"
+        case .markedStale(let bucket):
+            "marked stale \(bucket.rendered)"
         case .remoteSourceStarted(let bucket):
             "requesting remote source \(bucket.rendered)"
         case .cachedSnapshotPublished(let bucket, let count):
@@ -378,10 +479,10 @@ nonisolated enum ContinuumLogEvent {
             """
         case .mutationRequested(let bucket, let kind, let queued):
             """
-            requested \(kind.rawValue) \(bucket.rendered) queued=\(queued)
+            requested \(kind.label) \(bucket.rendered) queued=\(queued)
             """
         case .remoteMutationStarted(let bucket, let kind):
-            "requesting remote \(kind.rawValue) \(bucket.rendered)"
+            "requesting remote \(kind.label) \(bucket.rendered)"
         case .mutationCompleted(
             let bucket,
             let kind,
@@ -389,19 +490,40 @@ nonisolated enum ContinuumLogEvent {
             let established
         ):
             """
-            completed \(kind.rawValue) \(bucket.rendered) count=\(count) \
+            completed \(kind.label) \(bucket.rendered) count=\(count) \
             established=\(established)
             """
-        case .persistenceStarted(let bucket, let destinations):
+        case .mutationStep(let bucket, let step):
+            "\(step.rawValue) \(bucket.rendered)"
+        case .persistenceStarted(let bucket, let write):
+            "writing \(write.rawValue) \(bucket.rendered)"
+        case .persistenceCompleted(let bucket, let write):
+            "wrote \(write.rawValue) \(bucket.rendered)"
+        case .compositionRequested(let id, let policy):
+            "requested instance=\(continuumShortIdentifier(id)) policy=\(policy)"
+        case .compositionFinished(let id, let cancelled, let available, let errors):
             """
-            writing local snapshots \(bucket.rendered) \
-            destinations=\(destinations)
+            \(cancelled ? "cancelled" : "finished") load instance=\(continuumShortIdentifier(id)) \
+            available=\(available) errors=\(errors)
             """
-        case .persistenceCompleted(let bucket, let destinations):
+        case .compositionEvaluated(let id, let available, let errors):
+            "evaluated instance=\(continuumShortIdentifier(id)) available=\(available) errors=\(errors)"
+        case .transformFailed(let id, let error):
             """
-            wrote local snapshots \(bucket.rendered) \
-            destinations=\(destinations)
+            transform \(error is CancellationError ? "cancelled" : "failed") \
+            instance=\(continuumShortIdentifier(id)) error=\(continuumErrorName(error))
             """
+        case .lookupStarted(let id, let retry):
+            "resolving lookup=\(continuumShortIdentifier(id)) retry=\(retry)"
+        case .lookupFinished(let id, let error):
+            if let error {
+                """
+                lookup \(error is CancellationError ? "cancelled" : "failed") \
+                lookup=\(continuumShortIdentifier(id)) error=\(continuumErrorName(error))
+                """
+            } else {
+                "resolved lookup=\(continuumShortIdentifier(id))"
+            }
         case .paginationRequested(let bucket):
             "requested next page \(bucket.rendered)"
         case .paginationWaitingForLoad(let bucket, let activeOperationID):

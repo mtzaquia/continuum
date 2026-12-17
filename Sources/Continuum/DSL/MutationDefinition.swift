@@ -160,7 +160,7 @@ public extension MutationDefinition where Operations: RemoteMutationSet {
 
 public extension MutationDefinition where Output == Void {
     /// Completes in queue order without editing the snapshot or calling an endpoint.
-    static var noChange: Self { Self { _, _ in } }
+    static var noChange: Self { Self { execution, _ in execution.step(.noChange) } }
 
     /// Writes a local edit if the snapshot is available. Return `.unavailable` to clear it.
     static func update(

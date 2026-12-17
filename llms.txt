@@ -30,6 +30,7 @@ Check the app’s `Package.resolved` or local package path before suggesting cod
 
 ## Handle operations
 
+- [Diagnose failures](docs/diagnostics.md) in subsystem `eu.lelfe.continuum`. Failed confirmation and rollback writes always use `Logger.error` in category `persistence`, including Release and `.off`. Set `Continuum.debug = .trace` in Debug to correlate bucket, composition and relationship work. Keep user data out of bucket names.
 - `await bucket.load()` reuses fresh data. With no snapshot it tries local storage first. Observe `bucket.error` alongside `bucket.value`. A local read failure ends the attempt. Use `await bucket.load(using: .remote)` to force a remote refresh, including page one when the cache has rows but no cursor. Only a successful full remote load renews freshness.
 - Call [`markStale()`](docs/loading.md#mark-a-bucket-stale) on a remote-backed bucket to require validation on the next automatic load, even with `staleAfter: nil`. It starts no work and preserves the value, error and cursor. Only a successful full remote load started after the latest mark or a successful reset clears it. A caller arriving after the mark waits for an older snapshot fetch before sharing a new one.
 - `try await bucket.loadNext()` throws before the first page, does nothing at the end and preserves the cursor on page failure. Catch failures at the call site. They leave `bucket.error` unchanged. Use `isLoading` for full loads and `pagination.isLoadingNextPage` for later pages.

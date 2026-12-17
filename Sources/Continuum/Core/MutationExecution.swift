@@ -37,6 +37,7 @@ struct MutationExecution<Snapshot: Sendable> {
     let beforeEdit: () async -> Void
     let ownsState: () -> Bool
     let publish: (Publication) async throws -> Void
+    let step: (MutationStep) -> Void
     let remoteStarted: () -> Void
     let reload: () async -> Void
 
@@ -45,8 +46,12 @@ struct MutationExecution<Snapshot: Sendable> {
         try requireOwnership()
         let edit: Edit<Response>?
         switch read() {
-        case .available(let snapshot): edit = try prepare(snapshot)
-        case .unavailable: edit = nil
+        case .available(let snapshot):
+            edit = try prepare(snapshot)
+            if edit == nil { step(.skippedEntry) }
+        case .unavailable:
+            step(.skippedSnapshot)
+            edit = nil
         }
         if let edit {
             try await publish(.optimistic(edit.snapshot))
