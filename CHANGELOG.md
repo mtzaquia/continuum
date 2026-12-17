@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Expose a bucket under another type with [`MappedSource`](docs/composition.md#map-a-source-to-another-type). It keeps the upstream's loading, paging and reset capabilities and holds no second snapshot. Pass `mutations:` to offer named operations in the mapped type.
+- Declare an operation as [`.forward { … }`](docs/remote-mutations.md#forward-to-another-bucket) when another bucket's mutation applies the change. The declaring bucket neither edits nor reloads.
+
 ## 3.0.0-beta.6
 
 Continuum 3.0 lets a screen keep showing cached data during a refresh, submit a named edit and use the server’s response directly.

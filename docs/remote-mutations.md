@@ -82,6 +82,18 @@ Observe `posts.isLoading` for the refresh phase. The endpoint alone does not set
 
 If the refresh or its write fails, the bucket keeps its previous snapshot and cursor and publishes the load failure through `posts.error`. The call still returns the created post. The bucket stays stale even with unlimited cache reuse. The next `await posts.load()` retries the refresh. Repeating the create call could create a second post. A source that throws `CancellationError` follows the normal [silent cancellation rules](operation-ordering.md#understand-cancellation).
 
+### Forward to another bucket
+
+Use `.forward` when another bucket applies the change. The operation runs your closure and returns its output. Continuum neither edits nor reloads the bucket that declares it.
+
+```swift
+create: .forward { draft in
+  Post(try await api.posts.mutations.create(PostBody(draft)))
+}
+```
+
+A [mapped source](composition.md#map-a-source-to-another-type) declares its operations this way. The upstream mutation edits or reloads the snapshot once, and the mapped value follows. With `.remote` here, the upstream would load twice.
+
 ### Confirm an optimistic edit
 
 Use `.update { … } remote: { … }` when you can show the edit immediately. The confirmation decides what stays visible. There is no follow-up load.

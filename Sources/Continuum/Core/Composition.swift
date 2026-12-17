@@ -179,10 +179,15 @@ public final class Composition<Output: Sendable>: AsyncSequence {
                 group.addTask { await context.load(source) }
             }
         }
-        if !observation.change.isCurrent { recompute() }
+        settle()
         continuumDebug(.compositionFinished(
             logID, cancelled: Task.isCancelled, available: current.value.isAvailable, errors: underlyingErrors.count
         ))
+    }
+
+    /// Applies an input change whose observation callback has not run yet.
+    func settle() {
+        if !observation.change.isCurrent { recompute() }
     }
 
     private func recompute() {

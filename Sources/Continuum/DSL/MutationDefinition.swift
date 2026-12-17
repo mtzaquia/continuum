@@ -124,6 +124,22 @@ public extension MutationDefinition where Operations: RemoteMutationSet {
         }
     }
 
+    /// Runs an operation that another source applies, without editing or reloading this one.
+    ///
+    /// Use it when the operation is another bucket's mutation, which already
+    /// edits or reloads the snapshot it owns. A ``MappedSource`` calls its
+    /// upstream's mutations this way. A failure throws to the caller.
+    ///
+    /// - Parameter operation: The call to make with the mutation input, even
+    ///   when the bucket has no published snapshot.
+    static func forward(
+        _ operation: @escaping @MainActor @Sendable (Input) async throws -> Output
+    ) -> Self {
+        Self { execution, input in
+            try await execution.runRemote { try await operation(input) }
+        }
+    }
+
     /// Writes an optimistic snapshot and uses the endpoint confirmation without reloading.
     ///
     /// An unloaded bucket skips the edit but still calls the endpoint and returns

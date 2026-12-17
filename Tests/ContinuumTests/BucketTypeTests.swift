@@ -116,6 +116,21 @@ struct BucketTypeTests {
         #expect(adapted.value == .available(policy == .remoteWhenAvailable ? 2 : 1))
     }
 
+    @Test("A mapped source keeps its upstream's capabilities, also inside a partition")
+    func mappedSourceCapabilities() async throws {
+        let feed = Bucket(remote: .initial { Page(value: [1], next: 2) } next: { Page(value: [$0], next: nil) })
+        let local = Bucket(local: .inMemory(initialValue: .available(1)))
+        let _: any Source<[String]> & RemoteLoading & Paginating & Resetting = MappedSource(feed) { $0.map(String.init) }
+        let _: any Source<String> & LocalLoading & Resetting = MappedSource(local) { String($0) }
+        let _: MappedSource<CustomSource, String, Never> = MappedSource(CustomSource()) { String($0) }
+
+        let byRegion = Partitioned { (region: String) in
+            MappedSource(Bucket(remote: .snapshot { region.count })) { String($0) }
+        }
+        await byRegion["eu"].load()
+        #expect(byRegion["eu"].value == .available("2"))
+    }
+
     @Test("Getting an available nil succeeds, while getting an unavailable value throws")
     func availabilityGet() throws {
         #expect(try Availability.available(1).get() == 1)

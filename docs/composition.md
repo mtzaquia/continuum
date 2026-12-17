@@ -162,3 +162,35 @@ await profile.load(using: .remoteWhenAvailable)
 ```
 
 The closure receives the requested policy. Your implementation decides how to honour it. Use the same adapter everywhere that shares this identity in a composition. Mixing `Input(profiles)` and the adapter under the same ID lets whichever branch loads first decide how to load. To observe without requesting a load, use `Input(profiles, loads: false)`.
+
+## Map a source to another type
+
+Use `MappedSource` when callers need the same data under another type, such as a domain model in place of a transport model. It holds no snapshot. The upstream source keeps the cache, freshness and cursor.
+
+```swift
+let profile: any Source<Profile> & RemoteLoading = MappedSource(api.profile) { Profile($0) }
+let feed: any Source<[Post]> & RemoteLoading & Paginating = MappedSource(api.posts) { $0.map(Post.init) }
+
+await profile.load(using: .remote)
+try await feed.loadNext()
+```
+
+A mapped source offers each capability its upstream has: `LocalLoading` or `RemoteLoading`, `Paginating` and `Resetting`. Every call reaches the upstream. `isLoading` and `pagination` are the upstream's. `error` is the upstream's error unchanged. A throwing transform makes the value unavailable and reports the thrown error. If both fail, `error` is a `CompositionError`.
+
+The transform runs once for each upstream change. Updates made elsewhere arrive asynchronously, as in any composition. A load, page, reset or mutation made through the mapped source publishes its result before the call returns.
+
+A mapped source can be an `Input`. The composition forwards its load policy to the upstream.
+
+To offer mutations in the mapped type, pass a mutation set whose `Snapshot` is the mapped type. [Forward each operation](remote-mutations.md#forward-to-another-bucket) to the upstream's own mutation.
+
+```swift
+let posts = MappedSource(
+  api.posts,
+  mutations: PostMutations(
+    create: .forward { draft in Post(try await api.posts.mutations.create(PostBody(draft))) },
+    delete: .remote { id in try await service.delete(id) }
+  )
+) { $0.map(Post.init) }
+```
+
+The mapped source cannot write the upstream snapshot. It skips the local edit of an optimistic `.update { … } remote: { … }` and still calls its endpoint, as an unloaded bucket does. A `.remote` operation refreshes the upstream after its endpoint succeeds. Calls start immediately. Forwarded operations keep the upstream bucket's order.
