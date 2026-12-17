@@ -1,135 +1,125 @@
 # Mutate a bucket snapshot
 
-Use a typed operation to describe the change. The bucket serializes mutations and runs one plan per operation. Choose `.update` for an optimistic edit, `.remote` to wait for a service response first, or `.noChange` to skip work.
+Give a bucket a set of named operations. Each operation takes one input, runs in the bucket's queue and returns its own output. For example, a create call can return the new post ID even if another operation changes the list before the caller resumes.
 
-## Declare a typed handler
+## Declare the operations
 
-Pass a synchronous, nonthrowing closure to `mutate:` when creating a bucket. Call `bucket.mutate(operation)` to submit a typed operation. When it reaches the front of the queue, the bucket calls the handler once and executes the single `MutationPlan` it returns. Put asynchronous or throwing work in the plan's closures.
+Choose the complete snapshot once. Inside the set, `Mutation<Input, Output>` uses that snapshot. Use `Void` for a missing input or output. Group several arguments into an input type.
 
 ```swift
-enum PostEdit: Sendable {
-  case rename(Post.ID, title: String)
-}
+struct PostMutations: MutationSet {
+  typealias Snapshot = IdentifiedArrayOf<Post>
 
+  struct Rename: Sendable {
+    let id: Post.ID
+    let title: String
+  }
+
+  let create: Mutation<Draft, Post.ID>
+  let rename: Mutation<Rename, Void>
+  let delete: Mutation<Post.ID, Void>
+}
+```
+
+Use stored `let` properties. Avoid adding computed mutation properties in extensions. Swift's dynamic member lookup accepts any accessible key path to a matching mutation, including one the bucket owner never supplied. Ordinary properties and declarations for a different snapshot are excluded.
+
+## Bind the operations to a bucket
+
+Here the server assigns IDs. Creation waits for the response, while renaming and deletion update the screen immediately. The client returns a `Post` from both `create` and `rename`. The draft, post and ID are `Sendable`.
+
+```swift
 let posts = Bucket(
   IdentifiedArrayOf<Post>.self,
-  remote: .snapshot { IdentifiedArrayOf(uniqueElements: try await client.posts()) },
-  mutate: { (edit: PostEdit) in
-    switch edit {
-    case let .rename(id, title):
-      return .update(id: id) { post in
-        post.renamed(to: title)
-      } remote: {
-        .updated(try await client.renamePost(id: id, title: title))
-      }
-    }
-  }
-)
-
-await posts.load()
-if posts[postID].isAvailable {
-  try await posts.mutate(.rename(postID, title: "Draft"))
-}
-```
-
-An optimistic edit uses the published value. With custom storage, Continuum first reads the stored value for rollback. It then publishes the edit and adopts the local write result before calling `remote:`. An edit or storage failure throws before the endpoint starts. Return `.acknowledged` to keep the stored result or `.updated(value)` to publish the confirmed value and attempt a second write. Entry confirmations apply to the stored collection, preserving any changes the store made to other members. For whole-snapshot edits, pass the snapshot's availability to `.updated`.
-
-An indexed edit that assigns a new ID keeps the edited entry's position. If the destination ID already exists, that entry keeps its position and takes the replacement value, and Continuum removes the old ID. The same rules apply to remote-first edits.
-
-## Choose a plan
-
-| Plan | Local input | When the local input is missing |
-| --- | --- | --- |
-| `.update` | Published snapshot | Skip `edit`. Run the paired `remote:` if supplied. |
-| `.update(id:)` | Entry in the published snapshot | Skip `edit`. Run the paired `remote:` if supplied. |
-| `.remote { … } apply: { … }` | Published snapshot or entry after the endpoint returns | Run the endpoint and skip `apply:`. |
-| `.remote { … }` | None | Run the endpoint. |
-| `.noChange` | None | Complete without calling an endpoint, writing, or superseding active reads. |
-
-When an edit is skipped, a supplied `remote:` still throws on failure. A successful response, including `.updated(value)`, is discarded and the plan returns `.completed`.
-
-Endpoint-only actions and skipped edits leave active reads running. If an action changes server data and you need a request that starts after the action, let any earlier snapshot fetch finish before calling `load(using: .remote)`. Otherwise the call can join that fetch. [Overlapping operations](operation-ordering.md#choose-which-work-to-share)
-
-Load a custom source to publish its snapshot before editing it. In-memory seeds publish at construction. Both an empty collection and an available `nil` payload are editable. A whole-snapshot edit returns `.available(snapshot)` to publish a snapshot or `.unavailable` to clear it.
-
-Clearing a snapshot also clears the load error, remote validation time and page cursor. If an optimistic clear rolls back, the bucket restores all three along with the prior snapshot. If the server supplies a replacement, the bucket restores the same metadata alongside the new value. The original [freshness interval](loading.md#refresh-stale-snapshots) keeps running throughout the edit.
-
-## Edit an indexed collection
-
-The edit receives the same snapshot type as the sources, observation and composition inputs. For indexed posts, that type is `IdentifiedArrayOf<Post>`.
-
-```swift
-let favorites = Bucket(
-  IdentifiedArrayOf<Post>.self,
   local: .inMemory(initialValue: .available([])),
-  mutate: { (post: Post) in
-    .update { items in
-      var items = items
-      items.updateOrAppend(post)
-      return .available(items)
+  remote: .snapshot { IdentifiedArrayOf(uniqueElements: try await client.posts()) },
+  mutations: PostMutations(
+    create: .remote(returning: \.id) { draft in
+      try await client.create(draft)
+    } apply: { posts, created in
+      var posts = posts
+      posts.updateOrAppend(created)
+      return .update(.available(posts))
+    },
+    rename: .update(id: \.id) { post, input in
+      post.renamed(to: input.title)
+    } remote: { input in
+      .updated(try await client.rename(id: input.id, title: input.title))
+    },
+    delete: .update { posts, id in
+      var posts = posts
+      posts.remove(id: id)
+      return .available(posts)
+    } remote: { id in
+      try await client.delete(id: id)
+      return .acknowledged
     }
-  }
+  )
 )
-
-try await favorites.mutate(post)
 ```
 
-To remove an entry, call `items.remove(id: postID)` on the editable copy. For a replacement array returned by a service, use `IdentifiedArray(posts, id: \Post.id, uniquingIDsWith: { _, latest in latest })` to keep the last value for each ID. Use `update(id:)` when the edit itself changes an ID.
-
-## Apply a remote response
-
-Use `.remote { … } apply: { … }` to run a service action first and edit the snapshot after it succeeds. For an indexed edit, pass the target ID to `.remote(id:)`.
-
-```swift
-let rename: @MainActor @Sendable (PostEdit) -> MutationPlan<IdentifiedArray<Post.ID, Post>> = { edit in
-  switch edit {
-  case let .rename(id, title):
-    return .remote(id: id) {
-      try await client.renamePost(id: id, title: title)
-    } apply: { _, confirmedPost in
-      .update(confirmedPost)
-    }
-  }
-}
-```
-
-`apply:` runs synchronously after a successful endpoint. It receives the snapshot or entry published at that point and the response. Return `.update(value)` for an indexed entry. For a whole snapshot, return `.update(.available(snapshot))` to store the result or `.update(.unavailable)` to clear it. Use `.noChange` to skip the write. The endpoint can return any response type, including `Void`.
-
-## Annotate a typed bucket
-
-Accept `any Mutating<PostEdit>` when a caller only submits edits. A repository can [combine capabilities](loading.md#combine-capabilities) to expose the same operations on buckets with different storage.
-
-```swift
-typealias Posts = IdentifiedArrayOf<Post>
-
-@MainActor
-protocol FeedRepository {
-  var posts: any Source<Posts> & Mutating<PostEdit> & Paginating & RemoteLoading { get }
-  var drafts: any Source<Posts> & Mutating<PostEdit> { get }
-}
-```
-
-Declare each property with the protocol's exact type or return the bucket from a computed property. For concrete storage, use `Bucket<Snapshot, Operation, Loading>`. A standalone handler returns `MutationPlan<Snapshot>`. For a custom ID, use `IdentifiedArray<ID, Post>` as the snapshot.
-
-Omitting `mutate:` infers `Never` for `Operation`, so callers cannot submit edits. The bucket’s [source configuration](loading.md#configure-sources) independently determines which loading operations it exposes.
-
-## Group changes into one edit
-
-To change several entries together, make all the changes in one `.update` closure and return one collection. For independent changes, submit separate operations. Each operation has its own result and rollback point. A failed operation leaves an earlier acknowledged edit intact.
+Accessing `posts.mutations.create` binds the call to this bucket. You can save that callable and invoke it later. It retains the bucket and joins its current queue when invoked. Each partition has its own queue and snapshot.
 
 ## Handle mutation results
 
-`mutate(_:)` returns `MutationResult`. A successful operation returns `.completed`, including a skipped edit or an endpoint-only action. Continuum publishes confirmed edits before writing them locally. If that write fails while the mutation owns the snapshot, the confirmed value stays visible and the call returns `.completedWithPersistenceFailure(error)`.
+A successful call returns `MutationResult<Output>`, a named tuple with `output` and `persistenceError`. Continuum constructs the tuple. The endpoint just returns its response.
 
 ```swift
-let result = try await posts.mutate(.rename(postID, title: "Draft"))
-if case .completedWithPersistenceFailure(let error) = result {
-  showLocalSaveWarning(error)
+let (id, saveError) = try await posts.mutations.create(draft)
+if let saveError { showLocalSaveWarning(saveError) }
+openPost(id)
+```
+
+You can also read `result.output` or `result.persistenceError` by name. Discard the result when you only need thrown failures.
+
+```swift
+try await posts.mutations.rename(.init(id: id, title: "Draft"))
+let (_, deleteError) = try await posts.mutations.delete(id)
+if let deleteError { showLocalSaveWarning(deleteError) }
+```
+
+| What happened | What the caller receives |
+| --- | --- |
+| The operation succeeded, including a skipped edit | The output and a nil persistence error. |
+| The endpoint succeeded but the confirmed write failed while the operation owned the snapshot | The output and the original storage error. The confirmation stays visible. Repeating the endpoint could duplicate the action. |
+| The edit, initial optimistic write or endpoint failed | The call throws. Continuum rolls back an unconfirmed edit it still owns and attempts to undo any successful optimistic write. |
+| The caller cancelled | The call throws `CancellationError`. An endpoint already running may still have acted. |
+
+A store that cancels its own confirmed write returns that error in `persistenceError`. A reset can revoke publication while a running endpoint still delivers its output. The result describes this call. It does not guarantee that the item is currently in the snapshot. Mutation errors are separate from the bucket's load error.
+
+## Choose when to edit
+
+| Declaration | Behaviour |
+| --- | --- |
+| `.update { snapshot, input in … }` | Publish and persist an optimistic edit. Optionally run `remote:` afterward. The output is `Void`. |
+| `.update(id: \.id)` | Edit the entry selected by the input's ID. Use `\.self` when the input is the ID. |
+| `.remote { … } apply: { … }` | Run the endpoint, then combine its response with the snapshot published at that point. The response is the output. |
+| `.remote(returning: \.id) { … } apply: { … }` | Give the caller just the ID and pass the full response to the edit. |
+| `.remote { … }` | Return the endpoint's output without editing the snapshot. |
+| `.noChange` | Complete a `Void` operation without calling an endpoint, publishing or writing. |
+
+**Missing input.** Load a custom source to publish its value before editing. An in-memory seed is available immediately. An empty collection and an available optional `nil` are editable. A missing snapshot or target entry skips the local edit. A paired endpoint still runs and can throw. A remote-first call still returns its output. An optimistic call ignores any replacement on that path.
+
+**Optimistic edits.** With custom storage, Continuum reads the stored value for rollback, publishes the edit and adopts the local write result before calling `remote:`. Return `.acknowledged` to keep that result or `.updated(value)` to publish a confirmation and attempt a second write. Entry confirmations apply to the stored collection, preserving changes the store made to other entries. For a whole snapshot, pass its availability to `.updated`.
+
+**Remote-first edits.** The synchronous `apply:` closure can return `.noChange` to skip publication and storage. Return `.update(.available(snapshot))` for a whole snapshot. With `.remote(id: \.id)`, return `.update(entry)` to replace the matching entry. Both forms can project an output with `returning:`.
+
+**Indexed edits.** A changed ID keeps the edited entry's position. If the destination ID already exists, that entry keeps its position and takes the replacement value. Continuum removes the old ID. To change several entries together, return a single edited collection. Separate calls have independent results and rollback points.
+
+**Clearing a snapshot.** A whole-snapshot edit can return `.unavailable` to clear the snapshot, load error, validation time and page cursor. A rollback or server replacement restores the prior metadata. Edits do not renew [freshness](loading.md#refresh-stale-snapshots).
+
+Endpoint-only calls and skipped edits leave active reads running. If a refresh must start after the endpoint, let any prior fetch finish before requesting `.remote`. Otherwise the refresh can join that fetch.
+
+## Annotate a typed bucket
+
+Use `any Mutating<PostMutations>` for a caller that only submits edits. [Combine capabilities](loading.md#combine-capabilities) when the caller also needs observation, explicit loading or pagination.
+
+```swift
+@MainActor
+protocol FeedRepository {
+  var posts: any Source<IdentifiedArrayOf<Post>> & Mutating<PostMutations> & Paginating { get }
 }
 ```
 
-For example, if the service accepted the rename and the database write failed, the user still sees the confirmed name. Treat this as a storage problem. Repeating the mutation could submit the action twice. The bucket keeps its snapshot load error separate.
+Omitting `mutations:` infers `Never` for the second argument of `Bucket<Snapshot, Operations, Loading>` and removes the mutation capability. For tests, provide the same set with simple endpoint closures. For example, `create: .remote { _ in 42 }` returns an integer ID without inserting a post. Supply an `apply:` closure when the test also needs to observe a change.
 
-A store that cancels its own write after confirmation reports `.completedWithPersistenceFailure` too. Cancelling the calling task still throws `CancellationError`. [Continuing pagination after a failed write](persistence.md#know-when-writes-happen)
-
-Failures before confirmation throw. While the mutation owns the snapshot, Continuum rolls back unconfirmed edits and attempts to undo any successful optimistic write. Read mutation failures from the call result. [Loading state](loading.md#read-loading-state) · [Operation ordering](operation-ordering.md) · [Persistence](persistence.md)
+See [operation ordering](operation-ordering.md) and [persistence](persistence.md#know-when-writes-happen).

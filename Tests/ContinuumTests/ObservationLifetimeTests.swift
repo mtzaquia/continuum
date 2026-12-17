@@ -16,6 +16,21 @@ struct ObservationLifetimeTests {
         #expect(selected == nil)
     }
 
+    @Test("A bound mutation retains its bucket until the caller releases it")
+    func boundMutationLifetime() async throws {
+        var bucket: Bucket<Int, Replacement<Int>, LoadingKind.Local>? = Bucket(
+            Int.self, local: .inMemory(initialValue: .available(1)), mutations: Replacement()
+        )
+        weak var owner: Bucket<Int, Replacement<Int>, LoadingKind.Local>?
+        owner = bucket
+        var replace = bucket?.mutations.replace
+        bucket = nil
+        try await replace?(2)
+        #expect(owner?.value == .available(2))
+        replace = nil
+        #expect(owner == nil)
+    }
+
     @Test("Concurrent requests create one bucket per key on first access")
     func concurrentPartitionLookup() async {
         var creations: [Int] = []
@@ -61,7 +76,7 @@ struct ObservationLifetimeTests {
         let bucket = Bucket(
             Payload.self,
             local: .inMemory(initialValue: .available(Payload())),
-            mutate: writeValue
+            mutations: ValueEdits()
         )
         let composition = Composition { Input(bucket) } transform: { $0 }
         var iterator = Optional(composed ? composition.makeAsyncIterator() : bucket.makeAsyncIterator())
@@ -71,10 +86,10 @@ struct ObservationLifetimeTests {
         do {
             let value = Payload()
             buffered = value
-            try await bucket.mutate(.available(value))
+            try await bucket.mutations.write(.available(value))
             await composition.load()
         }
-        try await bucket.mutate(.available(Payload()))
+        try await bucket.mutations.write(.available(Payload()))
         await composition.load()
         #expect(buffered != nil)
         iterator = nil
@@ -85,7 +100,7 @@ struct ObservationLifetimeTests {
 
     @Test("A slow consumer retains each result already emitted by observation")
     func slowConsumerBuffersResults() async throws {
-        let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutate: writeValue)
+        let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutations: ValueEdits())
         await bucket.load()
         let (evaluated, acknowledgement) = AsyncStream<Int>.makeStream()
         let composition = Composition { Input(bucket) } transform: { value in
@@ -98,9 +113,9 @@ struct ObservationLifetimeTests {
         }
         var acknowledgements = evaluated.makeAsyncIterator()
         #expect(await acknowledgements.next() == 1)
-        try await bucket.mutate(.available(2))
+        try await bucket.mutations.write(.available(2))
         #expect(await acknowledgements.next() == 2)
-        try await bucket.mutate(.available(3))
+        try await bucket.mutations.write(.available(3))
         #expect(await acknowledgements.next() == 3)
 
         for expected in [2, 3] {

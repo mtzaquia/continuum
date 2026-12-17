@@ -16,16 +16,16 @@ struct LocalSourceTests {
                     return value
                 }
             },
-            mutate: writeValue
+            mutations: ValueEdits()
         )
         await bucket.load()
-        try await bucket.mutate(.available(nil))
+        try await bucket.mutations.write(.available(nil))
         #expect(await store.value == .available(nil))
         try await bucket.reset()
         #expect(!bucket.isLoaded)
         await bucket.load()
         #expect(bucket.value == .available(nil))
-        try await bucket.mutate(.unavailable)
+        try await bucket.mutations.write(.unavailable)
         #expect(await store.value == .unavailable)
         await bucket.load()
         #expect(!bucket.isLoaded)
@@ -47,15 +47,15 @@ struct LocalSourceTests {
                     return value
                 }
             },
-            mutate: { (value: Int) in
-                .update { _ in .available(value) } remote: {
+            mutations: TestEdits<_, Int>(
+                edit: .update { _, value in .available(value) } remote: { _ in
                     await endpoint.wait()
                     return .acknowledged
                 }
-            }
+            )
         )
         await bucket.load()
-        let edit = Task { try await bucket.mutate(2) }
+        let edit = Task { try await bucket.mutations.edit(2) }
         await endpoint.started()
         #expect(await store.value == 2)
         try await bucket.reset()
@@ -148,12 +148,12 @@ struct LocalSourceTests {
                 return .available(stored)
             },
             remote: .initial { Page(value: [1], next: 3) } next: { Page(value: [$0], next: nil) },
-            mutate: { (items: [Int]) in
-                .remote { items } apply: { _, response in .update(.available(response)) }
-            }
+            mutations: RemoteEdits<_, [Int], [Int]>(
+                edit: .remote { items in items } apply: { _, response in .update(.available(response)) }
+            )
         )
         await bucket.load()
-        guard case .completedWithPersistenceFailure = try await bucket.mutate([2, 1]) else {
+        guard try await bucket.mutations.edit([2, 1]).persistenceError != nil else {
             Issue.record("Expected the confirmation to remain in memory")
             return
         }
@@ -210,12 +210,12 @@ struct LocalSourceTests {
                 return Availability(fixture: stored)
             },
             remote: .initial { Page(value: 1, next: 2) } next: { Page(value: $0, next: nil) },
-            mutate: { (value: Int) in .update { _ in .available(value) } }
+            mutations: Replacement<Int>()
         )
         await bucket.load(using: .remote)
         try await bucket.loadNext()
         #expect(bucket.value == .available(2))
-        try await bucket.mutate(3)
+        try await bucket.mutations.replace(3)
         #expect(bucket.value == .available(3))
         await bucket.load(using: .remote)
         #expect(bucket.value == .available(1))
@@ -318,8 +318,8 @@ struct LocalSourceTests {
                 await store.write(try stored.get())
                 return stored
             },
-            mutate: { (delta: Int) in
-                .update { .available($0 + delta) } remote: {
+            mutations: TestEdits<_, Int>(
+                edit: .update { current, delta in .available(current + delta) } remote: { delta in
                     if delta > 0 {
                         #expect(await store.value == 10)
                         return .acknowledged
@@ -327,12 +327,12 @@ struct LocalSourceTests {
                     #expect(await store.value == 9)
                     return .updated(.available(15))
                 }
-            }
+            )
         )
         await bucket.load()
-        try await bucket.mutate(11)
+        try await bucket.mutations.edit(11)
         #expect(bucket.value == .available(10))
-        try await bucket.mutate(-1)
+        try await bucket.mutations.edit(-1)
         #expect(bucket.value == .available(10))
         #expect(await store.value == 10)
     }
@@ -349,10 +349,10 @@ struct LocalSourceTests {
         let bucket = Bucket(
             Record.self,
             local: .read { .available(Record(1)) } write: { _ in .available(stored) },
-            mutate: { (value: Record) in .update { _ in .available(value) } }
+            mutations: Replacement<Record>()
         )
         await bucket.load()
-        try await bucket.mutate(Record(2))
+        try await bucket.mutations.replace(Record(2))
         #expect(try bucket.value.get() === stored)
     }
 
@@ -370,17 +370,17 @@ struct LocalSourceTests {
                 await store.write(result)
                 return .available(result)
             },
-            mutate: { (entry: Entry) in
-                .update(id: entry.id) { _ in
+            mutations: TestEdits<_, Entry>(
+                edit: .update(id: \.id) { _, entry in
                     entry
-                } remote: {
+                } remote: { _ in
                     #expect(await store.value?.map(\.id) == [1])
                     return .updated(Entry(id: 1, name: "confirmed"))
                 }
-            }
+            )
         )
         await bucket.load()
-        try await bucket.mutate(Entry(id: 1, name: "pending"))
+        try await bucket.mutations.edit(Entry(id: 1, name: "pending"))
         #expect(try bucket.value.get().map(\.name) == ["confirmed"])
         #expect(await store.value?.map(\.name) == ["confirmed"])
     }
@@ -410,13 +410,13 @@ struct LocalSourceTests {
 
     @Test("An omitted local source stores writes and clears on reset")
     func defaultInMemory() async throws {
-        let bucket = Bucket(Int.self, remote: .snapshot { 3 }, mutate: writeValue)
+        let bucket = Bucket(Int.self, remote: .snapshot { 3 }, mutations: ValueEdits())
         await bucket.load(using: .local)
         #expect(bucket.value == .unavailable)
         #expect(bucket.error == nil)
         await bucket.load()
         #expect(bucket.value == .available(3))
-        try await bucket.mutate(.available(4))
+        try await bucket.mutations.write(.available(4))
         await bucket.load(using: .local)
         #expect(bucket.value == .available(4))
         try await bucket.reset()
@@ -485,22 +485,22 @@ struct LocalSourceTests {
         let bucket = Bucket(
             Int?.self,
             local: LocalSource.availabilityFixture { .available(1) },
-            mutate: { (replacement: Int?) in
-                .update { value in
+            mutations: TestEdits<_, Int?>(
+                edit: .update { value, replacement in
                     if replacement != nil { #expect(value == nil) }
                     return .available(replacement)
                 }
-            }
+            )
         )
         await bucket.load()
         #expect(bucket.value == .available(1))
-        try await bucket.mutate(nil)
+        try await bucket.mutations.edit(nil)
         #expect(bucket.value == .available(nil))
 
         await bucket.load()
         #expect(bucket.value == .available(nil))
         #expect(bucket.isLoaded)
-        try await bucket.mutate(2)
+        try await bucket.mutations.edit(2)
         #expect(bucket.value == .available(2))
 
         try await bucket.reset()
@@ -541,11 +541,11 @@ struct LocalSourceTests {
             Bucket(
                 Int.self,
                 local: source,
-                mutate: writeValue
+                mutations: ValueEdits()
             )
         }
         #expect(buckets["first"].value == .available(1))
-        try await buckets["first"].mutate(.available(9))
+        try await buckets["first"].mutations.write(.available(9))
         await buckets["first"].load()
         #expect(buckets["first"].value == .available(9))
         #expect(buckets["second"].value == .available(1))
@@ -591,28 +591,28 @@ struct LocalSourceTests {
         let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await store.value } write: { await store.write($0) },
-            mutate: { (delta: Int) in
-                .update { current in
+            mutations: TestEdits<_, Int>(
+                edit: .update { current, delta in
                     edits += 1
                     return .available(current + delta)
                 }
-            }
+            )
         )
 
-        try await bucket.mutate(2)
+        try await bucket.mutations.edit(2)
         #expect(edits == 0)
         #expect(!bucket.isLoaded)
         #expect(await store.value == 7)
 
         await bucket.load()
         #expect(bucket.value == .available(7))
-        try await bucket.mutate(2)
+        try await bucket.mutations.edit(2)
         #expect(edits == 1)
         #expect(bucket.value == .available(9))
         #expect(await store.value == 9)
 
         try await bucket.reset()
-        try await bucket.mutate(2)
+        try await bucket.mutations.edit(2)
         #expect(edits == 1)
         #expect(!bucket.isLoaded)
         #expect(await store.value == nil)
@@ -908,17 +908,17 @@ struct LocalSourceTests {
         let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await store.value } write: { await store.write($0) },
-            mutate: { (value: Int) in
-                .update { _ in .available(value) } remote: {
+            mutations: TestEdits<_, Int>(
+                edit: .update { _, value in .available(value) } remote: { _ in
                     throw Failure.rejected
                 }
-            }
+            )
         )
         await bucket.load()
         #expect(bucket.value == .available(1))
         await store.write(2)
         await #expect(throws: Failure.rejected) {
-            try await bucket.mutate(3)
+            try await bucket.mutations.edit(3)
         }
         #expect(bucket.value == .available(1))
         #expect(await store.value == 2)

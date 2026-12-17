@@ -479,7 +479,7 @@ struct CompositionTests {
             )
         }
         let partition = bucket["selected"]
-        let sibling = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutate: writeValue)
+        let sibling = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutations: ValueEdits())
         await partition.load()
         await sibling.load()
         let composition = Composition {
@@ -497,7 +497,7 @@ struct CompositionTests {
         #expect(composition.value == .available(11))
         #expect(success(try await firstUpdate(composition)) == 11)
 
-        try await sibling.mutate(.available(2))
+        try await sibling.mutations.write(.available(2))
         // Pending recomputations can repeat the retained success.
         while let update = await current.next() {
             guard let value = success(update) else {
@@ -608,7 +608,7 @@ struct CompositionTests {
 
     @Test("Optional-valued snapshots flatten only when the dependency is optional")
     func flattenedOptional() async throws {
-        let bucket = Bucket(Int?.self, local: LocalSource.availabilityFixture { .available(nil) }, mutate: writeValue)
+        let bucket = Bucket(Int?.self, local: LocalSource.availabilityFixture { .available(nil) }, mutations: ValueEdits())
         let descriptor = Input(bucket).optional()
         // Infer the overload first, then verify its exact type without context.
         let _: Input<Int?> = descriptor
@@ -623,7 +623,7 @@ struct CompositionTests {
         #expect(success(await iterator.next()) == -1)
         await bucket.load()
         #expect(success(await iterator.next()) == -1)
-        try await bucket.mutate(.available(Optional.some(7)))
+        try await bucket.mutations.write(.available(Optional.some(7)))
         #expect(success(await iterator.next()) == 7)
         try await bucket.reset()
         #expect(success(await iterator.next()) == -1)
@@ -1052,7 +1052,7 @@ struct CompositionTests {
             Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: .snapshot { throw TestError.failed },
-            mutate: writeValue
+            mutations: ValueEdits()
         )
         await bucket.load()
         var iterator = bucket.makeAsyncIterator()
@@ -1077,7 +1077,7 @@ struct CompositionTests {
         #expect(bucket.value == .available(1))
         #expect(bucket.error is TestError)
         #expect(success(try await firstUpdate(bucket)) == 1)
-        try await bucket.mutate(.available(2))
+        try await bucket.mutations.write(.available(2))
         #expect(success(await iterator.next()) == 2)
         #expect(bucket.value == .available(2))
         #expect(bucket.error is TestError)
@@ -1091,7 +1091,7 @@ struct CompositionTests {
             Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: .snapshot { throw TestError.failed },
-            mutate: writeValue
+            mutations: ValueEdits()
         )
         var transforms = 0
         let composition = Composition { Input(bucket) } transform: {
@@ -1106,13 +1106,13 @@ struct CompositionTests {
         #expect((failedRefresh?.error as? CompositionError)?.errors.count == 1)
         #expect((composition.error as? CompositionError)?.errors.first is TestError)
         #expect(transforms == 2)
-        try await bucket.mutate(.available(2))
+        try await bucket.mutations.write(.available(2))
         #expect(success(await updates.next()) == 4)
     }
 
     @Test("Direct bucket subscribers cancel independently")
     func directSubscribers() async throws {
-        let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutate: writeValue)
+        let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutations: ValueEdits())
         await bucket.load()
         var other = bucket.makeAsyncIterator()
         #expect(success(await other.next()) == 1)
@@ -1127,7 +1127,7 @@ struct CompositionTests {
         _ = await starts.next()
         consumer.cancel()
         #expect(await consumer.value == nil)
-        try await bucket.mutate(.available(2))
+        try await bucket.mutations.write(.available(2))
         #expect(success(await other.next()) == 2)
     }
 

@@ -156,9 +156,9 @@ struct FreshnessTests {
         #expect(local.value == .available(7))
         await local.load()
         #expect(local.value == .available(7))
-        let memory = Bucket(Int.self, local: LocalSource.testStore { 0 }, mutate: writeValue)
+        let memory = Bucket(Int.self, local: LocalSource.testStore { 0 }, mutations: ValueEdits())
         await memory.load()
-        try await memory.mutate(.available(9))
+        try await memory.mutations.write(.available(9))
         await memory.load()
         #expect(memory.value == .available(9))
     }
@@ -383,19 +383,19 @@ struct FreshnessTests {
     func partialUpdates() async throws {
         let time = TestTime()
         let service = Service()
-        let bucket: Bucket<IdentifiedArray<Int, Int>, ItemEdit<Int, Int>, LoadingKind.RemotePaginated> = Bucket(
+        let bucket: Bucket<IdentifiedArray<Int, Int>, ItemEdits<Int, Int>, LoadingKind.RemotePaginated> = Bucket(
             IdentifiedArray<Int, Int>.self,
             remote: .initial(staleAfter: .seconds(10)) {
                 Page(value: indexedInts([try await service.load()]), next: 1)
             } next: { (_: Int) in Page(value: indexedInts([2]), next: Optional<Int>.none) },
-            mutate: editItems
+            mutations: ItemEdits()
         )
         bucket.now = { time.instant }
         await bucket.load()
         time.advance(by: .seconds(2))
-        try await bucket.mutate(.put(3))
+        try await bucket.mutations.put(3)
         time.advance(by: .seconds(2))
-        try await bucket.mutate(.delete(3))
+        try await bucket.mutations.delete(3)
         time.advance(by: .seconds(4))
         try await bucket.loadNext()
         #expect(bucket.value == .available(indexedInts([1, 2])))
@@ -435,14 +435,14 @@ struct FreshnessTests {
             remote: .initial(staleAfter: .seconds(10)) {
                 Page(value: [try await service.load()], next: 7)
             } next: { Page(value: [$0], next: nil) },
-            mutate: { (replacement: [Int]) in
-                .update { _ in .unavailable } remote: { .updated(.available(replacement)) }
-            }
+            mutations: TestEdits<_, [Int]>(
+                edit: .update { _, replacement in .unavailable } remote: { replacement in .updated(.available(replacement)) }
+            )
         )
         bucket.now = { time.instant }
         await bucket.load()
         time.advance(by: .seconds(6))
-        try await bucket.mutate([42])
+        try await bucket.mutations.edit([42])
 
         await bucket.load()
         #expect(service.calls == 1)
@@ -504,17 +504,17 @@ struct FreshnessTests {
         let service = Service()
         let bucket = Bucket(
             Int.self, remote: .snapshot(staleAfter: .seconds(10)) { try await service.load() },
-            mutate: { (value: Int) in
-                .update { _ in .available(value) } remote: {
+            mutations: TestEdits<_, Int>(
+                edit: .update { _, value in .available(value) } remote: { _ in
                     .updated(.available(try await gate.load()))
                 }
-            }
+            )
         )
         bucket.now = { time.instant }
         await bucket.load()
         time.advance(by: .seconds(10))
         let mutation = Task {
-            try await bucket.mutate(7)
+            try await bucket.mutations.edit(7)
         }
         await until { gate.pending != nil }
         let cached = Task { await bucket.load() }

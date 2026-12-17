@@ -6,17 +6,17 @@
 
 Check the app’s `Package.resolved` or local package path before suggesting code.
 
-- This file describes [3.0.0-beta.5](CHANGELOG.md#300-beta5). Pin `3.0.0-beta.5` exactly for the sendable protocols and `Resetting`.
+- This file describes the [unreleased checkout](CHANGELOG.md#unreleased). Named mutations are new here. For [3.0.0-beta.5](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.5/llms.txt), use its `mutate:` handler and `bucket.mutate(edit)`.
 - [Beta.4](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/llms.txt) requires the concrete bucket for reset and does not guarantee sendable capability values. [Migrate from beta.4](docs/migrating-from-beta-4.md), including apps that still see `PaginatedSource`.
 - Bucket loads throw in [beta.3](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme). See [beta.3 to beta.4](docs/migrating-from-beta-3.md). For [2.1.0](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme), use the examples at that tag.
 
 ## Build a feature
 
 - Retain one `Bucket` per shared snapshot. Use `Partitioned { key in … }` to build a fresh bucket per key. Access it as `partitions[key]`. Include the key in any persistent storage address.
-- Accept `any Source<Profile>` to display and load a bucket or composition. [Combine capabilities](docs/loading.md#combine-capabilities) with `&` or accept them alone. `LocalLoading` is for local-only buckets. `RemoteLoading` accepts all three policies, including `.local`. `Paginating` adds forward paging, `Mutating<Operation>` accepts typed edits and `Resetting` lets a caller reset the bucket.
+- Accept `any Source<Profile>` to display and load a bucket or composition. [Combine capabilities](docs/loading.md#combine-capabilities) with `&` or accept them alone. `LocalLoading` is for local-only buckets. `RemoteLoading` accepts all three policies, including `.local`. `Paginating` adds forward paging, `Mutating<PostMutations>` exposes named edits and `Resetting` lets a caller reset the bucket.
 - All six protocols require `Sendable`. Access state on the main actor. For [concurrent refreshes](docs/loading.md#refresh-sources-concurrently), read capabilities from a non-sendable repository before starting `async let` work.
 - For a [partition](docs/partitioning.md#annotate-a-partition), declare the factory result up front, e.g. `Partitioned<Int, any Source<Posts> & Paginating>`, or expose a per-key accessor over concrete storage.
-- Let Swift infer `Bucket<Snapshot, Operation, Loading>`. Omitting `mutate:` infers `Never`. [LoadingKind](docs/loading.md#annotate-a-bucket) determines which policies and paging methods compile.
+- Let Swift infer `Bucket<Snapshot, Operations, Loading>`. Omitting `mutations:` infers `Never` and removes the mutation capability. [LoadingKind](docs/loading.md#annotate-a-bucket) determines which policies and paging methods compile.
 - Use `[Post]` to preserve duplicates or `IdentifiedArrayOf<Post>` for unique IDs. Keep the ID key path consistent across replacements. `posts[id]` reads the published item without fetching.
 - A failed refresh can leave data available. Only `.unavailable` means no snapshot. `.available(nil)` and `.available([])` are loaded. Iteration emits `Update(value:error:)` without starting a load. Use `for await` on concrete types and `for try await` on source existentials.
 
@@ -32,7 +32,9 @@ Check the app’s `Package.resolved` or local package path before suggesting cod
 - `await bucket.load()` reuses fresh data. With no snapshot it tries local storage first. Observe `bucket.error` alongside `bucket.value`. A local read failure ends the attempt. Use `await bucket.load(using: .remote)` to force a remote refresh, including page one when the cache has rows but no cursor. Only a successful full remote load renews freshness.
 - `try await bucket.loadNext()` throws before the first page, does nothing at the end and preserves the cursor on page failure. Catch failures at the call site. They leave `bucket.error` unchanged. Use `isLoading` for full loads and `pagination.isLoadingNextPage` for later pages.
 - A cancelled caller stops waiting. Shared work can still publish. Snapshot loads return normally. Page callers receive `CancellationError`. Check `Task.isCancelled` before follow-up work.
-- Supply a synchronous `mutate:` handler returning one `MutationPlan` per operation. Missing input skips the edit but a paired endpoint can still run. Catch errors from `try await bucket.mutate(edit)`. A `.completedWithPersistenceFailure` result means the edit was confirmed. Retrying the endpoint could repeat the action.
+- Pass `mutations: PostMutations(...)` to a bucket. Declare a `MutationSet` with a matching `Snapshot` and stored `let` properties of type `Mutation<Input, Output>`. Avoid computed mutations in extensions. Lookup accepts matching key paths regardless of origin.
+- Use `.update` for an optimistic edit with `Void` output. Use `.remote(returning: \.id) { … } apply: { … }` to return an ID and apply the full response. Missing input skips the local edit. A paired endpoint still runs.
+- `let (id, saveError) = try await posts.mutations.create(draft)` returns a named tuple (`output`, `persistenceError`). Endpoints return plain values. Catch thrown failures. A non-nil save error means the endpoint succeeded. Retrying it could repeat the action.
 - `try await bucket.reset()` clears the snapshot, error, freshness and cursor. A custom store receives `.reset`. A failed reset can restore the prior snapshot. Awaiting a queued operation on the same bucket inside its own source or mutation closure can deadlock.
 - Declare dependencies with `Input`. A composition runs its transform when all required values are available, including on error-only changes. Keep transforms pure. A direct custom `Source` input receives plain `load()` even for `.local` or `.remoteWhenAvailable`. [Use `Input(id:update:load:)`](docs/composition.md#forward-a-policy-to-a-custom-source) to forward the policy. `Input(root).resolving` caches lookups per input. The root drives updates. A resolver can call the network even under `.local`.
 
@@ -40,5 +42,5 @@ Check the app’s `Package.resolved` or local package path before suggesting cod
 
 - [Quick start and failure handling](README.md#five-minute-start) · [Policies and identity](docs/loading.md) · [Public source protocols](Sources/Continuum/Core/Update.swift)
 - [Choose a page provider](docs/pagination.md) · [Permitted source combinations](Sources/Continuum/Core/Bucket+Construction.swift) · [Storage requests](Sources/Continuum/DSL/LocalSource.swift)
-- [Atomic persistence](docs/persistence.md) · [Mutation plans](docs/remote-mutations.md) · [Ordering and cancellation](docs/operation-ordering.md) · [Ordering tests](Tests/ContinuumTests/OperationOrderingTests.swift)
+- [Atomic persistence](docs/persistence.md) · [Named mutations](docs/remote-mutations.md) · [Declarations](Sources/Continuum/DSL/MutationDefinition.swift) · [Bound calls](Sources/Continuum/Core/BoundMutations.swift) · [Ordering and cancellation](docs/operation-ordering.md) · [Ordering tests](Tests/ContinuumTests/OperationOrderingTests.swift)
 - [Composition and external inputs](docs/composition.md) · [Subscription lifetime](docs/resource-lifetime.md) · [Sample repository](SampleApp/SampleApp/DemoCatalog.swift)

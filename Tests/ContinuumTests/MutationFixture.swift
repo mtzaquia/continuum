@@ -1,21 +1,37 @@
 import Continuum
 
-func writeValue<Value: Sendable>(_ value: Availability<Value>) -> MutationPlan<Value> {
-    .update { _ in value }
+struct TestEdits<Snapshot: Sendable, Input: Sendable>: MutationSet {
+    let edit: Mutation<Input, Void>
 }
 
-enum ItemEdit<ID: Hashable & Sendable, Item: Sendable>: Sendable {
-    case put(Item)
-    case delete(ID)
+struct RemoteEdits<Snapshot: Sendable, Input: Sendable, Output: Sendable>: MutationSet {
+    let edit: Mutation<Input, Output>
 }
 
-func editItems<ID, Item>(_ edit: ItemEdit<ID, Item>) -> MutationPlan<IdentifiedArray<ID, Item>> {
-    .update { items in
+struct SaveAndRemove<Snapshot: Sendable>: MutationSet {
+    let save: Mutation<Void, Void>
+    let remove: Mutation<Void, Void>
+}
+
+struct ValueEdits<Snapshot: Sendable>: MutationSet {
+    let write: Mutation<Availability<Snapshot>, Void> = .update { _, value in value }
+}
+
+struct Replacement<Snapshot: Sendable>: MutationSet {
+    let replace: Mutation<Snapshot, Void> = .update { _, value in .available(value) }
+}
+
+struct ItemEdits<ID: Hashable & Sendable, Item: Sendable>: MutationSet {
+    typealias Snapshot = IdentifiedArray<ID, Item>
+
+    let put: Mutation<Item, Void> = .update { items, item in
         var items = items
-        switch edit {
-        case .put(let item): items.updateOrAppend(item)
-        case .delete(let id): items.remove(id: id)
-        }
+        items.updateOrAppend(item)
+        return .available(items)
+    }
+    let delete: Mutation<ID, Void> = .update { items, id in
+        var items = items
+        items.remove(id: id)
         return .available(items)
     }
 }

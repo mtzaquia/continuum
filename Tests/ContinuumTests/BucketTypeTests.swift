@@ -12,7 +12,7 @@ struct BucketTypeTests {
         requireSendable((any LocalLoading).self)
         requireSendable((any RemoteLoading).self)
         requireSendable((any Paginating).self)
-        requireSendable((any Mutating<OptionOperation>).self)
+        requireSendable((any Mutating<OptionMutations>).self)
         requireSendable((any Resetting).self)
     }
 
@@ -41,9 +41,9 @@ struct BucketTypeTests {
             } next: { id in
                 Page(value: [Card(id: id, code: "b")], next: nil)
             },
-            mutate: { (cards: Cards) in .update { _ in .available(cards) } }
+            mutations: Replacement<Cards>()
         )
-        let pages: any Source<Cards> & Paginating & Mutating<Cards> & RemoteLoading = bucket
+        let pages: any Source<Cards> & Paginating & Mutating<Replacement<Cards>> & RemoteLoading = bucket
         let child = Composition { Input(pages) } transform: { $0 }
         let sources: [any Source<Cards>] = [pages, child]
         for source in sources {
@@ -60,7 +60,7 @@ struct BucketTypeTests {
         try await pages.loadNext()
         #expect(!pages.pagination.hasNextPage)
         #expect(pages[2].map(\.code) == .available("b"))
-        try await pages.mutate([Card(id: 3, code: "c")])
+        try await pages.mutations.replace([Card(id: 3, code: "c")])
         #expect(pages[3].map(\.code) == .available("c"))
         await pages.load(using: .remote)
         #expect(try pages.value.get().ids == [1])
@@ -69,20 +69,16 @@ struct BucketTypeTests {
 
     @Test("Partitions expose only the requested capabilities and share one bucket per key")
     func partitionCapabilities() async throws {
-        typealias Options = any Source<Bool> & RemoteLoading & Mutating<OptionOperation> & Resetting
+        typealias Options = any Source<Bool> & RemoteLoading & Mutating<OptionMutations> & Resetting
         let options = Partitioned<String, Options> { _ in
-            Bucket(remote: .snapshot { false }, mutate: { (edit: OptionOperation) in
-                switch edit {
-                case .set(let flag): .update { _ in .available(flag) }
-                }
-            })
+            Bucket(remote: .snapshot { false }, mutations: OptionMutations())
         }
 
         let loader: any RemoteLoading = options["A"]
-        let editor: any Mutating<OptionOperation> = options["A"]
+        let editor: any Mutating<OptionMutations> = options["A"]
         await loader.load(using: .remote)
         #expect(options["A"].value == .available(false))
-        try await editor.mutate(.set(true))
+        try await editor.mutations.set(true)
         await loader.load(using: .local)
         #expect(options["A"].value == .available(true))
         #expect(options["B"].value == .unavailable)
@@ -158,7 +154,7 @@ struct BucketTypeTests {
         #expect(!value.pagination.hasNextPage)
     }
 
-    @Test("Paginated buckets infer a custom index with and without a mutation handler")
+    @Test("Paginated buckets infer a custom index with and without mutations")
     func paginatedConstruction() async throws {
         let source = RemoteSource.initial {
             Page(value: IdentifiedArray(uniqueElements: [Item(code: "a")], id: \.code), next: "b")
@@ -166,15 +162,16 @@ struct BucketTypeTests {
             Page(value: IdentifiedArray(uniqueElements: [Item(code: cursor)], id: \.code), next: nil)
         }
         let readOnly = Bucket(remote: source)
-        let editable = Bucket(remote: source, mutate: { (code: String) in
-            .update(id: "a") { _ in Item(code: code) }
-        })
+        typealias Edits = TestEdits<IdentifiedArray<String, Item>, String>
+        let editable = Bucket(remote: source, mutations: Edits(
+            edit: .update(id: \.self) { _, _ in Item(code: "edited") }
+        ))
         let _: Bucket<IdentifiedArray<String, Item>, Never, LoadingKind.RemotePaginated> = readOnly
-        let _: Bucket<IdentifiedArray<String, Item>, String, LoadingKind.RemotePaginated> = editable
+        let _: Bucket<IdentifiedArray<String, Item>, Edits, LoadingKind.RemotePaginated> = editable
 
         await readOnly.load()
         await editable.load()
-        try await editable.mutate("edited")
+        try await editable.mutations.edit("a")
         try await readOnly.loadNext()
         try await editable.loadNext()
         #expect(try readOnly.value.get().ids == ["a", "b"])
@@ -184,22 +181,19 @@ struct BucketTypeTests {
     @Test("Sources choose independent indexes and support typed mutation on a custom ID")
     func sharedSource() async throws {
         let cards = [Card(id: 1, code: "a"), Card(id: 2, code: "b")]
-        let plan: MutationPlan<IdentifiedArray<String, Card>> = .update(id: "a") { card in
-            Card(id: card.id, code: "c")
-        }
-        let handler: @MainActor @Sendable (String) -> MutationPlan<IdentifiedArray<String, Card>> = { code in
-            code == "a" ? plan : .noChange
-        }
+        let edits = TestEdits<IdentifiedArray<String, Card>, String>(
+            edit: .update(id: \.self) { card, _ in Card(id: card.id, code: "c") }
+        )
         let byCode = Bucket(
             IdentifiedArray<String, Card>.self,
             remote: .snapshot { IdentifiedArray(uniqueElements: cards, id: \.code) },
-            mutate: handler
+            mutations: edits
         )
         let byID = Bucket(remote: .snapshot { IdentifiedArrayOf<Card>(uniqueElements: cards) })
         await byCode.load()
         await byID.load()
         #expect(try byCode["a"].get().id == 1)
-        try await byCode.mutate("a")
+        try await byCode.mutations.edit("a")
         #expect(try byCode.value.get().ids == ["c", "b"])
         #expect(byID[1].map(\.code) == .available("a"))
         #expect(try byCode["c"].get().id == 1)
@@ -214,9 +208,9 @@ struct BucketTypeTests {
         let bucket = Bucket(
             IdentifiedArrayOf<Card>.self,
             local: .inMemory(initialValue: .available([])),
-            mutate: { (cards: IdentifiedArrayOf<Card>) in .update { _ in .available(cards) } }
+            mutations: Replacement<IdentifiedArrayOf<Card>>()
         )
-        try await bucket.mutate(replacement)
+        try await bucket.mutations.replace(replacement)
         #expect(try bucket.value.get().ids == [1, 2])
         #expect(try bucket[1].get().code == "a")
         #expect(try bucket[2].get().code == "bb")
@@ -277,15 +271,15 @@ struct BucketTypeTests {
         let gate = OperationGate<Void>()
         let bucket = Bucket(
             IdentifiedArrayOf<Card>.self, local: .inMemory(initialValue: .available([Card(id: 1, code: "a")])),
-            mutate: { (replacement: Card) in
-                .update(id: 1) { _ in replacement } remote: {
+            mutations: TestEdits<IdentifiedArrayOf<Card>, Int>(
+                edit: .update(id: \.self) { _, _ in Card(id: 2, code: "b") } remote: { _ in
                     await gate.wait()
                     throw Failure.rejected
                 }
-            }
+            )
         )
         #expect(bucket[1].isAvailable)
-        let edit = Task { try await bucket.mutate(Card(id: 2, code: "b")) }
+        let edit = Task { try await bucket.mutations.edit(1) }
         await gate.started()
         #expect(!bucket[1].isAvailable)
         #expect(bucket[2].isAvailable)
@@ -315,9 +309,9 @@ struct BucketTypeTests {
     @Test("Typed buckets preserve operations in repository requirements and partitions")
     func mutableRepositorySnapshots() async throws {
         let repository: any MutableBucketRepository = MutableTestRepository()
-        let indexed: Partitioned<String, Bucket<IdentifiedArrayOf<Card>, CardOperation, LoadingKind.Remote>> =
+        let indexed: Partitioned<String, Bucket<IdentifiedArrayOf<Card>, CardMutations, LoadingKind.Remote>> =
             repository.cardsByRegion
-        let cards: Bucket<IdentifiedArrayOf<Card>, CardOperation, LoadingKind.Remote> = repository.cards
+        let cards: Bucket<IdentifiedArrayOf<Card>, CardMutations, LoadingKind.Remote> = repository.cards
 
         await cards.load()
         await indexed["eu"].load()
@@ -325,10 +319,10 @@ struct BucketTypeTests {
         await repository.option.load()
         await repository.optionsByRegion["eu"].load()
 
-        try await cards.mutate(.clear)
-        try await indexed["eu"].mutate(.clear)
-        try await repository.option.mutate(.set(true))
-        try await repository.optionsByRegion["eu"].mutate(.set(true))
+        try await cards.mutations.clear()
+        try await indexed["eu"].mutations.clear()
+        try await repository.option.mutations.set(true)
+        try await repository.optionsByRegion["eu"].mutations.set(true)
 
         #expect(cards.isLoaded)
         #expect(try cards.value.get().isEmpty)
@@ -386,15 +380,21 @@ private struct TestRepository: BucketRepository {
     }
 }
 
-private nonisolated enum CardOperation: Sendable { case clear }
-private nonisolated enum OptionOperation: Sendable { case set(Bool) }
+private struct CardMutations: MutationSet {
+    typealias Snapshot = IdentifiedArrayOf<Card>
+    let clear: Mutation<Void, Void> = .update { _, _ in .available([]) }
+}
+private struct OptionMutations: MutationSet {
+    typealias Snapshot = Bool
+    let set: Mutation<Bool, Void> = .update { _, value in .available(value) }
+}
 
 @MainActor
 private protocol MutableBucketRepository {
-    var cards: Bucket<IdentifiedArrayOf<Card>, CardOperation, LoadingKind.Remote> { get }
-    var cardsByRegion: Partitioned<String, Bucket<IdentifiedArrayOf<Card>, CardOperation, LoadingKind.Remote>> { get }
-    var option: Bucket<Bool, OptionOperation, LoadingKind.Remote> { get }
-    var optionsByRegion: Partitioned<String, Bucket<Bool, OptionOperation, LoadingKind.Remote>> { get }
+    var cards: Bucket<IdentifiedArrayOf<Card>, CardMutations, LoadingKind.Remote> { get }
+    var cardsByRegion: Partitioned<String, Bucket<IdentifiedArrayOf<Card>, CardMutations, LoadingKind.Remote>> { get }
+    var option: Bucket<Bool, OptionMutations, LoadingKind.Remote> { get }
+    var optionsByRegion: Partitioned<String, Bucket<Bool, OptionMutations, LoadingKind.Remote>> { get }
 }
 
 @MainActor
@@ -402,31 +402,23 @@ private struct MutableTestRepository: MutableBucketRepository {
     let cards = Bucket(
         IdentifiedArrayOf<Card>.self,
         remote: .snapshot { [Card(id: 1, code: "standard")] },
-        mutate: { (_: CardOperation) in .update { _ in .available([]) } }
+        mutations: CardMutations()
     )
     let cardsByRegion = Partitioned { (region: String) in
         Bucket(
             IdentifiedArrayOf<Card>.self,
             remote: .snapshot { [Card(id: 1, code: region)] },
-            mutate: { (_: CardOperation) in .update { _ in .available([]) } }
+            mutations: CardMutations()
         )
     }
     let option = Bucket(
         remote: .snapshot { false },
-        mutate: { (operation: OptionOperation) in
-            switch operation {
-            case let .set(value): return .update { _ in .available(value) }
-            }
-        }
+        mutations: OptionMutations()
     )
     let optionsByRegion = Partitioned { (_: String) in
         Bucket(
             remote: .snapshot { false },
-            mutate: { (operation: OptionOperation) in
-                switch operation {
-                case let .set(value): return .update { _ in .available(value) }
-                }
-            }
+            mutations: OptionMutations()
         )
     }
 }
@@ -477,7 +469,7 @@ extension BucketTypeTests {
                 return .available(byAuthor)
             },
             remote: .snapshot { Posts(uniqueElements: [post]) },
-            mutate: { (posts: Posts) in .update { _ in .available(posts) } }
+            mutations: Replacement<Posts>()
         )
         await bucket.load()
         #expect(bucket[11] == .available(post))
@@ -485,7 +477,7 @@ extension BucketTypeTests {
         #expect(bucket[2] == .available(changed))
         await bucket.load(using: .remote)
         #expect(bucket[11] == .available(post))
-        try await bucket.mutate([post])
+        try await bucket.mutations.replace([post])
         #expect(bucket[11] == .available(post))
         #expect(!bucket[1].isAvailable)
     }
@@ -552,5 +544,88 @@ private final class CustomSource: Source {
 
     nonisolated func makeAsyncIterator() -> AsyncStream<Element>.Iterator {
         bucket.makeAsyncIterator()
+    }
+}
+
+private struct PostMutations: MutationSet {
+    typealias Snapshot = Posts
+    let create: Mutation<String, Post.ID>
+    let delete: Mutation<Post.ID, Void>
+}
+
+extension BucketTypeTests {
+    @Test("A partition binds named calls to its own snapshot and returns the server ID")
+    func boundMutations() async throws {
+        typealias Feed = any Source<Posts> & Mutating<PostMutations> & LocalLoading & Resetting
+        let feeds = Partitioned<Int, Feed> { authorID in
+            Bucket(
+                Posts.self,
+                local: .inMemory(initialValue: .available([])),
+                mutations: PostMutations(
+                    create: .remote(returning: \.id) { title in
+                        Post(id: 42, authorID: authorID, title: title)
+                    } apply: { posts, post in
+                        var posts = posts
+                        posts.updateOrAppend(post)
+                        return .update(.available(posts))
+                    },
+                    delete: .update { posts, id in .available(posts.filter { $0.id != id }) }
+                )
+            )
+        }
+        let first = feeds[1]
+        let second = feeds[2]
+        let create = first.mutations.create
+        await first.load(using: .local)
+        let (id, error) = try await create("First")
+        #expect(error == nil)
+        #expect(id == 42)
+        #expect(try first[id].get() == Post(id: id, authorID: 1, title: "First"))
+        #expect(!second[id].isAvailable)
+
+        try await first.mutations.delete(id)
+        #expect(try first.value.get().isEmpty)
+        try await first.reset()
+        let result: MutationResult<Post.ID> = try await create("Unloaded")
+        #expect(result.output == 42)
+        #expect(result.persistenceError == nil)
+        #expect(!first.isLoaded)
+    }
+
+    @Test("Endpoint fakes supply plain outputs and remain callable from child tasks")
+    func endpointOutputs() async throws {
+        let editor: any Mutating<PostMutations> = Bucket(
+            Posts.self,
+            mutations: PostMutations(create: .remote { $0.count }, delete: .remote { _ in })
+        )
+        async let first = editor.mutations.create("one")
+        async let second = editor.mutations.create("second")
+        let outputs = try await [first.output, second.output]
+        #expect(outputs == [3, 6])
+        let (_, error) = try await editor.mutations.delete(3)
+        #expect(error == nil)
+    }
+
+    @Test("The projected ID survives failure to persist the confirmed snapshot")
+    func outputAfterFailedSave() async throws {
+        enum Failure: Error { case save, endpoint }
+        let posts = Bucket(
+            Posts.self,
+            local: .read { .available([]) } write: { _ in throw Failure.save },
+            mutations: PostMutations(
+                create: .remote(returning: \.id) { title in
+                    if title.isEmpty { throw Failure.endpoint }
+                    return Post(id: 17, authorID: 1, title: title)
+                } apply: { _, post in .update(.available([post])) },
+                delete: .noChange
+            )
+        )
+        await posts.load(using: .local)
+        await #expect(throws: Failure.endpoint) { try await posts.mutations.create("") }
+        let (id, error) = try await posts.mutations.create("Saved remotely")
+        #expect(id == 17)
+        #expect(error as? Failure == .save)
+        #expect(try posts[id].get().title == "Saved remotely")
+        #expect(posts.error == nil)
     }
 }

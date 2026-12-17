@@ -18,14 +18,14 @@ The same applies when the local read starts first. Once the remote has reserved 
 | `.local` | Joins a local read or starts one. Can run during a snapshot fetch. Waits for mutations, resets and commits. |
 | `.remote` | Joins a snapshot fetch, supersedes a page fetch and leaves a local read running. Waits for mutations, resets and commits. A forced refresh requested during a commit starts a new fetch afterward. |
 | `loadNext()` | Waits for mutations, resets and initial loading. Concurrent requests share the same page through publication. |
-| `mutate(_:)` | Waits for prior mutations. Active reads continue until the plan edits the snapshot. An edit waits for an active commit before reading its input, including when a remote-first endpoint finishes during the write. |
+| `bucket.mutations.create(draft)` | Waits for prior mutations. Active reads continue until the operation edits the snapshot. An edit waits for an active commit before reading its input, including when a remote-first endpoint finishes during the write. |
 | `reset()` | Waits for an active commit, then clears the publication, revokes ownership and cancels reads and queued mutations. An endpoint already running can return to its caller, while any late edit loses ownership of the snapshot. |
 
 ## Finish persistence in order
 
 Each custom store’s reads and writes are serialized within its bucket, including across suspension points. Forced remote refreshes skip the cache read. Subsequent pages normally go straight to `write:` after fetching. A failed write must leave storage unchanged. A page keeps its cursor for retry, including when a [pending confirmation](persistence.md#know-when-writes-happen) must be saved first. If another refresh arrives during a commit, it starts a separate fetch after the commit finishes. [Commit ordering](persistence.md#commit-ordering)
 
-Source closures and the closures in a mutation plan must finish for queued work to advance. Awaiting another queued operation on the same bucket from one of those closures can deadlock.
+Source and mutation closures must finish for queued work to advance. Awaiting another queued operation on the same bucket from one of those closures can deadlock.
 
 ## Understand cancellation
 

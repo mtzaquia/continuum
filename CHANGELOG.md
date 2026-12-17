@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Replace the beta.5 `mutate:` handler and `MutationPlan` switch with a [`MutationSet`](docs/remote-mutations.md). Pass it as `mutations:` and change `bucket.mutate(.create(draft))` to `bucket.mutations.create(draft)`. Use `Mutating<PostMutations>` for the capability. Read-only buckets no longer conform to `Mutating`.
+- Use `Mutation<Input, Output>` for each named declaration. An optimistic `.update` receives the snapshot or entry and the input. Its optional endpoint receives the input. For indexed edits, select the ID with a key path such as `id: \.id`. The confirmation cases now belong to `MutationConfirmation`.
+- Replace `.completed` and `.completedWithPersistenceFailure` switches with `let (output, persistenceError) = try await …`. A remote-first operation can return the response or project a field with `returning:`. A confirmed write failure preserves the output and original storage error. Earlier failures still throw.
+
 ## 3.0.0-beta.5
 
 Continuum 3.0 lets a screen observe a shared snapshot, a refresh action load it and a session owner reset it, each through a separate interface.

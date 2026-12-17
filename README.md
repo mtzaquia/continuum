@@ -14,17 +14,17 @@ if let error = posts.error { showRefreshError(error) }
 
 ## Install
 
-Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. These examples use [3.0.0-beta.5](CHANGELOG.md#300-beta5).
+Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. These examples follow this checkout. [Named mutations](docs/remote-mutations.md) are unreleased.
 
 | Version | Swift Package Manager dependency | Guide |
 | --- | --- | --- |
 | This checkout | `.package(path: "../Continuum")` for a sibling checkout | [Five-minute start](#five-minute-start) |
-| 3.0 prerelease | `.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.5")` | [Beta.5 guide](#five-minute-start) |
+| 3.0 prerelease | `.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.5")` | [Beta.5 guide](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.5#readme) |
 | Stable 2.x | `.package(url: "https://github.com/mtzaquia/continuum.git", from: "2.1.0")` | [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) |
 
 In Xcode, add the local package or use the [repository URL](https://github.com/mtzaquia/continuum) with **Exact Version** for beta.5 or **Up to Next Major Version** for 2.1.0. [Releases](https://github.com/mtzaquia/continuum/releases)
 
-Upgrading from [beta.4](docs/migrating-from-beta-4.md), [beta.3](docs/migrating-from-beta-3.md) or [beta.2](docs/migrating-from-beta-2.md)? Start with the guide for your version.
+For the changes since beta.5, see the [unreleased changelog](CHANGELOG.md#unreleased). Upgrading from [beta.4](docs/migrating-from-beta-4.md), [beta.3](docs/migrating-from-beta-3.md) or [beta.2](docs/migrating-from-beta-2.md)? Start with the guide for your version.
 
 ## Five-minute start
 
@@ -67,7 +67,7 @@ Ask for the [capabilities](docs/loading.md#combine-capabilities) the caller uses
 | Reread a local-only bucket | `any LocalLoading` |
 | Choose a local read or remote refresh on a remote-backed bucket | `any RemoteLoading` |
 | Display and page through a collection | `any Source<Posts> & Paginating` |
-| Submit an edit | `any Mutating<PostEdit>` |
+| Submit an edit | `any Mutating<PostMutations>` |
 | Reset a bucket | `any Resetting` |
 
 All six capabilities are `Sendable`. You can [pass them to child tasks](docs/loading.md#refresh-sources-concurrently) while keeping bucket state on the main actor.
@@ -78,7 +78,7 @@ Read `value` and `error` independently. An empty collection or an optional `nil`
 | --- | --- |
 | `await source.load()` | Observe `source.error` alongside `source.value`. |
 | `try await feed.loadNext()` | Catch the error at the call site. Retry the same page explicitly. |
-| `try await bucket.mutate(edit)` | Catch thrown failures and inspect the result for a confirmed edit that failed to save. |
+| `try await posts.mutations.create(draft)` | Catch thrown failures. The result keeps the new ID in `output` even when `persistenceError` reports a failed save. |
 | `try await bucket.reset()` | Catch the error. A failed reset restores the prior committed state while it still owns the bucket. |
 
 ## Documentation

@@ -48,7 +48,7 @@ When the caller also needs to display the result, add `Source`. For example, a f
 | `LocalLoading` | Choose `.automatic` or `.local` on a local-only bucket. |
 | `RemoteLoading` | Choose `.automatic`, `.local` or `.remote` on a remote-backed bucket. |
 | `Paginating` | Inspect `pagination` and call `try await loadNext()` on a local or remote feed. |
-| `Mutating<PostEdit>` | Submit a typed edit with `try await mutate(_:)` and inspect the `MutationResult`. |
+| `Mutating<PostMutations>` | Call `try await posts.mutations.create(draft)` and inspect `output` and `persistenceError`. |
 | `Resetting` | Call `try await reset()` to [discard the loaded state](invalidation.md). |
 
 Each bucket conforms to one loading protocol. A remote bucket handles local reads through `RemoteLoading`. Both loading protocols let callers request a load without observing it. Include `Source` to inspect `error`.
@@ -81,9 +81,9 @@ let feed = Bucket([Post].self)
 let posts = Bucket(IdentifiedArrayOf<Post>.self)
 ```
 
-`Bucket<Snapshot, Operation, Loading>` uses one snapshot type for local storage, remote loads, edits, composition inputs and updates. Ordinary arrays preserve duplicates. Choose `IdentifiedArrayOf<Post>` for unique posts by `Post.id` or `IdentifiedArray<ID, Post>` for a custom ID. Continuum exports both types from [Swift Identified Collections](https://github.com/pointfreeco/swift-identified-collections).
+`Bucket<Snapshot, Operations, Loading>` uses one snapshot type for local storage, remote loads, edits, composition inputs and updates. Ordinary arrays preserve duplicates. Choose `IdentifiedArrayOf<Post>` for unique posts by `Post.id` or `IdentifiedArray<ID, Post>` for a custom ID. Continuum exports both types from [Swift Identified Collections](https://github.com/pointfreeco/swift-identified-collections).
 
-Swift can infer the snapshot from a source, as in `Bucket(remote: .snapshot { try await client.profile() })`. To spell out the concrete type, use `Bucket<Snapshot, Operation, Loading>`. Omitting `mutate:` infers `Never` for `Operation`. [Typed handlers](remote-mutations.md#annotate-a-typed-bucket)
+Swift can infer the snapshot from a source, as in `Bucket(remote: .snapshot { try await client.profile() })`. To spell out the concrete type, use `Bucket<Snapshot, Operations, Loading>`. Omitting `mutations:` infers `Never` for `Operations` and removes the mutation capability. [Named mutations](remote-mutations.md#annotate-a-typed-bucket)
 
 ## Configure sources
 
@@ -169,7 +169,7 @@ Use the same ID property in every local read, remote page, committed write and w
 
 Use `IdentifiedArrayOf<Post>(uniqueElements: posts)` only when IDs are unique. If an API can return repeated IDs, build `IdentifiedArrayOf<Post>(posts, uniquingIDsWith: { _, latest in latest })` in the source. In memory, overlapping [pages](pagination.md) update existing entries in place.
 
-`.unavailable` means there is no snapshot. An available collection can have `items.isEmpty == true`. For an empty list placeholder in a view, use `(try? posts.value.get()) ?? []` when the items are `Identifiable`. Editing a local copy leaves the bucket unchanged. Use [`mutate`](remote-mutations.md) to publish edits.
+`.unavailable` means there is no snapshot. An available collection can have `items.isEmpty == true`. For an empty list placeholder in a view, use `(try? posts.value.get()) ?? []` when the items are `Identifiable`. Editing a local copy leaves the bucket unchanged. Use [named mutations](remote-mutations.md) to publish edits.
 
 To fetch a missing author for a post, use a [relationship resolver](composition.md#resolve-related-entries). The resolver can check `authors[id]` before calling the service.
 

@@ -11,9 +11,10 @@ nonisolated struct Product: Identifiable, Hashable, Sendable {
 
 typealias Products = IdentifiedArrayOf<Product>
 
-nonisolated enum CatalogMutation: Sendable {
-    case store(Product)
-    case remove(Int)
+struct CatalogMutations: MutationSet {
+    typealias Snapshot = Products
+    let store: Mutation<Product, Void>
+    let remove: Mutation<Product.ID, Void>
 }
 
 nonisolated enum Shelf: String, CaseIterable, Identifiable, Sendable {
@@ -43,7 +44,7 @@ nonisolated struct DemoActivity: Identifiable, Sendable {
 
 @Observable
 final class DemoCatalog {
-    let products: Bucket<Products, CatalogMutation, LoadingKind.RemotePaginated>
+    let products: Bucket<Products, CatalogMutations, LoadingKind.RemotePaginated>
     let recommendations: Partitioned<Shelf, Bucket<Products, Never, LoadingKind.Remote>>
 
     private(set) var activity = [
@@ -79,28 +80,24 @@ final class DemoCatalog {
                 let page = try await remote.products(after: cursor)
                 return Page(value: Products(uniqueElements: page.values), next: page.next)
             },
-            mutate: { (operation: CatalogMutation) in
-                switch operation {
-                case .store(let product):
-                    return .update { items in
-                        var items = items
-                        items.updateOrAppend(product)
-                        return .available(items)
-                    } remote: {
-                        _ = try await remote.store(product)
-                        return .acknowledged
-                    }
-                case .remove(let id):
-                    return .update { items in
-                        var items = items
-                        items.remove(id: id)
-                        return .available(items)
-                    } remote: {
-                        try await remote.remove(id: id)
-                        return .acknowledged
-                    }
+            mutations: CatalogMutations(
+                store: .update { items, product in
+                    var items = items
+                    items.updateOrAppend(product)
+                    return .available(items)
+                } remote: { product in
+                    _ = try await remote.store(product)
+                    return .acknowledged
+                },
+                remove: .update { items, id in
+                    var items = items
+                    items.remove(id: id)
+                    return .available(items)
+                } remote: { id in
+                    try await remote.remove(id: id)
+                    return .acknowledged
                 }
-            }
+            )
         )
 
         recommendations = Partitioned { shelf in
@@ -171,7 +168,7 @@ final class DemoCatalog {
             detail: "The bucket publishes and persists the optimistic edit before the request."
         )
         do {
-            try await products.mutate(.store(product))
+            try await products.mutations.store(product)
             record(
                 .success,
                 title: "Server item stored",
@@ -193,7 +190,7 @@ final class DemoCatalog {
             detail: "The bucket removes \(product.name) while the request is in flight."
         )
         do {
-            try await products.mutate(.remove(product.id))
+            try await products.mutations.remove(product.id)
             record(
                 .success,
                 title: "Product removed",

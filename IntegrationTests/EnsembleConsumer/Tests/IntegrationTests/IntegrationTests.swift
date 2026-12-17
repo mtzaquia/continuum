@@ -8,6 +8,11 @@ final class External {
     var update: Update<Int> = .init(value: .unavailable)
 }
 
+private struct CounterMutations: MutationSet {
+    typealias Snapshot = Int
+    let set: Mutation<Int, Void>
+}
+
 enum Failure: Error { case test, edit }
 
 @Suite(.timeLimit(.minutes(1)))
@@ -17,12 +22,12 @@ struct IntegrationTests {
         let (failureGate, allowFailure) = AsyncStream<Void>.makeStream()
         let bucket = Bucket(
             Int.self, remote: .snapshot { try await remote.load() },
-            mutate: { (value: Int) in
-                .update { _ in .available(value) } remote: {
+            mutations: CounterMutations(
+                set: .update { _, value in .available(value) } remote: { _ in
                     for await _ in failureGate {}
                     throw Failure.edit
                 }
-            }
+            )
         )
         let model = Consumer(bucket) { await bucket.load(using: .remote) }
         let data = model.data
@@ -47,7 +52,7 @@ struct IntegrationTests {
         #expect(bucket.error is Failure)
 
         let edit = Task {
-            try await bucket.mutate(8)
+            try await bucket.mutations.set(8)
         }
         if case .available(8)? = (await received.next())?.value {} else {
             Issue.record("Expected Ensemble to receive the optimistic value")

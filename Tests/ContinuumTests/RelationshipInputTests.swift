@@ -95,7 +95,7 @@ struct RelationshipInputTests {
         struct Missing: Error, Equatable { let id: Int }
         let posts = Bucket(
             [Int].self, local: .inMemory(initialValue: .available([2, 1, 2])),
-            mutate: { (ids: [Int]) in .update { _ in .available(ids) } }
+            mutations: Replacement<[Int]>()
         )
         var calls = 0
         let first = OperationGate<Void>()
@@ -110,10 +110,10 @@ struct RelationshipInputTests {
         await first.finish(())
         await waitUntil { rows.error != nil }
         #expect((rows.error as? CompositionError)?.errors.first as? Missing == Missing(id: 2))
-        try await posts.mutate([1, 2])
+        try await posts.mutations.replace([1, 2])
         await waitUntil { ((rows.error as? CompositionError)?.errors.first as? Missing)?.id == 1 }
         #expect(calls == 2)
-        try await posts.mutate([])
+        try await posts.mutations.replace([])
         await waitUntil { rows.value == .available([]) }
         #expect(rows.error == nil)
     }
@@ -195,7 +195,7 @@ struct RelationshipInputTests {
 
     @Test("An observed root evicts removed IDs and resolves them again when reintroduced")
     func evictsRemovedIDs() async throws {
-        let posts = Bucket([Int].self, local: .inMemory(initialValue: .available([1, 2])), mutate: { (ids: [Int]) in .update { _ in .available(ids) } })
+        let posts = Bucket([Int].self, local: .inMemory(initialValue: .available([1, 2])), mutations: Replacement<[Int]>())
         var calls: [Int] = []
         let screen = Composition {
             Input(posts, loads: false).resolving(\.self) { id in
@@ -206,9 +206,9 @@ struct RelationshipInputTests {
 
         await screen.load()
         #expect(screen.value == .available([1, 2]))
-        try await posts.mutate([2])
+        try await posts.mutations.replace([2])
         await waitUntil { screen.value == .available([2]) }
-        try await posts.mutate([1, 2])
+        try await posts.mutations.replace([1, 2])
         await screen.load()
         #expect(screen.value == .available([1, 2]))
         #expect(calls.sorted() == [1, 1, 2])
@@ -291,9 +291,9 @@ struct RelationshipInputTests {
         let authors = Bucket(
             IdentifiedArrayOf<Author>.self,
             local: .inMemory(initialValue: .available([Author(id: 1, name: "Local")])),
-            mutate: { (author: Author) in
-                .update { _ in .available([author]) }
-            }
+            mutations: TestEdits<_, Author>(
+                edit: .update { _, author in .available([author]) }
+            )
         )
         let roots = RootLoads()
         let posts = Bucket(
@@ -334,7 +334,7 @@ struct RelationshipInputTests {
         #expect(try authors.value.get().map(\.id) == [1])
         #expect(screen.value == .available(7))
 
-        try await authors.mutate(Author(id: 1, name: "Edited"))
+        try await authors.mutations.edit(Author(id: 1, name: "Edited"))
         await child.load()
         #expect((try? child.value.get())?.related[1]?.name == "Local")
         try await authors.reset()
@@ -403,9 +403,9 @@ struct RelationshipInputTests {
         let authors = Bucket(
             IdentifiedArrayOf<Author>.self,
             local: .inMemory(initialValue: .available([Author(id: 1, name: "Local")])),
-            mutate: { (author: Author) in
-                .update { _ in .available([author]) }
-            }
+            mutations: TestEdits<_, Author>(
+                edit: .update { _, author in .available([author]) }
+            )
         )
         let posts = Bucket(
             [Post].self,
@@ -436,7 +436,7 @@ struct RelationshipInputTests {
         #expect(authors.error == nil)
         #expect(!posts.pagination.hasNextPage)
 
-        try await authors.mutate(Author(id: 1, name: "Edited"))
+        try await authors.mutations.edit(Author(id: 1, name: "Edited"))
         let retry = Task { await screen.load() }
         await lookups.waitForCalls(3)
         #expect(screen.error != nil)

@@ -35,7 +35,7 @@ await messages.load(using: .local)   // Starts again at the first page
 
 `LocalPageSource` reads the query and keeps the loaded rows in memory. A successful restart replaces them. A failed restart keeps the rows and cursor available. Compositions reuse those rows with `.automatic` and restart the query with `.local` or `.remoteWhenAvailable`.
 
-Reset and invalidation discard the rows and cursor in memory. The database stays intact. Typed edits also affect only the loaded snapshot. To persist an edit, run the database operation explicitly in your [mutation handler](remote-mutations.md). A reload sees the database's current rows.
+Reset and invalidation discard the rows and cursor in memory. The database stays intact. Typed edits also affect only the loaded snapshot. To persist an edit, run the database operation explicitly in your [mutation](remote-mutations.md). A reload sees the database's current rows.
 
 Use `local: .initial(appending: \.posts)` for a nested collection. To discard the loaded pages on an event, pass [`invalidationSignal:`](invalidation.md#observe-application-events) to `.initial`. A local query owns the cursor, so its bucket accepts no `remote:` argument. When the server owns the cursor and the database caches its pages, use a [paginated store](#store-pages-yourself) instead.
 

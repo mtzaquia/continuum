@@ -102,9 +102,11 @@ struct BucketTests {
             Page(value: [Label(id: 1, text: "one"), Label(id: 2, text: "two")], next: 3)
         } next: { id in
             Page(value: [Label(id: 2, text: "updated"), Label(id: id, text: "three")], next: nil)
-        }, mutate: { (label: Label) in .update(id: label.id) { _ in label } })
+        }, mutations: TestEdits<_, Label>(
+            edit: .update(id: \.id) { _, label in label }
+        ))
         await feed.load()
-        try await feed.mutate(Label(id: 1, text: "edited"))
+        try await feed.mutations.edit(Label(id: 1, text: "edited"))
         try await feed.loadNext()
         #expect(try feed.value.get().map(\.text) == ["edited", "updated", "three"])
         await feed.load(using: .local)
@@ -157,18 +159,18 @@ struct BucketTests {
 
     @Test("A singleton bucket stores and removes its value")
     func singletonMemory() async throws {
-        let count = Bucket(Int.self, local: LocalSource.testStore { 0 }, mutate: writeValue)
+        let count = Bucket(Int.self, local: LocalSource.testStore { 0 }, mutations: ValueEdits())
 
         #expect(count.value == .unavailable)
         #expect(count.isLoaded == false)
 
         await count.load()
-        try await count.mutate(.available(3))
+        try await count.mutations.write(.available(3))
 
         #expect(count.value == .available(3))
         #expect(count.isLoaded)
 
-        try await count.mutate(.unavailable)
+        try await count.mutations.write(.unavailable)
 
         #expect(count.value == .unavailable)
         #expect(count.isLoaded == false)
@@ -176,7 +178,7 @@ struct BucketTests {
 
     @Test("A stored value participates in observation tracking")
     func observation() async throws {
-        let count = Bucket(Int.self, local: LocalSource.testStore { 0 }, mutate: writeValue)
+        let count = Bucket(Int.self, local: LocalSource.testStore { 0 }, mutations: ValueEdits())
         await count.load()
 
         try await confirmation { changed in
@@ -186,7 +188,7 @@ struct BucketTests {
                 changed()
             }
 
-            try await count.mutate(.available(1))
+            try await count.mutations.write(.available(1))
         }
     }
 
@@ -232,12 +234,12 @@ struct BucketTests {
 
     @Test("Removing the final indexed value emits loaded empty")
     func indexedRemovalRemainsAvailable() async throws {
-        let labels = Bucket(Labels.self, local: LocalSource.testStore { [Label(id: 1, text: "one")] }, mutate: editItems)
+        let labels = Bucket(Labels.self, local: LocalSource.testStore { [Label(id: 1, text: "one")] }, mutations: ItemEdits())
         await labels.load()
         var updates = labels.makeAsyncIterator()
         _ = await updates.next()
 
-        try await labels.mutate(.delete(1))
+        try await labels.mutations.delete(1)
 
         #expect(labels.isLoaded)
         #expect(labels.value == .available([]))
@@ -447,19 +449,19 @@ struct BucketTests {
             Bucket(
                 Labels.self,
                 local: LocalSource.testStore { [] },
-                mutate: editItems
+                mutations: ItemEdits()
             )
         }
 
         await labels[.buy].load()
         await labels[.sell].load()
-        try await labels[.buy].mutate(.put(Label(id: 1, text: "buy")))
-        try await labels[.sell].mutate(.put(Label(id: 1, text: "sell")))
+        try await labels[.buy].mutations.put(Label(id: 1, text: "buy"))
+        try await labels[.sell].mutations.put(Label(id: 1, text: "sell"))
 
         #expect(labels[.buy][1].map(\.text) == .available("buy"))
         #expect(labels[.sell][1].map(\.text) == .available("sell"))
 
-        try await labels[.buy].mutate(.delete(1))
+        try await labels[.buy].mutations.delete(1)
 
         #expect(labels[.buy].isLoaded)
         #expect(labels[.buy].value == .available([]))
@@ -495,7 +497,7 @@ struct BucketTests {
             Bucket(
                 Labels.self,
                 local: LocalSource.testStore { [] },
-                mutate: editItems
+                mutations: ItemEdits()
             )
         }
         let buying = labels[.buy]
@@ -508,7 +510,7 @@ struct BucketTests {
                 changed()
             }
 
-            try await buying.mutate(.put(Label(id: 1, text: "buy")))
+            try await buying.mutations.put(Label(id: 1, text: "buy"))
         }
     }
 
@@ -522,14 +524,14 @@ struct BucketTests {
             } write: { snapshot in
                 await writes.record(snapshot)
             },
-            mutate: editItems
+            mutations: ItemEdits()
         )
         await labels.load()
 
-        try await labels.mutate(.put(Label(id: 1, text: "one")))
-        try await labels.mutate(.put(Label(id: 2, text: "two")))
-        try await labels.mutate(.delete(1))
-        try await labels.mutate(.delete(2))
+        try await labels.mutations.put(Label(id: 1, text: "one"))
+        try await labels.mutations.put(Label(id: 2, text: "two"))
+        try await labels.mutations.delete(1)
+        try await labels.mutations.delete(2)
 
         let snapshots = await writes.snapshots
         #expect(snapshots.count == 4)
@@ -548,7 +550,6 @@ struct BucketTests {
         let remoteStores = SnapshotRecorder<Label>()
         let submitted = Label(id: 1, text: "draft")
         let authoritative = Label(id: 1, text: "published")
-        enum Edit: Sendable { case save, remove }
         let labels = Bucket(
             Labels.self,
             local: LocalSource.optionalFixture {
@@ -558,32 +559,28 @@ struct BucketTests {
                 await writes.record(snapshot)
             },
             remote: .snapshot { Labels() },
-            mutate: { (edit: Edit) in
-                switch edit {
-                case .save:
-                    .update { _ in .available([submitted]) } remote: {
-                        await remoteStores.record(submitted)
-                        await calls.record("remote store")
-                        return .updated(.available([authoritative]))
-                    }
-                case .remove:
-                    .update { .available($0.filter { $0.id != authoritative.id }) } remote: {
-                        await calls.record("remote remove")
-                        return .acknowledged
-                    }
+            mutations: SaveAndRemove(
+                save: .update { _, _ in .available([submitted]) } remote: { _ in
+                    await remoteStores.record(submitted)
+                    await calls.record("remote store")
+                    return .updated(.available([authoritative]))
+                },
+                remove: .update { current, _ in .available(current.filter { $0.id != authoritative.id }) } remote: { _ in
+                    await calls.record("remote remove")
+                    return .acknowledged
                 }
-            }
+            )
         )
         await labels.load()
 
-        try await labels.mutate(.save)
+        try await labels.mutations.save()
 
         #expect(try labels.value.get().elements == [authoritative])
         #expect(await remoteStores.snapshots == [submitted])
         #expect(await calls.values == ["local", "remote store", "local"])
         #expect(await writes.snapshots == [[submitted], [authoritative]])
 
-        try await labels.mutate(.remove)
+        try await labels.mutations.remove()
 
         #expect(labels.isLoaded)
         #expect(labels.value == .available([]))
@@ -609,18 +606,18 @@ struct BucketTests {
                 await writes.record(snapshot)
             },
             remote: .snapshot { Labels() },
-            mutate: { (draft: Label) in
-                .update { _ in .available([draft]) } remote: {
+            mutations: TestEdits<_, Label>(
+                edit: .update { _, draft in .available([draft]) } remote: { _ in
                     let response = await remoteStore.load()
                     try Task.checkCancellation()
                     if fails { throw TestError.failed }
                     return .updated(.available([response]))
                 }
-            }
+            )
         )
         await labels.load()
         let mutation = Task {
-            try await labels.mutate(Label(id: 1, text: "draft"))
+            try await labels.mutations.edit(Label(id: 1, text: "draft"))
         }
         await remoteStore.waitForLoads(1)
 
@@ -657,17 +654,17 @@ struct BucketTests {
                 [existing]
             },
             remote: .snapshot { Labels() },
-            mutate: { (draft: Label) in
-                .update(id: existing.id) { _ in
+            mutations: TestEdits<_, Label>(
+                edit: .update(id: \.id) { _, draft in
                     draft
-                } remote: {
+                } remote: { _ in
                     .updated(Label(id: 2, text: "created"))
                 }
-            }
+            )
         )
         await labels.load()
 
-        try await labels.mutate(Label(id: 1, text: "draft"))
+        try await labels.mutations.edit(Label(id: 1, text: "draft"))
 
         #expect(try labels.value.get().ids == [2])
         #expect(labels[1] == .unavailable)
@@ -678,32 +675,27 @@ struct BucketTests {
     func voidRemoteStore() async throws {
         let stored = SnapshotRecorder<Int>()
         let removed = Counter()
-        enum Edit: Sendable { case save, remove }
         let count = Bucket(
             Int.self, local: LocalSource.testStore { 0 },
-            mutate: { (edit: Edit) in
-                switch edit {
-                case .save:
-                    .update { _ in .available(3) } remote: {
-                        await stored.record(3)
-                        return .acknowledged
-                    }
-                case .remove:
-                    .update { _ in .unavailable } remote: {
-                        await removed.increment()
-                        return .acknowledged
-                    }
+            mutations: SaveAndRemove(
+                save: .update { _, _ in .available(3) } remote: { _ in
+                    await stored.record(3)
+                    return .acknowledged
+                },
+                remove: .update { _, _ in .unavailable } remote: { _ in
+                    await removed.increment()
+                    return .acknowledged
                 }
-            }
+            )
         )
         await count.load()
 
-        try await count.mutate(.save)
+        try await count.mutations.save()
 
         #expect(count.value == .available(3))
         #expect(await stored.snapshots == [3])
 
-        try await count.mutate(.remove)
+        try await count.mutations.remove()
 
         #expect(count.value == .unavailable)
         #expect(count.isLoaded == false)
@@ -723,17 +715,17 @@ struct BucketTests {
                 await writes.record(snapshot)
             },
             remote: .snapshot { Labels() },
-            mutate: { (label: Label) in
-                .update { .available($0 + [label]) } remote: {
+            mutations: TestEdits<_, Label>(
+                edit: .update { current, label in .available(current + [label]) } remote: { _ in
                     _ = await remoteStore.load()
                     throw TestError.failed
                 }
-            }
+            )
         )
         await labels.load()
 
         let mutation = Task {
-            try await labels.mutate(Label(id: 2, text: "new"))
+            try await labels.mutations.edit(Label(id: 2, text: "new"))
         }
         await remoteStore.waitForLoads(1)
 
@@ -772,17 +764,17 @@ struct BucketTests {
             local: LocalSource.optionalFixture { nil } write: { snapshot in
                 await writes.record(snapshot)
             },
-            mutate: { (value: Int) in
-                .update { _ in
+            mutations: TestEdits<_, Int>(
+                edit: .update { _, value in
                     Issue.record("The local edit should be skipped on an unloaded bucket")
                     return .available(value)
-                } remote: {
+                } remote: { _ in
                     throw TestError.failed
                 }
-            }
+            )
         )
         await #expect(throws: TestError.self) {
-            try await count.mutate(1)
+            try await count.mutations.edit(1)
         }
         #expect(await writes.snapshots.isEmpty)
         #expect(count.value == .unavailable)
@@ -803,17 +795,17 @@ struct BucketTests {
                 await writes.record(snapshot)
             },
             remote: .snapshot { Labels() },
-            mutate: { (id: Int) in
-                .update { .available($0.filter { $0.id != id }) } remote: {
+            mutations: TestEdits<_, Int>(
+                edit: .update { current, id in .available(current.filter { $0.id != id }) } remote: { _ in
                     await remoteRemove.load()
                     throw TestError.failed
                 }
-            }
+            )
         )
         await labels.load()
 
         let mutation = Task {
-            try await labels.mutate(existing.id)
+            try await labels.mutations.edit(existing.id)
         }
         await remoteRemove.waitForLoads(1)
 
@@ -847,17 +839,17 @@ struct BucketTests {
                 }
             },
             remote: .snapshot { Labels() },
-            mutate: { (label: Label) in
-                .update { .available($0 + [label]) } remote: {
+            mutations: TestEdits<_, Label>(
+                edit: .update { current, label in .available(current + [label]) } remote: { _ in
                     await remoteStores.increment()
                     return .acknowledged
                 }
-            }
+            )
         )
         await labels.load()
 
         await #expect(throws: TestError.self) {
-            try await labels.mutate(Label(id: 2, text: "remote"))
+            try await labels.mutations.edit(Label(id: 2, text: "remote"))
         }
 
         #expect(await remoteStores.value == 0)
@@ -876,12 +868,12 @@ struct BucketTests {
             } write: { snapshot in
                 await writes.record(snapshot)
             },
-            mutate: writeValue
+            mutations: ValueEdits()
         )
         await count.load()
 
-        try await count.mutate(.available(3))
-        try await count.mutate(.unavailable)
+        try await count.mutations.write(.available(3))
+        try await count.mutations.write(.unavailable)
 
         let snapshots = await writes.snapshots
         #expect(snapshots.count == 2)
@@ -900,17 +892,17 @@ struct BucketTests {
             } write: { snapshot in
                 await writes.persist(snapshot)
             },
-            mutate: editItems
+            mutations: ItemEdits()
         )
         await labels.load()
 
         let first = Task {
-            try await labels.mutate(.put(Label(id: 1, text: "one")))
+            try await labels.mutations.put(Label(id: 1, text: "one"))
         }
         await writes.waitForWrites(1)
 
         let second = Task {
-            try await labels.mutate(.put(Label(id: 2, text: "two")))
+            try await labels.mutations.put(Label(id: 2, text: "two"))
         }
         await Task.yield()
 
@@ -1094,27 +1086,27 @@ struct BucketTests {
 
     @Test("Indexed values preserve insertion order")
     func insertionOrder() async throws {
-        let labels = Bucket(Labels.self, local: LocalSource.testStore { [] }, mutate: editItems)
+        let labels = Bucket(Labels.self, local: LocalSource.testStore { [] }, mutations: ItemEdits())
 
         #expect(labels.value == .unavailable)
         #expect(labels.isLoaded == false)
 
         await labels.load()
-        try await labels.mutate(.put(Label(id: 3, text: "three")))
-        try await labels.mutate(.put(Label(id: 1, text: "one")))
-        try await labels.mutate(.put(Label(id: 2, text: "two")))
+        try await labels.mutations.put(Label(id: 3, text: "three"))
+        try await labels.mutations.put(Label(id: 1, text: "one"))
+        try await labels.mutations.put(Label(id: 2, text: "two"))
 
         #expect(try labels.value.get().count == 3)
         #expect(try labels.value.get().ids == [3, 1, 2])
         #expect(try labels.value.get().map(\.text) == ["three", "one", "two"])
 
-        try await labels.mutate(.put(Label(id: 1, text: "ONE")))
+        try await labels.mutations.put(Label(id: 1, text: "ONE"))
 
         #expect(try labels.value.get().ids == [3, 1, 2])
         #expect(try labels.value.get().map(\.text) == ["three", "ONE", "two"])
 
-        try await labels.mutate(.delete(1))
-        try await labels.mutate(.put(Label(id: 1, text: "one-again")))
+        try await labels.mutations.delete(1)
+        try await labels.mutations.put(Label(id: 1, text: "one-again"))
 
         #expect(try labels.value.get().ids == [3, 2, 1])
         #expect(try labels.value.get().map(\.text) == ["three", "two", "one-again"])
@@ -1648,7 +1640,6 @@ struct BucketTests {
     @Test("A paginated remote source can also mutate values")
     func paginatedRemoteMutations() async throws {
         let calls = StringRecorder()
-        enum Edit: Sendable { case save, remove }
         let labels = Bucket(
             Labels.self,
             remote: .initial {
@@ -1662,25 +1653,21 @@ struct BucketTests {
                     next: Optional<Int>.none
                 )
             },
-            mutate: { (edit: Edit) in
-                switch edit {
-                case .save:
-                    .update { .available($0 + [Label(id: 2, text: "draft")]) } remote: {
-                        await calls.record("store 2")
-                        return .updated(.available([Label(id: 1, text: "one"), Label(id: 2, text: "remote")]))
-                    }
-                case .remove:
-                    .update { .available($0.filter { $0.id != 1 }) } remote: {
-                        await calls.record("remove 1")
-                        return .acknowledged
-                    }
+            mutations: SaveAndRemove(
+                save: .update { current, _ in .available(current + [Label(id: 2, text: "draft")]) } remote: { _ in
+                    await calls.record("store 2")
+                    return .updated(.available([Label(id: 1, text: "one"), Label(id: 2, text: "remote")]))
+                },
+                remove: .update { current, _ in .available(current.filter { $0.id != 1 }) } remote: { _ in
+                    await calls.record("remove 1")
+                    return .acknowledged
                 }
-            }
+            )
         )
         await labels.load()
 
-        try await labels.mutate(.save)
-        try await labels.mutate(.remove)
+        try await labels.mutations.save()
+        try await labels.mutations.remove()
 
         #expect(try labels.value.get().ids == [2])
         #expect(labels[2].map(\.text) == .available("remote"))
@@ -1894,13 +1881,15 @@ struct BucketTests {
                 #expect(cursor == 1)
                 return await next.load()
             },
-            mutate: { (value: Int) in .update { _ in .available([value]) } }
+            mutations: TestEdits<_, Int>(
+                edit: .update { _, value in .available([value]) }
+            )
         )
         await bucket.load()
         let pending = Task { try await bucket.loadNext() }
         await next.waitForLoads(1)
 
-        try await bucket.mutate(20)
+        try await bucket.mutations.edit(20)
         #expect(bucket.pagination.hasNextPage)
         #expect(bucket.value == .available([20]))
         await next.complete(load: 1, with: Page(value: [1], next: nil))
@@ -2210,10 +2199,12 @@ struct BucketTests {
             remote: .initial { Page(value: first, next: 2) } next: { cursor in
                 Page(value: Feed(title: "second", values: [cursor, 3]), next: nil)
             },
-            mutate: { (title: String) in .update { .available(Feed(title: title, values: $0.values)) } }
+            mutations: TestEdits<_, String>(
+                edit: .update { feed, title in .available(Feed(title: title, values: feed.values)) }
+            )
         )
         await bucket.load()
-        try await bucket.mutate("edited")
+        try await bucket.mutations.edit("edited")
         try await bucket.loadNext()
         #expect(bucket.value == .available(Feed(title: "edited", values: [1, 2, 2, 3])))
         await bucket.load(using: .remote)
@@ -2340,9 +2331,9 @@ struct BucketTests {
     @Test("An invalidation signal resets the published snapshot and its in-memory source")
     func invalidationSignal() async throws {
         let (events, continuation) = AsyncStream<Void>.makeStream()
-        let labels = Bucket(Labels.self, local: .inMemory(initialValue: .available([])) { events }, mutate: editItems)
+        let labels = Bucket(Labels.self, local: .inMemory(initialValue: .available([])) { events }, mutations: ItemEdits())
         await labels.load()
-        try await labels.mutate(.put(Label(id: 1, text: "one")))
+        try await labels.mutations.put(Label(id: 1, text: "one"))
 
         continuation.yield()
         while labels.isLoaded {

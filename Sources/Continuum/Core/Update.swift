@@ -161,20 +161,16 @@ public protocol Paginating: Sendable {
     func loadNext() async throws
 }
 
-/// Accepts typed edits independently of the snapshot they affect.
+/// Exposes a set of named edits independently of observation and loading.
 ///
-/// A bucket without a mutation handler infers `Never` for ``Operation``.
+/// Use `any Mutating<PostMutations>` to give a caller just the edit capability.
 @MainActor
-public protocol Mutating<Operation>: Sendable {
-    /// An edit the caller can submit.
-    associatedtype Operation: Sendable
+public protocol Mutating<Operations>: Sendable {
+    /// The declarations that determine the available calls.
+    associatedtype Operations: MutationSet
 
-    /// Submits one operation to the mutation queue.
-    ///
-    /// - Returns: The outcome, including a confirmed edit that failed to save locally.
-    /// - Throws: An edit, endpoint, persistence or mutation lifecycle error.
-    @discardableResult
-    func mutate(_ operation: Operation) async throws -> MutationResult
+    /// Edits that execute on the owning bucket.
+    var mutations: BoundMutations<Operations> { get }
 }
 
 /// Clears a bucket's published state without requiring access to its snapshot.
