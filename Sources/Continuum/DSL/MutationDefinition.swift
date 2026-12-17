@@ -68,6 +68,8 @@ public extension MutationSet {
 ///
 /// For indexed edits, `Value` is the entry. For whole snapshots it is
 /// `Availability<Snapshot>`. The declared mutation determines `Output`.
+/// If saving a replacement fails, the call still returns its output. The
+/// bucket keeps the confirmation visible and marks itself stale for the next load.
 public struct MutationConfirmation<Value: Sendable, Output: Sendable>: Sendable {
     // Only acknowledgement omits the replacement. An explicit clear is .some(.unavailable).
     let replacement: Value?
@@ -98,7 +100,7 @@ public struct MutationDefinition<Operations: MutationSet, Input: Sendable, Outpu
     /// The snapshot shared by all operations in this set.
     public typealias Snapshot = Operations.Snapshot
 
-    let execute: @MainActor @Sendable (MutationExecution<Snapshot>, Input) async throws -> MutationResult<Output>
+    let execute: @MainActor @Sendable (MutationExecution<Snapshot>, Input) async throws -> Output
 }
 
 public extension MutationDefinition where Operations: RemoteMutationSet {
@@ -118,7 +120,7 @@ public extension MutationDefinition where Operations: RemoteMutationSet {
         Self { execution, input in
             let output = try await execution.runRemote { try await operation(input) }
             await execution.reload()
-            return (output, nil)
+            return output
         }
     }
 
@@ -158,7 +160,7 @@ public extension MutationDefinition where Operations: RemoteMutationSet {
 
 public extension MutationDefinition where Output == Void {
     /// Completes in queue order without editing the snapshot or calling an endpoint.
-    static var noChange: Self { Self { _, _ in ((), nil) } }
+    static var noChange: Self { Self { _, _ in } }
 
     /// Writes a local edit if the snapshot is available. Return `.unavailable` to clear it.
     static func update(
@@ -166,7 +168,6 @@ public extension MutationDefinition where Output == Void {
     ) -> Self {
         Self { execution, input in
             _ = try await execution.update { try edit($0, input) }
-            return ((), nil)
         }
     }
 
@@ -178,7 +179,6 @@ public extension MutationDefinition where Output == Void {
     ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
         Self { execution, input in
             _ = try await execution.update(id: input[keyPath: id]) { try edit($0, input) }
-            return ((), nil)
         }
     }
 }

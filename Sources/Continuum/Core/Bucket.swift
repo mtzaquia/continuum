@@ -310,7 +310,7 @@ extension Bucket: Mutating, MutationOwner where Operations: MutationSet, Operati
 
     func submit<Input, Output>(
         _ definition: MutationDefinition<Operations, Input, Output>, input: Input
-    ) async throws -> MutationResult<Output> {
+    ) async throws -> Output {
         try await runMutation(.mutate) { [self] queue in
             try await performMutation(definition, input: input, in: queue)
         }
@@ -524,7 +524,7 @@ extension Bucket {
         _ definition: MutationDefinition<Operations, Input, Output>,
         input: Input,
         in queue: Mutations
-    ) async throws -> MutationResult<Output> where Operations: MutationSet, Operations.Snapshot == Snapshot {
+    ) async throws -> Output where Operations: MutationSet, Operations.Snapshot == Snapshot {
         let execution = MutationExecution<Snapshot>(
             read: { self.value },
             beforeEdit: { await self.persistence?.waitForCommit() },
@@ -591,7 +591,18 @@ extension Bucket {
         }
 
         if let persistence {
-            let committed = try await persistence.persist(.replace(snapshot))
+            let committed: Availability<Snapshot>
+            do {
+                committed = try await persistence.persist(.replace(snapshot))
+            } catch {
+                guard case .confirmed = change else { throw error }
+                guard mutationQueue === queue else { return }
+                // The endpoint succeeded. Keep its confirmation protected from
+                // older storage until a later write or refresh reconciles it.
+                staleMark = StaleMark()
+                logFailure(error, operation: "persist-confirmation")
+                return
+            }
             guard mutationQueue === queue else { return }
             queue.rollback?.storedValue = storedBeforeEdit
             adoptStoredEdit(committed, proposed: snapshot)

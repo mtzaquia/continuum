@@ -545,7 +545,7 @@ struct OperationOrderingTests {
         }
         await endpoint.finish(10)
         let result = try await mutation.value
-        #expect(result.output == 10)
+        #expect(result == 10)
         #expect(bucket.value == .available(2))
         if !loadFinishesFirst {
             await old.finish(7)

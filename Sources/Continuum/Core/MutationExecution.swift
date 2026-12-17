@@ -58,33 +58,16 @@ struct MutationExecution<Snapshot: Sendable> {
     func confirm<Value, Output>(
         _ edit: Edit<Value>?,
         remote: @MainActor () async throws -> MutationConfirmation<Value, Output>
-    ) async throws -> MutationResult<Output> {
+    ) async throws -> Output {
         let outcome = try await runRemote(remote)
         // A missing entry or a reset can prevent publication without losing the endpoint's output.
-        guard ownsState(), let edit else {
-            try Task.checkCancellation()
-            return (outcome.output, nil)
-        }
-        let publication: Publication
+        guard ownsState(), let edit else { return outcome.output }
         if let value = outcome.replacement {
-            publication = .confirmed(edit.confirmed(read(), value))
+            try await publish(.confirmed(edit.confirmed(read(), value)))
         } else {
-            publication = .acknowledged
+            try await publish(.acknowledged)
         }
-        return (outcome.output, try await publishConfirmation(publication))
-    }
-
-    private func publishConfirmation(_ publication: Publication) async throws -> (any Error)? {
-        do {
-            try await publish(publication)
-            return nil
-        } catch {
-            try Task.checkCancellation()
-            guard ownsState() else { return nil }
-            // A store can cancel its own write after the endpoint succeeded.
-            // Only cancellation of this task cancels the caller's operation.
-            return error
-        }
+        return outcome.output
     }
 
     func runRemote<Response>(_ remote: @MainActor () async throws -> Response) async throws -> Response {

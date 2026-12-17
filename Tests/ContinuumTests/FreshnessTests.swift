@@ -741,6 +741,49 @@ struct FreshnessTests {
         #expect(bucket.value == .available(1))
     }
 
+    @Test("A failed confirmation write preserves the output and retries only the load", arguments: [false, true])
+    func failedConfirmationValidation(clear: Bool) async throws {
+        let service = Service(snapshot: 9)
+        var endpoints = 0
+        let confirmation: Availability<Int> = clear ? .unavailable : .available(7)
+        let bucket = Bucket(
+            Int.self,
+            local: LocalSource.optionalFixture { await service.snapshot } write: { try await service.persist($0) },
+            remote: .snapshot { try await service.load() },
+            mutations: RemoteEdits<_, Void, String>(
+                edit: .update { _, _ in .available(8) } remote: { _ in
+                    endpoints += 1
+                    service.failWrites = true
+                    return .updated(confirmation, returning: "receipt")
+                }
+            )
+        )
+        await bucket.load()
+        let receipt: String = try await bucket.mutations.edit()
+        #expect(receipt == "receipt")
+        #expect(bucket.value == confirmation)
+        #expect(bucket.error == nil)
+        #expect(service.snapshot == 8)
+        #expect(service.calls == 0)
+
+        await bucket.load(using: .local)
+        #expect(bucket.value == confirmation)
+        #expect(service.calls == 0)
+        await bucket.load()
+        #expect(service.calls == 1)
+        #expect(bucket.error is Failure)
+        #expect(bucket.value == confirmation)
+
+        service.failWrites = false
+        await bucket.load()
+        #expect(bucket.error == nil)
+        #expect(bucket.value == .available(2))
+        #expect(service.snapshot == 2)
+        await bucket.load()
+        #expect(service.calls == 2)
+        #expect(endpoints == 1)
+    }
+
     @Test("A failed mutation refresh retries just the load", arguments: [false, true])
     func mutationRefreshRetry(writeFails: Bool) async throws {
         let service = Service(snapshot: 9)
@@ -764,8 +807,7 @@ struct FreshnessTests {
         service.failLoad = !writeFails
         service.failWrites = writeFails
         let result = try await bucket.mutations.edit(false)
-        #expect(result.output == 42)
-        #expect(result.persistenceError == nil)
+        #expect(result == 42)
         #expect(bucket.error is Failure)
         #expect(bucket.value == .available(9))
         service.failLoad = false

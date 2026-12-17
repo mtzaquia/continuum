@@ -79,7 +79,7 @@ Read `value` and `error` independently. An empty collection or an optional `nil`
 | `await source.load()` | Observe `source.error` alongside `source.value`. |
 | `try await feed.loadNext()` | Catch the error at the call site. Retry the same page explicitly. |
 | [Remote mutation](docs/remote-mutations.md#run-an-endpoint-and-refresh) with `.remote` | Catch endpoint failures. A successful endpoint triggers a fresh load. Observe `posts.error` if that load fails. |
-| [Optimistic edit](docs/remote-mutations.md#confirm-an-optimistic-edit) with `.update` and `remote:` | Catch edit, initial write and endpoint failures. Check `result.persistenceError` if saving the confirmation can fail. |
+| [Optimistic edit](docs/remote-mutations.md#confirm-an-optimistic-edit) with `.update` and `remote:` | Catch edit, initial write and endpoint failures. If saving the confirmation fails, the call returns its output and the next automatic load refreshes the snapshot. |
 | `try await bucket.reset()` | Catch the error. A failed reset restores the prior committed state while it still owns the bucket. |
 
 ## Documentation

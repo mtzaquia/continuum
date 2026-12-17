@@ -35,7 +35,9 @@ the replacement. Each partition has its own instance identifier. Nested
 Continuum operations preserve the surrounding operation identifier.
 
 Automatic loads log when remote validation is due. `freshness=stale reason=explicit`
-identifies a pending mark from `markStale()` or a successful remote mutation. An unvalidated bucket has yet
+identifies a pending mark from `markStale()`, a successful remote mutation or a
+failed confirmation write. Look for `persist-confirmation` to diagnose a failed
+write after an optimistic edit succeeded on the server. An unvalidated bucket has yet
 to complete a full remote load. Trace-level bucket setup logs the configured
 `staleAfter` in seconds, or `unlimited` when omitted. [Snapshot freshness](loading.md#refresh-stale-snapshots)
 

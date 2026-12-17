@@ -157,10 +157,9 @@ struct LocalSourceTests {
             )
         )
         await bucket.load()
-        guard try await bucket.mutations.edit([2, 1]).persistenceError != nil else {
-            Issue.record("Expected the confirmation to remain in memory")
-            return
-        }
+        let output = try await bucket.mutations.edit([2, 1])
+        #expect(output == [2, 1])
+        #expect(bucket.error == nil)
 
         await #expect(throws: Failure.rejected) { try await bucket.loadNext() }
         #expect(bucket.value == .available([2, 1]))
@@ -181,6 +180,11 @@ struct LocalSourceTests {
         #expect(await store.value == [1, 2, 3])
         #expect(!bucket.pagination.hasNextPage)
         #expect(bucket.error == nil)
+
+        // Repairing the cache while paging doesn't validate the first page.
+        await bucket.load()
+        #expect(bucket.value == .available([1]))
+        #expect(bucket.pagination.hasNextPage)
     }
 
     @Test("Paginated storage distinguishes refreshes, pages, edits and resets")

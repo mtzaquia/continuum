@@ -76,16 +76,18 @@ In memory, publishing a snapshot completes the write. The following order applie
 | `.remote` mutation | After endpoint success, fetch a fresh snapshot and write it as a full load. A failed write keeps the old snapshot, sets `bucket.error` and preserves the endpoint output. |
 | Optimistic edit | Read the previous stored value for rollback, publish the edit, then adopt the write result before calling the endpoint. A failed write throws before the endpoint starts. |
 | Mutation acknowledgment | Keep the stored result of the optimistic edit. |
-| Confirmation of an optimistic edit | Show the server confirmation while writing it, then adopt the stored result. If the write fails while the mutation owns the snapshot, return the output and the original error in `result.persistenceError`. |
+| Confirmation of an optimistic edit | Show the server confirmation while writing it, then adopt the stored result. If the write fails, keep the confirmation visible, mark the bucket stale and return the declared output. |
 | `reset()` | Clear the publication and pagination, restore any persisted unconfirmed edit to its previous value, then send `.reset`. |
 
 If an optimistic write fails, the store must still contain the previous value. Continuum restores the prior publication. A previously successful write may still need undoing. For example, if the endpoint rejects a persisted optimistic edit, Continuum attempts to restore the earlier stored snapshot.
 
-If a confirmed write fails, the confirmed state stays published, including when the confirmation cleared the snapshot. Automatic loads reuse that state unless remote validation is due. Explicit local snapshot loads still read storage while the confirmed state stays published. A successful snapshot write or reset lets local loads publish again. [Mutation results](remote-mutations.md#handle-mutation-results)
+If saving a confirmation fails, the bucket protects the confirmed state, including a confirmed clear. A local read still runs but cannot overwrite it. The failure leaves `bucket.error` unchanged and appears in [debug diagnostics](diagnostics.md#follow-an-operation).
+
+The next automatic load validates remotely even with `staleAfter: nil`. If the load fails, the bucket reports the load error and stays stale. A successful full refresh or reset clears the mark. The mark lives in memory, so a new bucket can still read an older stored snapshot after an app restart. [Mutation results](remote-mutations.md#handle-mutation-results)
 
 When a mutation already displays the stored result, Continuum skips a second observation notification if the snapshots compare equal. For values without `Equatable` conformance, observers may receive the stored result as another update.
 
-A page must merge into a store that includes any confirmed edit. If the confirmation is still unsaved, `loadNext()` fetches the page and retries the full `.replace` before passing the store `.nextPage`. If the replacement fails, the confirmed edit stays visible. If only the page write fails, the bucket keeps the replacement returned by the store. Both failures retain the cursor for retry.
+A page must merge into a store that includes any confirmed edit. If the confirmation is still unsaved, `loadNext()` fetches the page and retries the full `.replace` before passing the store `.nextPage`. If the replacement fails, the confirmed edit stays visible. If only the page write fails, the bucket keeps the replacement returned by the store. Both failures retain the cursor for retry. Repairing the cache while paging leaves the stale mark in place until a full refresh or reset.
 
 ## Commit ordering
 

@@ -586,8 +586,7 @@ extension BucketTypeTests {
         let second = feeds[2]
         let create = first.mutations.create
         await first.load(using: .local)
-        let (post, error) = try await create("First")
-        #expect(error == nil)
+        let post = try await create("First")
         #expect(post == Post(id: 42, authorID: 1, title: "First"))
         #expect(try first[post.id].get() == post)
         #expect(!second[post.id].isAvailable)
@@ -595,10 +594,9 @@ extension BucketTypeTests {
         try await first.mutations.delete(post.id)
         #expect(try first.value.get().isEmpty)
         try await first.reset()
-        let result: MutationResult<Post> = try await create("Unloaded")
-        #expect(result.output == Post(id: 42, authorID: 1, title: "Unloaded"))
-        #expect(result.persistenceError == nil)
-        #expect(try first[result.output.id].get() == result.output)
+        let result: Post = try await create("Unloaded")
+        #expect(result == Post(id: 42, authorID: 1, title: "Unloaded"))
+        #expect(try first[result.id].get() == result)
     }
 
     @Test("An optimistic create returns the server ID independently of the committed collection")
@@ -628,9 +626,8 @@ extension BucketTypeTests {
         )
         await posts.load()
         let editor: any Mutating<Edits> = posts
-        let (id, error) = try await editor.mutations.create("Draft")
+        let id = try await editor.mutations.create("Draft")
         #expect(id == created.id)
-        #expect(error == nil)
         #expect(try posts.value.get().elements == [stored])
     }
 
@@ -646,10 +643,9 @@ extension BucketTypeTests {
         )
         async let first = editor.mutations.create("one")
         async let second = editor.mutations.create("second")
-        let outputs = try await [first.output.id, second.output.id]
+        let outputs = try await [first.id, second.id]
         #expect(outputs == [3, 6])
-        let (_, error) = try await editor.mutations.delete(3)
-        #expect(error == nil)
+        try await editor.mutations.delete(3)
     }
 
     @Test("A normalized local write changes the snapshot without changing the endpoint output")
@@ -666,9 +662,8 @@ extension BucketTypeTests {
             )
         )
         await posts.load()
-        let (output, error) = try await posts.mutations.create("Draft")
+        let output = try await posts.mutations.create("Draft")
         #expect(output == response)
-        #expect(error == nil)
         #expect(try posts[output.id].get() == stored)
     }
 
@@ -690,9 +685,8 @@ extension BucketTypeTests {
         await posts.load(using: .local)
         await #expect(throws: Failure.endpoint) { try await posts.mutations.create("") }
         #expect(posts.error == nil)
-        let (post, error) = try await posts.mutations.create("Saved remotely")
+        let post = try await posts.mutations.create("Saved remotely")
         #expect(post == Post(id: 17, authorID: 1, title: "Saved remotely"))
-        #expect(error == nil)
         #expect(try posts.value.get().isEmpty)
         #expect(posts.error as? Failure == .save)
     }

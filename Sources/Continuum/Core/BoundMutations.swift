@@ -20,20 +20,13 @@
 //  SOFTWARE.
 //
 
-/// The output of a successful operation and any failure saving its confirmed edit.
-///
-/// A remote refresh reports failures on the bucket and leaves `persistenceError` nil.
-/// For optimistic edits, a non-nil `persistenceError` is the original storage error.
-/// Retrying the endpoint can repeat an action that already succeeded.
-public typealias MutationResult<Output> = (output: Output, persistenceError: (any Error)?)
-
 @MainActor
 protocol MutationOwner<Operations>: AnyObject, Sendable {
     associatedtype Operations: MutationSet
 
     func submit<Input, Output>(
         _ definition: MutationDefinition<Operations, Input, Output>, input: Input
-    ) async throws -> MutationResult<Output>
+    ) async throws -> Output
 }
 
 /// The callable mutations of one bucket. Retaining this value retains the bucket.
@@ -58,23 +51,26 @@ public struct BoundMutations<Operations: MutationSet>: Sendable {
 
 /// A named operation that retains its bucket and uses its current queue on each call.
 public struct BoundMutation<Input: Sendable, Output: Sendable>: Sendable {
-    let run: @MainActor @Sendable (Input) async throws -> MutationResult<Output>
+    let run: @MainActor @Sendable (Input) async throws -> Output
 
     /// Runs the operation in submission order. Reset can revoke an in-flight
     /// edit while its endpoint still returns a result to the caller.
     ///
-    /// - Returns: The output and any error persisting a confirmed change.
+    /// If saving a server confirmation fails, the bucket keeps the confirmed
+    /// snapshot and validates it on the next automatic load.
+    ///
+    /// - Returns: The declared output, even if the confirmation could not be saved.
     /// - Throws: An edit, endpoint or pre-confirmation storage failure, or cancellation.
     @MainActor
     @discardableResult
-    public func callAsFunction(_ input: Input) async throws -> MutationResult<Output> {
+    public func callAsFunction(_ input: Input) async throws -> Output {
         try await run(input)
     }
 
     /// Runs an input-free operation with the same result and failure rules.
     @MainActor
     @discardableResult
-    public func callAsFunction() async throws -> MutationResult<Output> where Input == Void {
+    public func callAsFunction() async throws -> Output where Input == Void {
         try await run(())
     }
 }

@@ -63,14 +63,14 @@ Accessing `posts.mutations.create` binds the call to this bucket. You can save t
 
 ## Handle mutation results
 
-A successful call returns `MutationResult<Output>`, a named tuple with `output` and `persistenceError`. Continuum constructs the tuple. The endpoint determines the output even when the local store normalizes the published snapshot.
+A call to a `Mutation<Input, Output>` returns `Output` directly. For example, a create operation can return a `Post`, a rename can return its ID and a delete can return `Void`. The endpoint determines the output even when the local store normalizes the published snapshot.
 
 ### Run an endpoint and refresh
 
 Use `.remote` when the server decides what the list should contain. For example, the server might assign an ID, sort the list and move the new post to another page. Open the post using the response directly.
 
 ```swift
-let (post, _) = try await posts.mutations.create(draft)
+let post = try await posts.mutations.create(draft)
 openPost(post.id)
 ```
 
@@ -78,26 +78,27 @@ If the endpoint throws, the call throws and skips the refresh. On success, Conti
 
 Observe `posts.isLoading` for the refresh phase. The endpoint alone does not set it. A successful refresh clears the previous load error.
 
-If the refresh or its write fails, the bucket keeps its previous snapshot and cursor and publishes the load failure through `posts.error`. The call still returns the created post with a nil `persistenceError`. The bucket stays stale even with unlimited cache reuse. The next `await posts.load()` retries the refresh. Repeating the create call could create a second post. A source that throws `CancellationError` follows the normal [silent cancellation rules](operation-ordering.md#understand-cancellation).
+If the refresh or its write fails, the bucket keeps its previous snapshot and cursor and publishes the load failure through `posts.error`. The call still returns the created post. The bucket stays stale even with unlimited cache reuse. The next `await posts.load()` retries the refresh. Repeating the create call could create a second post. A source that throws `CancellationError` follows the normal [silent cancellation rules](operation-ordering.md#understand-cancellation).
 
 ### Confirm an optimistic edit
 
 Use `.update { … } remote: { … }` when you can show the edit immediately. The confirmation decides what stays visible. There is no follow-up load.
 
 ```swift
-let result = try await posts.mutations.rename(.init(id: post.id, title: "Draft"))
-if let error = result.persistenceError { showLocalSaveWarning(error) }
-print(result.output.title)
+let renamed = try await posts.mutations.rename(.init(id: post.id, title: "Draft"))
+print(renamed.title)
 try await posts.mutations.delete(post.id)
 ```
 
 | What happened | What the caller receives |
 | --- | --- |
-| The operation succeeded, including a skipped local edit | The output and a nil persistence error. |
-| The endpoint succeeded but saving its confirmation failed | The output and the original storage error in `persistenceError`. The confirmation stays visible. [How persistence recovers](persistence.md#know-when-writes-happen) |
+| The operation succeeded, including a skipped local edit | The declared output. |
+| The endpoint succeeded but saving its confirmation failed | The declared output. The bucket keeps the confirmation visible and marks itself stale. [How persistence recovers](persistence.md#know-when-writes-happen) |
 | The edit, initial optimistic write or endpoint failed | The call throws. Continuum rolls back an unconfirmed edit it still owns and attempts to undo any successful optimistic write. |
 
-A store that cancels its own confirmation write returns that error in `persistenceError`. Cancelling the mutation task makes the call throw `CancellationError`. For both kinds of endpoint, reset can revoke publication while a running endpoint still delivers its output. [Operation ordering](operation-ordering.md#understand-cancellation)
+Suppose the server normalizes a title from "draft" to "Draft", but the cache fails to save "Draft". The call returns the renamed post. The bucket displays "Draft" and leaves `posts.error` unchanged. The next automatic load fetches the current list and tries to save it. Only a failure of that load appears in `posts.error`.
+
+A store that cancels its own confirmation write follows the same recovery path. Cancelling the mutation task makes the call throw `CancellationError`. For both kinds of endpoint, reset can revoke publication while a running endpoint still delivers its output. [Operation ordering](operation-ordering.md#understand-cancellation)
 
 ## Choose an optimistic output
 
@@ -124,7 +125,7 @@ let create: PostMutations.Mutation<Draft, Post.ID> = .update { posts, draft in
 }
 ```
 
-For this variant, declare `let create: Mutation<Draft, Post.ID>` in the set and call `let (id, saveError) = try await posts.mutations.create(draft)`. If the service returns only the created post, use [a remote mutation](#run-an-endpoint-and-refresh) to reload the list.
+For this variant, declare `let create: Mutation<Draft, Post.ID>` in the set and call `let id = try await posts.mutations.create(draft)`. If the service returns only the created post, use [a remote mutation](#run-an-endpoint-and-refresh) to reload the list.
 
 Every successful branch of a non-`Void` mutation must supply its declared output. If an endpoint sometimes acknowledges the edit without a replacement, declare `Void` to allow both `.acknowledged` and `.updated(value)`. You can also ignore the result of a typed call without changing its declaration.
 

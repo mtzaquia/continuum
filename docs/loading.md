@@ -130,7 +130,7 @@ For a remote-backed bucket, `.local` reads only the cache. An available result, 
 
 A forced `.remote` load skips the cache read. It joins an active snapshot fetch unless that fetch predates a stale mark. Starting a new snapshot fetch supersedes an active page fetch. A custom store writes the result before the bucket publishes it. A refresh requested during a commit waits for that commit and then starts a new fetch.
 
-After an optimistic edit’s confirmation fails to save, automatic loads protect the confirmed state from stale storage. An explicit local snapshot read still runs but cannot overwrite that state. [Persistence after confirmation](persistence.md#know-when-writes-happen)
+If saving an optimistic confirmation fails, the bucket keeps the confirmed state and [marks itself stale](#mark-a-bucket-stale). The next automatic load fetches a fresh snapshot. An explicit local snapshot read still runs but cannot overwrite that state. [Persistence after confirmation](persistence.md#know-when-writes-happen)
 
 For a policy variable, use `LocalLoadPolicy` for local-only buckets and `LoadPolicy` for remote-backed ones.
 
@@ -200,7 +200,7 @@ To fetch a missing author for a post, use a [relationship resolver](composition.
 | `value` | Read the snapshot as `Availability<Snapshot>` independently of load errors. |
 | `isLoaded` | Tell an established snapshot, including an empty array, from an unavailable one. |
 | `isLoading` | Track full snapshot loading, including refreshes. |
-| `error` | Observe snapshot read, fetch and persistence failures. |
+| `error` | Observe snapshot load failures, including a failed write of a fetched snapshot. |
 | `pagination` | Read `isLoadingNextPage` for progress and `hasNextPage` for cursor availability. |
 
 Use `try bucket[id].get()` when the caller requires an available entry. `get()` returns the payload as-is, so `.available(nil)` returns `nil` and `.unavailable` throws `AvailabilityError.unavailable`. Read `bucket.error` for the bucket's load failure.
