@@ -69,8 +69,9 @@ struct MutationTests {
             mutations: IndexedMutations(
                 optimistic: .update(id: \.self) { _, _ in replacement },
                 confirmed: .update(id: \.self) { _, _ in temporary } remote: { _ in .updated(replacement) },
-                remoteFirst: .remote(id: \.self, returning: \.id) { _ in replacement } apply: { _, response in
-                    .update(response)
+                remoteFirst: .remote(id: \.self, returning: \.id) { _ in replacement } apply: { card, id, response in
+                    #expect(card.id == id)
+                    return .update(response)
                 }
             )
         )
@@ -159,7 +160,7 @@ struct MutationTests {
             remote: .snapshot { throw Failure.refresh },
             mutations: TestEdits<Int, Void>(
                 edit: remoteFirst
-                    ? .remote { _ in } apply: { _, _ in .update(.unavailable) }
+                    ? .remote { _ in } apply: { _, _, _ in .update(.unavailable) }
                     : .update { _, _ in .unavailable }
             )
         )
@@ -237,7 +238,7 @@ struct MutationTests {
             remote: .snapshot { throw Failure.refresh },
             mutations: ConfirmationEdits(
                 optimistic: .update { _, _ in .available(2) } remote: { _ in .updated(.available(3)) },
-                remoteFirst: .remote { _ in 3 } apply: { _, response in .update(.available(response)) }
+                remoteFirst: .remote { _ in 3 } apply: { _, _, response in .update(.available(response)) }
             )
         )
         await bucket.load()
@@ -294,7 +295,7 @@ struct MutationTests {
                 edit: .remote { value in
                     await store.setRejectWrites(true)
                     return value
-                } apply: { _, response in
+                } apply: { _, _, response in
                     .update(response)
                 }
             )
@@ -345,7 +346,7 @@ struct MutationTests {
                 throw CancellationError()
             },
             mutations: RemoteEdits<_, Int, Int>(
-                edit: .remote { value in value } apply: { _, response in .update(.available(response)) }
+                edit: .remote { value in value } apply: { _, _, response in .update(.available(response)) }
             )
         )
         await bucket.load()
@@ -434,7 +435,7 @@ struct MutationTests {
                 edit: .remote { _ in
                     await store.setRejectWrites(true)
                     return 2
-                } apply: { _, response in
+                } apply: { _, _, response in
                     .update(.available(response))
                 }
             )
@@ -522,11 +523,10 @@ struct MutationTests {
         let bucket = Bucket(
             [Card].self,
             local: LocalSource.optionalFixture { [original] } write: { await service.persist($0) },
-            mutations: RemoteEdits<[Card], Bool, Bool>(
-                edit: .remote { clear in
+            mutations: TestEdits<[Card], Bool>(
+                edit: .remote { _ in
                     await service.request()
-                    return clear
-                } apply: { _, clear in
+                } apply: { _, clear, _ in
                     clear ? .update(.unavailable) : .noChange
                 }
             )
@@ -566,7 +566,7 @@ struct MutationTests {
             mutations: ClearEdits(
                 local: .update { _, _ in .unavailable },
                 acknowledged: .update { _, _ in .unavailable } remote: { _ in .acknowledged },
-                remoteFirst: .remote { _ in } apply: { _, _ in .update(.unavailable) }
+                remoteFirst: .remote { _ in } apply: { _, _, _ in .update(.unavailable) }
             )
         )
         await bucket.load(using: .remote)
@@ -662,9 +662,9 @@ struct MutationTests {
                         didStartRequest.finish()
                         for await _ in resume {}
                     }
-                    return operation.skip ? "" : "Confirmed"
-                } apply: { card, name in
-                    if name.isEmpty { return .noChange }
+                    return "Confirmed"
+                } apply: { card, operation, name in
+                    if operation.skip { return .noChange }
                     return .update(Card(id: card.id, name: name))
                 }
             )
@@ -683,7 +683,7 @@ struct MutationTests {
         #expect(await service.events.isEmpty)
 
         let skipped = try await bucket.mutations.edit(ConfirmedRename(id: 1, skip: true))
-        #expect(skipped.output.isEmpty)
+        #expect(skipped.output == "Confirmed")
         #expect(try bucket.value.get().elements == [original])
         #expect(await service.events.isEmpty)
 

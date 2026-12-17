@@ -77,11 +77,12 @@ public struct MutationDefinition<Snapshot: Sendable, Input: Sendable, Output: Se
         }
     }
 
-    /// Returns the endpoint response and applies it if the snapshot is available.
+    /// Returns the response and passes the published snapshot, original input
+    /// and response to `apply` if the snapshot is available.
     @MainActor
     public static func remote(
         _ operation: @escaping @MainActor @Sendable (Input) async throws -> Output,
-        apply: @escaping @MainActor @Sendable (Snapshot, Output) -> MutationApplication<Availability<Snapshot>>
+        apply: @escaping @MainActor @Sendable (Snapshot, Input, Output) -> MutationApplication<Availability<Snapshot>>
     ) -> Self {
         remote(returning: \.self, operation, apply: apply)
     }
@@ -91,47 +92,11 @@ public struct MutationDefinition<Snapshot: Sendable, Input: Sendable, Output: Se
     /// - Parameters:
     ///   - output: The field returned even when the local edit is skipped or fails to save.
     ///   - operation: The endpoint to run, including while the bucket is unloaded.
-    ///   - apply: Combines the published snapshot and response. Return `.noChange`
-    ///     to skip publication and storage or `.update(.unavailable)` to clear it.
+    ///   - apply: Receives the published snapshot, original input and full response.
+    ///     Return `.noChange` to skip publication and storage or
+    ///     `.update(.unavailable)` to clear the snapshot.
     @MainActor
     public static func remote<Response: Sendable>(
-        returning output: KeyPath<Response, Output>,
-        _ operation: @escaping @MainActor @Sendable (Input) async throws -> Response,
-        apply: @escaping @MainActor @Sendable (Snapshot, Response) -> MutationApplication<Availability<Snapshot>>
-    ) -> Self {
-        remote(returning: output, operation) { snapshot, _, response in apply(snapshot, response) }
-    }
-
-    /// Applies the response to the entry identified by the input and returns the response.
-    /// The endpoint still runs if the entry is missing.
-    @MainActor
-    public static func remote<ID, Item>(
-        id: KeyPath<Input, ID>,
-        _ operation: @escaping @MainActor @Sendable (Input) async throws -> Output,
-        apply: @escaping @MainActor @Sendable (Item, Output) -> MutationApplication<Item>
-    ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
-        remote(id: id, returning: \.self, operation, apply: apply)
-    }
-
-    /// Returns a response field and updates the matching entry if it is published.
-    /// A replacement entry may have a different ID.
-    @MainActor
-    public static func remote<ID, Item, Response: Sendable>(
-        id: KeyPath<Input, ID>,
-        returning output: KeyPath<Response, Output>,
-        _ operation: @escaping @MainActor @Sendable (Input) async throws -> Response,
-        apply: @escaping @MainActor @Sendable (Item, Response) -> MutationApplication<Item>
-    ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
-        remote(returning: output, operation) { snapshot, input, response in
-            let key = input[keyPath: id]
-            guard let value = snapshot[id: key],
-                  case .update(let updated) = apply(value, response) else { return .noChange }
-            return .update(.available(snapshot.replacing(key, with: updated)))
-        }
-    }
-
-    @MainActor
-    private static func remote<Response: Sendable>(
         returning output: KeyPath<Response, Output>,
         _ operation: @escaping @MainActor @Sendable (Input) async throws -> Response,
         apply: @escaping @MainActor @Sendable (Snapshot, Input, Response) -> MutationApplication<Availability<Snapshot>>
@@ -143,6 +108,36 @@ public struct MutationDefinition<Snapshot: Sendable, Input: Sendable, Output: Se
             guard execution.ownsState(), case .available(let snapshot) = execution.read(),
                   case .update(let updated) = apply(snapshot, input, response) else { return (value, nil) }
             return (value, try await execution.publishConfirmation(.confirmed(updated)))
+        }
+    }
+
+    /// Returns the response and passes the matching entry, original input and
+    /// response to `apply` if the entry is available.
+    /// The endpoint still runs if the entry is missing.
+    @MainActor
+    public static func remote<ID, Item>(
+        id: KeyPath<Input, ID>,
+        _ operation: @escaping @MainActor @Sendable (Input) async throws -> Output,
+        apply: @escaping @MainActor @Sendable (Item, Input, Output) -> MutationApplication<Item>
+    ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
+        remote(id: id, returning: \.self, operation, apply: apply)
+    }
+
+    /// Returns a response field and updates the matching entry if it is published.
+    /// The edit receives the entry, original input and full response.
+    /// A replacement entry may have a different ID.
+    @MainActor
+    public static func remote<ID, Item, Response: Sendable>(
+        id: KeyPath<Input, ID>,
+        returning output: KeyPath<Response, Output>,
+        _ operation: @escaping @MainActor @Sendable (Input) async throws -> Response,
+        apply: @escaping @MainActor @Sendable (Item, Input, Response) -> MutationApplication<Item>
+    ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
+        remote(returning: output, operation) { snapshot, input, response in
+            let key = input[keyPath: id]
+            guard let value = snapshot[id: key],
+                  case .update(let updated) = apply(value, input, response) else { return .noChange }
+            return .update(.available(snapshot.replacing(key, with: updated)))
         }
     }
 }

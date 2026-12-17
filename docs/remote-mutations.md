@@ -35,7 +35,7 @@ let posts = Bucket(
   mutations: PostMutations(
     create: .remote(returning: \.id) { draft in
       try await client.create(draft)
-    } apply: { posts, created in
+    } apply: { posts, _, created in
       var posts = posts
       posts.updateOrAppend(created)
       return .update(.available(posts))
@@ -97,11 +97,23 @@ A store that cancels its own confirmed write returns that error in `persistenceE
 | `.remote { … }` | Return the endpoint's output without editing the snapshot. |
 | `.noChange` | Complete a `Void` operation without calling an endpoint, publishing or writing. |
 
-**Missing input.** Load a custom source to publish its value before editing. An in-memory seed is available immediately. An empty collection and an available optional `nil` are editable. A missing snapshot or target entry skips the local edit. A paired endpoint still runs and can throw. A remote-first call still returns its output. An optimistic call ignores any replacement on that path.
+**Missing local data.** Load a custom source to publish its value before editing. An in-memory seed is available immediately. An empty collection and an available optional `nil` are editable. A missing snapshot or target entry skips the local edit. A paired endpoint still runs and can throw. A remote-first call still returns its output. An optimistic call ignores any replacement on that path.
 
 **Optimistic edits.** With custom storage, Continuum reads the stored value for rollback, publishes the edit and adopts the local write result before calling `remote:`. Return `.acknowledged` to keep that result or `.updated(value)` to publish a confirmation and attempt a second write. Entry confirmations apply to the stored collection, preserving changes the store made to other entries. For a whole snapshot, pass its availability to `.updated`.
 
-**Remote-first edits.** The synchronous `apply:` closure can return `.noChange` to skip publication and storage. Return `.update(.available(snapshot))` for a whole snapshot. With `.remote(id: \.id)`, return `.update(entry)` to replace the matching entry. Both forms can project an output with `returning:`.
+**Remote-first edits.** The synchronous `apply:` closure receives the current snapshot or entry, the original input and the full endpoint response, in that order. The input is available even when the endpoint returns `Void`. For example, to wait for deletion to succeed before removing the post, use this declaration in place of the optimistic `delete` above.
+
+```swift
+let delete: PostMutations.Mutation<Post.ID, Void> = .remote { id in
+  try await client.delete(id: id)
+} apply: { posts, id, _ in
+  var posts = posts
+  posts.remove(id: id)
+  return .update(.available(posts))
+}
+```
+
+The edit can return `.noChange` to skip publication and storage. Return `.update(.available(snapshot))` for a whole snapshot. With `.remote(id: \.id)`, return `.update(entry)` to replace the matching entry. Both forms can project an output with `returning:`.
 
 **Indexed edits.** A changed ID keeps the edited entry's position. If the destination ID already exists, that entry keeps its position and takes the replacement value. Continuum removes the old ID. To change several entries together, return a single edited collection. Separate calls have independent results and rollback points.
 

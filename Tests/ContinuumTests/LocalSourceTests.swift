@@ -149,7 +149,7 @@ struct LocalSourceTests {
             },
             remote: .initial { Page(value: [1], next: 3) } next: { Page(value: [$0], next: nil) },
             mutations: RemoteEdits<_, [Int], [Int]>(
-                edit: .remote { items in items } apply: { _, response in .update(.available(response)) }
+                edit: .remote { items in items } apply: { _, _, response in .update(.available(response)) }
             )
         )
         await bucket.load()

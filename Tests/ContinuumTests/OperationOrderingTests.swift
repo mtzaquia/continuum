@@ -273,7 +273,7 @@ struct OperationOrderingTests {
             remote: .snapshot { 1 },
             mutations: TestEdits<Int, Void>(
                 edit: remoteFirst
-                    ? .remote { _ in requested.finish() } apply: { value, _ in .update(.available(value + 1)) }
+                    ? .remote { _ in requested.finish() } apply: { value, _, _ in .update(.available(value + 1)) }
                     : .update { value, _ in .available(value + 1) }
             )
         )
@@ -305,7 +305,7 @@ struct OperationOrderingTests {
             await disk.write(stored)
             return .available(stored)
         }, mutations: RemoteEdits<_, Void, Int>(
-            edit: .remote { _ in 5 } apply: { _, response in .update(.available(response)) }
+            edit: .remote { _ in 5 } apply: { _, _, response in .update(.available(response)) }
         ))
         await disk.write(0)
         await bucket.load()
@@ -488,7 +488,7 @@ struct OperationOrderingTests {
                     Issue.record("Expected to skip the edit while the bucket was unloaded")
                     return value
                 } remote: { _ in .updated(3) },
-                declinedEdit: .remote { _ in 3 } apply: { snapshot, _ in
+                declinedEdit: .remote { _ in 3 } apply: { snapshot, _, _ in
                     #expect(snapshot.elements == [1])
                     return .noChange
                 }
@@ -526,7 +526,7 @@ struct OperationOrderingTests {
             local: .inMemory(initialValue: .available(1)),
             remote: .snapshot { await source.wait() },
             mutations: RemoteEdits<_, Void, Int>(
-                edit: .remote { _ in await endpoint.wait() } apply: { snapshot, response in
+                edit: .remote { _ in await endpoint.wait() } apply: { snapshot, _, response in
                     .update(.available(snapshot + response))
                 }
             )

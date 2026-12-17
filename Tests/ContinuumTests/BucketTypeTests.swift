@@ -564,7 +564,8 @@ extension BucketTypeTests {
                 mutations: PostMutations(
                     create: .remote(returning: \.id) { title in
                         Post(id: 42, authorID: authorID, title: title)
-                    } apply: { posts, post in
+                    } apply: { posts, title, post in
+                        #expect(title == post.title)
                         var posts = posts
                         posts.updateOrAppend(post)
                         return .update(.available(posts))
@@ -616,7 +617,7 @@ extension BucketTypeTests {
                 create: .remote(returning: \.id) { title in
                     if title.isEmpty { throw Failure.endpoint }
                     return Post(id: 17, authorID: 1, title: title)
-                } apply: { _, post in .update(.available([post])) },
+                } apply: { _, _, post in .update(.available([post])) },
                 delete: .noChange
             )
         )
