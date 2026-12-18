@@ -97,7 +97,7 @@ struct MutationTests {
         let bucket = Bucket(
             Int?.self, local: LocalSource.availabilityFixture { .available(1) },
             remote: .unexpectedRefresh,
-            mutations: RemoteEdits<_, Int, Availability<Int?>>(
+            mutations: RemoteEdits<Int?, Int, Availability<Int?>>(
                 edit: .update { _, value in .available(value) } remote: { _ in
                     .updated(.available(nil))
                 }
