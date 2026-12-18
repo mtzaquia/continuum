@@ -31,8 +31,9 @@ import IdentifiedCollections
 /// bucket members such as `load` and `reset`. Swift resolves visible members
 /// before looking up an edit through ``Mutating``.
 ///
-/// Avoid computed mutations in extensions. Key-path lookup checks the type,
-/// so callers can invoke them even if the bucket owner never supplied them.
+/// Lookup reads the declaration in the caller's isolation context. A computed
+/// property can run its getter off the main actor. Matching declarations in
+/// extensions are callable even if the bucket owner never supplied them.
 ///
 /// ```swift
 /// struct DraftMutations: MutationSet {

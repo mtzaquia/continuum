@@ -71,6 +71,8 @@ Ask for the [capabilities](docs/loading.md#combine-capabilities) the caller uses
 
 All six capabilities are `Sendable`. You can [pass them to child tasks](docs/loading.md#refresh-sources-concurrently) while keeping bucket state on the main actor.
 
+This checkout also lets you [bind a mutation outside the main actor](docs/remote-mutations.md#bind-a-call-outside-the-main-actor) with `let create = posts.create`. In 3.0.0-beta.8, bind on the main actor. Both versions use `try await create(draft)` to submit the edit.
+
 Read `value` and `error` independently. An empty collection or an optional `nil` can be a loaded value. Use `.unavailable` for a missing snapshot.
 
 Each [named mutation](docs/remote-mutations.md) declares its own output. For example, `let post = try await posts.create(draft)` lets you open the new post by ID even if it lands on a later page. If the change also affects a different bucket, call [`markStale()`](docs/loading.md#mark-a-bucket-stale) on that bucket to refresh it the next time it loads.

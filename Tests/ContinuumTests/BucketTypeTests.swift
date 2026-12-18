@@ -48,6 +48,29 @@ struct BucketTypeTests {
         #expect(repository.optionsByRegion["us"].value == .unavailable)
     }
 
+    @Test("A custom editor forwards a plain mutation key path synchronously", arguments: BucketForm.allCases)
+    func forwardedMutation(form: BucketForm) async throws {
+        struct Editor: Mutating {
+            typealias Operations = OptionMutations
+            let source: any Mutating<Operations>
+
+            nonisolated subscript<Input, Output>(
+                dynamicMember key: KeyPath<Operations, Operations.Mutation<Input, Output>>
+            ) -> BoundMutation<Input, Output> {
+                source[dynamicMember: key]
+            }
+        }
+
+        let bucket = Bucket(
+            Bool.self, local: .inMemory(initialValue: .available(false)), mutations: OptionMutations()
+        ).tested(as: form)
+        let editor = Editor(source: bucket)
+        let set = editor.set
+        #expect(bucket.value == .available(false))
+        try await set(true)
+        #expect(bucket.value == .available(true))
+    }
+
     @Test("A visible reset method takes precedence over a mutation with the same name",
           arguments: BucketForm.allCases)
     func mutationNameCollision(form: BucketForm) async throws {

@@ -3,6 +3,33 @@ import Testing
 
 @Suite("Isolation")
 nonisolated struct IsolationTests {
+    @MainActor
+    @Test("Detached callers bind mutations synchronously and execute edits on the main actor")
+    func detachedMutationLookup() async throws {
+        let bucket = Bucket(
+            Int.self,
+            local: .inMemory(initialValue: .available(0)),
+            mutations: TestEdits<Int, Int>(edit: .update { value, delta in
+                MainActor.preconditionIsolated()
+                return .available(value + delta)
+            })
+        )
+        let mapped = Mapped(bucket) { String($0) }
+        let editor: any Mutating<TestEdits<Int, Int>> = mapped
+
+        try await Task.detached {
+            let direct = bucket.edit
+            let throughMapping = mapped.edit
+            let throughProtocol = editor.edit
+            try await direct(1)
+            try await throughMapping(2)
+            try await throughProtocol(4)
+        }.value
+
+        #expect(bucket.value == .available(7))
+        #expect(mapped.value == .available("7"))
+    }
+
     @Test("Value and source APIs remain usable away from the main actor", arguments: BucketForm.allCases)
     func nonisolatedValues(form: BucketForm) async {
         let source = LocalSource<Int>.inMemory(initialValue: .available(42))

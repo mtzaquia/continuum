@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- [Bind named mutations synchronously](docs/remote-mutations.md#bind-a-call-outside-the-main-actor) from any isolation context. Invoking the saved call still submits the edit on the main actor. [Custom `Mutating` conformances](docs/remote-mutations.md#forward-calls-from-a-custom-conformance) now implement a `nonisolated` subscript accepting a plain `KeyPath`.
+
 ## 3.0.0-beta.8
 
 Continuum 3.0 lets screens share a snapshot, keep displaying it during a failed refresh and call typed edits directly on the bucket.

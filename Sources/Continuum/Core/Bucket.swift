@@ -308,9 +308,10 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
 extension Bucket: Source, CompositionSource, Resetting {}
 
 extension Bucket: Mutating where Operations: MutationSet, Operations.Snapshot == Snapshot {
-    /// Returns a callable that retains this bucket and submits the edit when invoked.
-    public subscript<Input, Output>(
-        dynamicMember key: KeyPath<Operations, Operations.Mutation<Input, Output>> & Sendable
+    /// Binds a declaration from any isolation context. The callable retains
+    /// this bucket and submits the edit on the main actor when invoked.
+    public nonisolated subscript<Input, Output>(
+        dynamicMember key: KeyPath<Operations, Operations.Mutation<Input, Output>>
     ) -> BoundMutation<Input, Output> {
         guard let definitions else { preconditionFailure("Missing mutation set") }
         let definition = definitions[keyPath: key]

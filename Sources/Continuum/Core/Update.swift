@@ -182,12 +182,13 @@ public protocol Mutating<Operations>: Sendable {
     /// The declarations that determine the available calls.
     associatedtype Operations: MutationSet
 
-    /// Binds an edit to its bucket. Calling the result submits it to the current queue.
+    /// Binds an edit synchronously in the caller's isolation context. Calling the result
+    /// submits the edit to the bucket's current queue on the main actor.
     ///
     /// Use `posts[dynamicMember: \.reset]` to select an edit whose name
     /// conflicts with a member such as `reset()`.
-    subscript<Input, Output>(
-        dynamicMember key: KeyPath<Operations, Operations.Mutation<Input, Output>> & Sendable
+    nonisolated subscript<Input, Output>(
+        dynamicMember key: KeyPath<Operations, Operations.Mutation<Input, Output>>
     ) -> BoundMutation<Input, Output> { get }
 }
 

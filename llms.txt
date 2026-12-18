@@ -1,10 +1,12 @@
 # Continuum
 
-> Swift 6.3 package for shared, observable snapshots. Import Continuum. Minimum targets are iOS 17 and macOS 14. Create and use buckets, compositions and partitions on the main actor.
+> Swift 6.3 package for shared, observable snapshots. Import Continuum. Minimum targets are iOS 17 and macOS 14. Create buckets, compositions and partitions and access their state on the main actor.
 
 ## Match the consumer's version
 
-These docs cover [3.0.0-beta.8](CHANGELOG.md#300-beta8). Check the app’s `Package.resolved` or local package path before suggesting code. For a 2.x app, use the [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) or [migrate from 2.1.0](docs/migrating-from-2.md).
+Check the app’s `Package.resolved` or local package path before suggesting code. This checkout supports [nonisolated mutation lookup](docs/remote-mutations.md#bind-a-call-outside-the-main-actor). Bind `let create = posts.create` synchronously from any task. Custom `Mutating` conformances forward a plain `KeyPath` through a `nonisolated` subscript. Invocation still enters the main actor.
+
+In [3.0.0-beta.8](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.8/docs/remote-mutations.md#forward-calls-from-a-custom-conformance), lookup is main-actor isolated and the key path requires `& Sendable`. For a 2.x app, use the [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) or [migrate from 2.1.0](docs/migrating-from-2.md).
 
 ## Build a feature
 

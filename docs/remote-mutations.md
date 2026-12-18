@@ -28,7 +28,7 @@ struct PostMutations: RemoteMutationSet {
 }
 ```
 
-Use stored `let` properties. Avoid adding computed mutation properties in extensions. Swift's dynamic member lookup accepts any accessible key path to a matching mutation, including one the bucket owner never supplied. Ordinary properties and declarations for a different set are excluded.
+Use stored `let` properties. Lookup reads the declaration in the caller's isolation context, so a computed getter can run off the main actor. Swift's dynamic member lookup accepts any accessible key path to a matching mutation, including one added in an extension. Ordinary properties and declarations for a different set are excluded.
 
 Choose names distinct from bucket members such as `load`, `reset`, `value` and `loadNext`. See [Resolve name collisions](#resolve-name-collisions) for generated operations that share a name with a bucket member.
 
@@ -64,6 +64,18 @@ let posts = Bucket(
 Call `try await posts.create(draft)` to submit the edit. You can also save `let create = posts.create` and call `try await create(draft)` later. The saved `BoundMutation<Draft, Post>` retains the bucket and joins its current queue when invoked. Each partition has its own queue and snapshot.
 
 Use [`mapInput` and `mapOutput`](mapping.md#adapt-a-mutation) to convert arguments and results for a domain model. The same adapters work on calls obtained from a mapped bucket.
+
+### Bind a call outside the main actor
+
+In this checkout, a task holding a bucket, a mapped bucket or `any Mutating<PostMutations>` can save a call synchronously. Accessing `posts.create` reads the declaration without starting work. Invoking it enters the bucket's queue on the main actor.
+
+```swift
+nonisolated func bindCreate(_ posts: any Mutating<PostMutations>) -> BoundMutation<Draft, Post> {
+  posts.create
+}
+```
+
+The returned call is `Sendable`. After `let create = bindCreate(posts)`, use `try await create(draft)` from any task. Reading the bucket's snapshot still requires the main actor. In [3.0.0-beta.8](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.8/docs/remote-mutations.md#bind-the-operations-to-a-bucket), bind on the main actor or use `await` to obtain the call from another actor.
 
 ## Handle mutation results
 
@@ -200,7 +212,7 @@ Through `any Mutating<PostMutations>` alone, `reset()` selects the edit because 
 
 ## Forward calls from a custom conformance
 
-A wrapper can expose the same operations by forwarding each key path to its backing bucket. The `Sendable` constraint lets callers use the lookup in child tasks.
+A wrapper can expose the same operations by forwarding each key path to its backing bucket. When upgrading from [3.0.0-beta.8](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.8/docs/remote-mutations.md#forward-calls-from-a-custom-conformance), mark the subscript `nonisolated` and remove `& Sendable` from its key path. Keep the backing capability in a `let` so lookup can read it without accessing mutable main-actor state.
 
 ```swift
 @MainActor
@@ -208,8 +220,8 @@ struct PostEditor: Mutating {
   typealias Operations = PostMutations
   let posts: any Mutating<PostMutations>
 
-  subscript<Input, Output>(
-    dynamicMember key: KeyPath<Operations, Operations.Mutation<Input, Output>> & Sendable
+  nonisolated subscript<Input, Output>(
+    dynamicMember key: KeyPath<Operations, Operations.Mutation<Input, Output>>
   ) -> BoundMutation<Input, Output> {
     posts[dynamicMember: key]
   }
