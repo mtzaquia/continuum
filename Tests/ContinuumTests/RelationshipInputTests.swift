@@ -110,10 +110,10 @@ struct RelationshipInputTests {
         await first.finish(())
         await waitUntil { rows.error != nil }
         #expect((rows.error as? CompositionError)?.errors.first as? Missing == Missing(id: 2))
-        try await posts.mutations.replace([1, 2])
+        try await posts.replace([1, 2])
         await waitUntil { ((rows.error as? CompositionError)?.errors.first as? Missing)?.id == 1 }
         #expect(calls == 2)
-        try await posts.mutations.replace([])
+        try await posts.replace([])
         await waitUntil { rows.value == .available([]) }
         #expect(rows.error == nil)
     }
@@ -211,9 +211,9 @@ struct RelationshipInputTests {
 
         await screen.load()
         #expect(screen.value == .available([1, 2]))
-        try await posts.mutations.replace([2])
+        try await posts.replace([2])
         await waitUntil { screen.value == .available([2]) }
-        try await posts.mutations.replace([1, 2])
+        try await posts.replace([1, 2])
         await screen.load()
         #expect(screen.value == .available([1, 2]))
         #expect(calls.sorted() == [1, 1, 2])
@@ -341,7 +341,7 @@ struct RelationshipInputTests {
         #expect(try authors.value.get().map(\.id) == [1])
         #expect(screen.value == .available(7))
 
-        try await authors.mutations.edit(Author(id: 1, name: "Edited"))
+        try await authors.edit(Author(id: 1, name: "Edited"))
         await child.load()
         #expect((try? child.value.get())?.related[1]?.name == "Local")
         try await authors.reset()
@@ -445,7 +445,7 @@ struct RelationshipInputTests {
         #expect(authors.error == nil)
         #expect(!posts.pagination.hasNextPage)
 
-        try await authors.mutations.edit(Author(id: 1, name: "Edited"))
+        try await authors.edit(Author(id: 1, name: "Edited"))
         let retry = Task { await screen.load() }
         await lookups.waitForCalls(3)
         #expect(screen.error != nil)

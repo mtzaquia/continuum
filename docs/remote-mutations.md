@@ -2,7 +2,7 @@
 
 Give a bucket a set of named operations. Each operation takes one input, runs in the bucket's queue and returns its own output. For example, a create call can return the new post with its server-assigned ID even if another operation changes the list before the caller resumes.
 
-If your bucket uses a `mutate:` handler, follow the [beta.5 migration guide](migrating-from-beta-5.md).
+These examples use direct calls from this checkout. For published versions, see the [beta.7 guide](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/remote-mutations.md) or the [beta.6 guide](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.6/docs/remote-mutations.md). To upgrade, follow the [beta.7 migration guide](migrating-from-beta-7.md). If your bucket still uses a `mutate:` handler, start with the [beta.5 migration guide](migrating-from-beta-5.md).
 
 ## Declare the operations
 
@@ -31,6 +31,8 @@ struct PostMutations: RemoteMutationSet {
 ```
 
 Use stored `let` properties. Avoid adding computed mutation properties in extensions. Swift's dynamic member lookup accepts any accessible key path to a matching mutation, including one the bucket owner never supplied. Ordinary properties and declarations for a different set are excluded.
+
+Choose operation names distinct from bucket members such as `load`, `reset`, `value` and `loadNext`. Swift checks the members visible through the caller's type first. If a generated set already uses one of those names, [select the mutation explicitly](migrating-from-beta-7.md#resolve-name-collisions).
 
 ## Bind the operations to a bucket
 
@@ -61,7 +63,7 @@ let posts = Bucket(
 )
 ```
 
-Accessing `posts.mutations.create` binds the call to this bucket. You can save that callable and invoke it later. It retains the bucket and joins its current queue when invoked. Each partition has its own queue and snapshot.
+Call `try await posts.create(draft)` to submit the edit. You can also save `let create = posts.create` and call `try await create(draft)` later. The saved `BoundMutation<Draft, Post>` retains the bucket and joins its current queue when invoked. Each partition has its own queue and snapshot.
 
 Use [`mapInput` and `mapOutput`](mapping.md#adapt-a-mutation) to convert arguments and results for a domain model. The same adapters work on calls obtained from a mapped bucket.
 
@@ -74,7 +76,7 @@ A call to a `Mutation<Input, Output>` returns `Output` directly. For example, a 
 Use `.remote` when the server decides what the list should contain. For example, the server might assign an ID, sort the list and move the new post to another page. Open the post using the response directly.
 
 ```swift
-let post = try await posts.mutations.create(draft)
+let post = try await posts.create(draft)
 openPost(post.id)
 ```
 
@@ -89,9 +91,9 @@ If the refresh or its write fails, the bucket keeps its previous snapshot and cu
 Use `.update { … } remote: { … }` when you can show the edit immediately. The confirmation decides what stays visible. There is no follow-up load.
 
 ```swift
-let renamed = try await posts.mutations.rename(.init(id: post.id, title: "Draft"))
+let renamed = try await posts.rename(.init(id: post.id, title: "Draft"))
 print(renamed.title)
-try await posts.mutations.delete(post.id)
+try await posts.delete(post.id)
 ```
 
 | What happened | What the caller receives |
@@ -129,7 +131,7 @@ let create: PostMutations.Mutation<Draft, Post.ID> = .update { posts, draft in
 }
 ```
 
-For this variant, declare `let create: Mutation<Draft, Post.ID>` in the set and call `let id = try await posts.mutations.create(draft)`. If the service returns only the created post, use [a remote mutation](#run-an-endpoint-and-refresh) to reload the list.
+For this variant, declare `let create: Mutation<Draft, Post.ID>` in the set and call `let id = try await posts.create(draft)`. If the service returns only the created post, use [a remote mutation](#run-an-endpoint-and-refresh) to reload the list.
 
 Every successful branch of a non-`Void` mutation must supply its declared output. If an endpoint sometimes acknowledges the edit without a replacement, declare `Void` to allow both `.acknowledged` and `.updated(value)`. You can also ignore the result of a typed call without changing its declaration.
 
@@ -152,7 +154,7 @@ let saved = Bucket(
   local: .inMemory(initialValue: .available([])),
   mutations: SavedPostMutations()
 )
-try await saved.mutations.save(post)
+try await saved.save(post)
 ```
 
 Local edits run in the same queue as other mutations and return `Void` as their output. A failed local write throws. To persist saved posts across launches, supply a [custom store](persistence.md) and load it before editing.

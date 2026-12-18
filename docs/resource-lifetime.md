@@ -2,7 +2,7 @@
 
 Retain buckets in a repository or feature owner. A `Partitioned` container keeps each selected bucket until the container is released. A separately retained bucket can outlive that container. Reset clears a bucket's data while keeping its identity and invalidation subscriptions.
 
-A saved [mutation](remote-mutations.md#bind-the-operations-to-a-bucket) such as `let create = posts.mutations.create` retains its bucket. Each invocation uses the current queue, including after a reset. Avoid capturing the bucket or its owner strongly in a mutation closure that the bucket stores.
+A saved [mutation](remote-mutations.md#bind-the-operations-to-a-bucket) such as `let create = posts.create` retains its bucket. Each invocation uses the current queue, including after a reset. Avoid capturing the bucket or its owner strongly in a mutation closure that the bucket stores.
 
 A composition retains its inputs, including the lookup work coordinated by a relationship input. Avoid capturing a feature owner strongly from an input or transform closure if that owner also retains the composition. An external input owns the tasks or subscriptions it starts.
 

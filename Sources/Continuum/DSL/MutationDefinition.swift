@@ -27,9 +27,12 @@ import IdentifiedCollections
 /// Use this protocol for local edits on any bucket. Choose ``RemoteMutationSet``
 /// if a declaration needs an endpoint, including an optimistic confirmation.
 ///
-/// Declare mutations as stored `let` properties. Avoid adding computed mutations
-/// in extensions. Key-path lookup checks the type, so those properties would
-/// also be callable even though the bucket owner never supplied them.
+/// Declare mutations as stored `let` properties. Choose names distinct from
+/// bucket members such as `load` and `reset`. Swift resolves visible members
+/// before looking up an edit through ``Mutating``.
+///
+/// Avoid computed mutations in extensions. Key-path lookup checks the type,
+/// so callers can invoke them even if the bucket owner never supplied them.
 ///
 /// ```swift
 /// struct DraftMutations: MutationSet {

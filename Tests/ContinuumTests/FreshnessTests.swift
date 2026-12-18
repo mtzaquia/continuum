@@ -164,7 +164,7 @@ struct FreshnessTests {
         #expect(local.value == .available(7))
         let memory = Bucket(Int.self, local: LocalSource.testStore { 0 }, mutations: ValueEdits()).tested(as: form)
         await memory.load()
-        try await memory.mutations.write(.available(9))
+        try await memory.write(.available(9))
         await memory.load()
         #expect(memory.value == .available(9))
     }
@@ -405,9 +405,9 @@ struct FreshnessTests {
         let bucket = base.tested(as: form)
         await bucket.load()
         time.advance(by: .seconds(2))
-        try await bucket.mutations.put(3)
+        try await bucket.put(3)
         time.advance(by: .seconds(2))
-        try await bucket.mutations.delete(3)
+        try await bucket.delete(3)
         time.advance(by: .seconds(4))
         try await bucket.loadNext()
         #expect(bucket.value == .available(indexedInts([1, 2])))
@@ -457,7 +457,7 @@ struct FreshnessTests {
         let bucket = base.tested(as: form)
         await bucket.load()
         time.advance(by: .seconds(6))
-        try await bucket.mutations.edit([42])
+        try await bucket.edit([42])
 
         await bucket.load()
         #expect(service.calls == 1)
@@ -532,7 +532,7 @@ struct FreshnessTests {
         await bucket.load()
         time.advance(by: .seconds(10))
         let mutation = Task {
-            try await bucket.mutations.edit(7)
+            try await bucket.edit(7)
         }
         await until { gate.pending != nil }
         let cached = Task { await bucket.load() }
@@ -748,7 +748,7 @@ struct FreshnessTests {
                 }
             )
         ).tested(as: form)
-        let edit = Task { try await bucket.mutations.edit() }
+        let edit = Task { try await bucket.edit() }
         await endpoint.started()
         bucket.markStale()
         await endpoint.finish(())
@@ -782,7 +782,7 @@ struct FreshnessTests {
             )
         ).tested(as: form)
         await bucket.load()
-        let receipt: String = try await bucket.mutations.edit()
+        let receipt: String = try await bucket.edit()
         #expect(receipt == "receipt")
         #expect(bucket.value == confirmation)
         #expect(bucket.error == nil)
@@ -824,12 +824,12 @@ struct FreshnessTests {
             )
         ).tested(as: form)
         await bucket.load()
-        await #expect(throws: Failure.failed) { try await bucket.mutations.edit(true) }
+        await #expect(throws: Failure.failed) { try await bucket.edit(true) }
         await bucket.load()
         #expect(service.calls == 0)
         service.failLoad = !writeFails
         service.failWrites = writeFails
-        let result = try await bucket.mutations.edit(false)
+        let result = try await bucket.edit(false)
         #expect(result == 42)
         #expect(bucket.error is Failure)
         #expect(bucket.value == .available(9))

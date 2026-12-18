@@ -502,7 +502,7 @@ struct CompositionTests {
         #expect(composition.value == .available(11))
         #expect(success(try await firstUpdate(composition)) == 11)
 
-        try await sibling.mutations.write(.available(2))
+        try await sibling.write(.available(2))
         // Pending recomputations can repeat the retained success.
         while let update = await current.next() {
             guard let value = success(update) else {
@@ -629,7 +629,7 @@ struct CompositionTests {
         #expect(success(await iterator.next()) == -1)
         await bucket.load()
         #expect(success(await iterator.next()) == -1)
-        try await bucket.mutations.write(.available(Optional.some(7)))
+        try await bucket.write(.available(Optional.some(7)))
         #expect(success(await iterator.next()) == 7)
         try await bucket.reset()
         #expect(success(await iterator.next()) == -1)
@@ -1087,7 +1087,7 @@ struct CompositionTests {
         #expect(bucket.value == .available(1))
         #expect(bucket.error is TestError)
         #expect(success(try await firstUpdate(bucket)) == 1)
-        try await bucket.mutations.write(.available(2))
+        try await bucket.write(.available(2))
         #expect(success(await iterator.next()) == 2)
         #expect(bucket.value == .available(2))
         #expect(bucket.error is TestError)
@@ -1117,7 +1117,7 @@ struct CompositionTests {
         #expect((failedRefresh?.error as? CompositionError)?.errors.count == 1)
         #expect((composition.error as? CompositionError)?.errors.first is TestError)
         #expect(transforms == 2)
-        try await bucket.mutations.write(.available(2))
+        try await bucket.write(.available(2))
         #expect(success(await updates.next()) == 4)
     }
 
@@ -1138,7 +1138,7 @@ struct CompositionTests {
         _ = await starts.next()
         consumer.cancel()
         #expect(await consumer.value == nil)
-        try await bucket.mutations.write(.available(2))
+        try await bucket.write(.available(2))
         #expect(success(await other.next()) == 2)
     }
 

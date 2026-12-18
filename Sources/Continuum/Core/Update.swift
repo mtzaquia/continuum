@@ -172,13 +172,23 @@ public protocol Paginating: Sendable {
 /// Use `any Mutating<PostMutations>` to give a caller just the edit capability.
 /// A `.remote` mutation refreshes its bucket automatically. Include ``Source``
 /// when the caller also needs the refreshed snapshot or its load error.
+///
+/// Call a declaration directly with `try await posts.create(draft)`. Members
+/// visible on the caller's static type take precedence over dynamic lookup.
+/// Choose distinct names for edits, especially when exposing ``Resetting``.
 @MainActor
+@dynamicMemberLookup
 public protocol Mutating<Operations>: Sendable {
     /// The declarations that determine the available calls.
     associatedtype Operations: MutationSet
 
-    /// Edits that execute on the owning bucket.
-    var mutations: BoundMutations<Operations> { get }
+    /// Binds an edit to its bucket. Calling the result submits it to the current queue.
+    ///
+    /// Use `posts[dynamicMember: \.reset]` to select an edit whose name
+    /// conflicts with a member such as `reset()`.
+    subscript<Input, Output>(
+        dynamicMember key: KeyPath<Operations, Operations.Mutation<Input, Output>> & Sendable
+    ) -> BoundMutation<Input, Output> { get }
 }
 
 /// Clears a bucket's published state without requiring access to its snapshot.

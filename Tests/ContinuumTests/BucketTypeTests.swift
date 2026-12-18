@@ -16,6 +16,58 @@ struct BucketTypeTests {
         requireSendable((any Resetting).self)
     }
 
+    @Test("A read-only bucket keeps its local capabilities after mapping")
+    func readOnlyCapabilities() async {
+        let bucket = Bucket(Bool.self, local: .inMemory(initialValue: .available(true)))
+        let mapped = Mapped(bucket) { $0 ? "On" : "Off" }
+        for source: any LocalLoading in [bucket, mapped] {
+            #expect(!(source is any Mutating))
+            #expect(!(source is any RemoteLoading))
+            await source.load(using: .local)
+        }
+        #expect(mapped.value == .available("On"))
+    }
+
+    @Test("Named calls bind through concrete, generic and mapped interfaces")
+    func directLookup() async throws {
+        func enable<Editor: Mutating<OptionMutations>>(_ editor: Editor) async throws {
+            try await editor.set(true)
+        }
+
+        let repository = MutableTestRepository()
+        let bucket = repository.optionsByRegion["eu"]
+        let mapped = Mapped(bucket) { $0 ? "On" : "Off" }
+        await mapped.load(using: .remote)
+        let set: BoundMutation<Bool, Void> = mapped.set
+        try await bucket.set(true)
+        #expect(mapped.value == .available("On"))
+        try await set(false)
+        #expect(bucket.value == .available(false))
+        try await enable(mapped)
+        #expect(mapped.value == .available("On"))
+        #expect(repository.optionsByRegion["us"].value == .unavailable)
+    }
+
+    @Test("A visible reset method takes precedence over a mutation with the same name",
+          arguments: BucketForm.allCases)
+    func mutationNameCollision(form: BucketForm) async throws {
+        struct Edits: MutationSet {
+            typealias Snapshot = Int
+            let reset: Mutation<Void, Void> = .update { value, _ in .available(value + 1) }
+        }
+        let source = Bucket(
+            Int.self, local: .inMemory(initialValue: .available(0)), mutations: Edits()
+        ).tested(as: form)
+        let editor: any Mutating<Edits> = source
+
+        try await editor.reset()
+        #expect(source.value == .available(1))
+        try await source[dynamicMember: \.reset]()
+        #expect(source.value == .available(2))
+        try await source.reset()
+        #expect(source.value == .unavailable)
+    }
+
     @Test("A refresh can send standalone and combined capabilities to child tasks", arguments: BucketForm.allCases)
     func concurrentRefresh(form: BucketForm) async {
         let feeds = Partitioned<Int, any Source<[Int]> & RemoteLoading> { id in
@@ -61,7 +113,7 @@ struct BucketTypeTests {
         try await pages.loadNext()
         #expect(!pages.pagination.hasNextPage)
         #expect(pages[2].map(\.code) == .available("b"))
-        try await pages.mutations.replace([Card(id: 3, code: "c")])
+        try await pages.replace([Card(id: 3, code: "c")])
         #expect(pages[3].map(\.code) == .available("c"))
         await pages.load(using: .remote)
         #expect(try pages.value.get().ids == [1])
@@ -80,7 +132,7 @@ struct BucketTypeTests {
         let editor: any Mutating<OptionMutations> = options["A"]
         await loader.load(using: .remote)
         #expect(options["A"].value == .available(false))
-        try await editor.mutations.set(true)
+        try await editor.set(true)
         await loader.load(using: .local)
         #expect(options["A"].value == .available(true))
         #expect(options["B"].value == .unavailable)
@@ -181,7 +233,7 @@ struct BucketTypeTests {
         let editable = editableBase.tested(as: form)
         await readOnly.load()
         await editable.load()
-        try await editable.mutations.edit("a")
+        try await editable.edit("a")
         try await readOnly.loadNext()
         try await editable.loadNext()
         #expect(try readOnly.value.get().ids == ["a", "b"])
@@ -204,7 +256,7 @@ struct BucketTypeTests {
         await byCode.load()
         await byID.load()
         #expect(try byCode["a"].get().id == 1)
-        try await byCode.mutations.edit("a")
+        try await byCode.edit("a")
         #expect(try byCode.value.get().ids == ["c", "b"])
         #expect(byID[1].map(\.code) == .available("a"))
         #expect(try byCode["c"].get().id == 1)
@@ -222,7 +274,7 @@ struct BucketTypeTests {
             local: .inMemory(initialValue: .available([])),
             mutations: Replacement<IdentifiedArrayOf<Card>>()
         ).tested(as: form)
-        try await bucket.mutations.replace(replacement)
+        try await bucket.replace(replacement)
         #expect(try bucket.value.get().ids == [1, 2])
         #expect(try bucket[1].get().code == "a")
         #expect(try bucket[2].get().code == "bb")
@@ -293,7 +345,7 @@ struct BucketTypeTests {
             )
         ).tested(as: form)
         #expect(bucket[1].isAvailable)
-        let edit = Task { try await bucket.mutations.edit(1) }
+        let edit = Task { try await bucket.edit(1) }
         await gate.started()
         #expect(!bucket[1].isAvailable)
         #expect(bucket[2].isAvailable)
@@ -347,10 +399,10 @@ struct BucketTypeTests {
         await option.load()
         await regionalOption.load()
 
-        try await cards.mutations.clear()
-        try await eu.mutations.clear()
-        try await option.mutations.set(true)
-        try await regionalOption.mutations.set(true)
+        try await cards.clear()
+        try await eu.clear()
+        try await option.set(true)
+        try await regionalOption.set(true)
 
         #expect(cards.isLoaded)
         #expect(try cards.value.get().isEmpty)
@@ -505,7 +557,7 @@ extension BucketTypeTests {
         #expect(bucket[2] == .available(changed))
         await bucket.load(using: .remote)
         #expect(bucket[11] == .available(post))
-        try await bucket.mutations.replace([post])
+        try await bucket.replace([post])
         #expect(bucket[11] == .available(post))
         #expect(!bucket[1].isAvailable)
     }
@@ -608,14 +660,14 @@ extension BucketTypeTests {
         }
         let first = feeds[1]
         let second = feeds[2]
-        let create = first.mutations.create
+        let create = first.create
         await first.load(using: .local)
         let post = try await create("First")
         #expect(post == Post(id: 42, authorID: 1, title: "First"))
         #expect(try first[post.id].get() == post)
         #expect(!second[post.id].isAvailable)
 
-        try await first.mutations.delete(post.id)
+        try await first.delete(post.id)
         #expect(try first.value.get().isEmpty)
         try await first.reset()
         let result: Post = try await create("Unloaded")
@@ -651,7 +703,7 @@ extension BucketTypeTests {
         ).tested(as: form)
         await posts.load()
         let editor: any Mutating<Edits> = posts
-        let id = try await editor.mutations.create("Draft")
+        let id = try await editor.create("Draft")
         #expect(id == created.id)
         #expect(try posts.value.get().elements == [stored])
     }
@@ -667,11 +719,11 @@ extension BucketTypeTests {
                 delete: .remote { _ in }
             )
         ).tested(as: form)
-        async let first = editor.mutations.create("one")
-        async let second = editor.mutations.create("second")
+        async let first = editor.create("one")
+        async let second = editor.create("second")
         let outputs = try await [first.id, second.id]
         #expect(outputs == [3, 6])
-        try await editor.mutations.delete(3)
+        try await editor.delete(3)
     }
 
     @Test("A normalized local write changes the snapshot without changing the endpoint output",
@@ -689,7 +741,7 @@ extension BucketTypeTests {
             )
         ).tested(as: form)
         await posts.load()
-        let output = try await posts.mutations.create("Draft")
+        let output = try await posts.create("Draft")
         #expect(output == response)
         #expect(try posts[output.id].get() == stored)
     }
@@ -711,9 +763,9 @@ extension BucketTypeTests {
             )
         ).tested(as: form)
         await posts.load(using: .local)
-        await #expect(throws: Failure.endpoint) { try await posts.mutations.create("") }
+        await #expect(throws: Failure.endpoint) { try await posts.create("") }
         #expect(posts.error == nil)
-        let post = try await posts.mutations.create("Saved remotely")
+        let post = try await posts.create("Saved remotely")
         #expect(post == Post(id: 17, authorID: 1, title: "Saved remotely"))
         #expect(try posts.value.get().isEmpty)
         #expect(posts.error as? Failure == .save)
@@ -729,7 +781,7 @@ extension BucketTypeTests {
         #expect(!((mapped as Any) is any RemoteLoading))
         await options.load(using: .local)
         #expect(options.value == .available("Off"))
-        try await options.mutations.set(true)
+        try await options.set(true)
         #expect(bucket.value == .available(true))
         #expect(options.value == .available("On"))
         try await options.reset()
@@ -765,7 +817,7 @@ extension BucketTypeTests {
         #expect(first[2].map(\.code) == .available("2"))
         #expect(feeds[1].value == .available([1, 2]))
         #expect(!first.pagination.hasNextPage)
-        try await first.mutations.replace([3])
+        try await first.replace([3])
         #expect(first[3].isAvailable)
         first.markStale()
         #expect(first[3].isAvailable)

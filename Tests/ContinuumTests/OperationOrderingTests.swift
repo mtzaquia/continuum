@@ -142,7 +142,7 @@ struct OperationOrderingTests {
             )
         ).tested(as: form)
         await bucket.load()
-        let mutation = Task { try await bucket.mutations.edit(3) }
+        let mutation = Task { try await bucket.edit(3) }
         await endpoint.started()
         let (requests, requested) = AsyncStream<Void>.makeStream()
         let refresh = Task {
@@ -290,7 +290,7 @@ struct OperationOrderingTests {
         await disk.writeGate.started()
         let edit = Task {
             if !remoteFirst { requested.finish() }
-            return try await bucket.mutations.edit()
+            return try await bucket.edit()
         }
         for await _ in requests {}
         await disk.writeGate.finish(())
@@ -319,7 +319,7 @@ struct OperationOrderingTests {
         )).tested(as: form)
         await disk.write(0)
         await bucket.load()
-        let mutation = Task { try await bucket.mutations.edit() }
+        let mutation = Task { try await bucket.edit() }
         await disk.writeGate.started()
         let reset = Task {
             requested.finish()
@@ -389,8 +389,8 @@ struct OperationOrderingTests {
         await disk.write(9)
         await bucket.load()
         await disk.write(8)
-        if acknowledged { try await bucket.mutations.edit(10) }
-        let edit = Task { try await bucket.mutations.edit(12) }
+        if acknowledged { try await bucket.edit(10) }
+        let edit = Task { try await bucket.edit(12) }
         await endpoint.started()
         #expect(bucket.value == .available(12))
         await #expect(throws: EditFailure.rejected) { try await bucket.reset() }
@@ -469,7 +469,7 @@ struct OperationOrderingTests {
         ).tested(as: form)
         await bucket.load()
         let mutation = Task {
-            try await bucket.mutations.edit(4)
+            try await bucket.edit(4)
         }
         await gate.started()
         let refresh = Task {
@@ -506,9 +506,9 @@ struct OperationOrderingTests {
         await source.started()
 
         if reject {
-            await #expect(throws: EditFailure.rejected) { try await bucket.mutations.edit(1) }
+            await #expect(throws: EditFailure.rejected) { try await bucket.edit(1) }
         } else {
-            try await bucket.mutations.edit(1)
+            try await bucket.edit(1)
         }
         #expect(bucket.isLoading)
         #expect(!bucket.isLoaded)
@@ -542,7 +542,7 @@ struct OperationOrderingTests {
         ).tested(as: form)
         let load = Task { await bucket.load(using: .remote) }
         await old.started()
-        let mutation = Task { try await bucket.mutations.edit() }
+        let mutation = Task { try await bucket.edit() }
         await endpoint.started()
         #expect(bucket.isLoading)
         if loadFinishesFirst {
@@ -576,7 +576,7 @@ struct OperationOrderingTests {
         await bucket.load()
         let next = Task { try await bucket.loadNext() }
         await page.started()
-        try await bucket.mutations.edit()
+        try await bucket.edit()
         #expect(!bucket.pagination.isLoadingNextPage)
         await page.finish(2)
         await #expect(throws: CancellationError.self) { try await next.value }
@@ -603,10 +603,10 @@ struct OperationOrderingTests {
                 increment: .update { value, _ in .available(value + 1) } remote: { _ in throw EditFailure.rejected }
             )
         ).tested(as: form)
-        let first = Task { try await bucket.mutations.wait() }
+        let first = Task { try await bucket.wait() }
         await source.started()
         if cancelCaller { first.cancel() }
-        let mutation = Task { try await bucket.mutations.increment() }
+        let mutation = Task { try await bucket.increment() }
         await Task.yield()
         #expect(bucket.isLoading)
         #expect(!bucket.isLoaded)
@@ -636,7 +636,7 @@ struct OperationOrderingTests {
         if reset {
             try await bucket.reset()
         } else {
-            try await bucket.mutations.replace(12)
+            try await bucket.replace(12)
             #expect(bucket.value == .available(12))
         }
         await source.switchSession()
@@ -663,11 +663,11 @@ struct OperationOrderingTests {
             try Task.checkCancellation()
         })).tested(as: form)
 
-        let running = Task { try await bucket.mutations.edit(false) }
+        let running = Task { try await bucket.edit(false) }
         await endpoint.started()
         let pending = Task {
             requested.yield(())
-            return try await bucket.mutations.edit(true)
+            return try await bucket.edit(true)
         }
         var requests = queued.makeAsyncIterator()
         _ = await requests.next()
@@ -697,7 +697,7 @@ struct OperationOrderingTests {
         ).tested(as: form)
         await bucket.load()
         let mutation = Task {
-            try await bucket.mutations.edit(4)
+            try await bucket.edit(4)
         }
         await gate.started()
         mutation.cancel()
@@ -732,7 +732,7 @@ struct OperationOrderingTests {
         ).tested(as: form)
         await bucket.load()
         let mutation = Task {
-            try await bucket.mutations.edit(2)
+            try await bucket.edit(2)
         }
         await gate.started()
         let page = Task { try await bucket.loadNext() }
@@ -774,11 +774,11 @@ struct OperationOrderingTests {
         ).tested(as: form)
         await bucket.load()
         let first = Task {
-            try await bucket.mutations.edit(.first)
+            try await bucket.edit(.first)
         }
         await gate.started()
         let second = Task {
-            try await bucket.mutations.edit(.second)
+            try await bucket.edit(.second)
         }
         first.cancel()
         await gate.finish(())
@@ -874,7 +874,7 @@ struct OperationOrderingTests {
         ).tested(as: form)
         await bucket.load()
         let mutation = Task {
-            try await bucket.mutations.edit(4)
+            try await bucket.edit(4)
         }
         await gate.started()
         let refresh = Task { await bucket.load(using: .remote) }

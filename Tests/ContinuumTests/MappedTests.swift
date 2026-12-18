@@ -21,7 +21,7 @@ struct MappedTests {
         #expect(await iterator.next()?.value == .available(nil))
         #expect(calls == 1)
 
-        try await base.mutations.replace(2)
+        try await base.replace(2)
         #expect(mapped.value == .available("2"))
         #expect(await iterator.next()?.value == .available("2"))
         #expect(mapped.value == .available("2"))
@@ -42,7 +42,7 @@ struct MappedTests {
         var iterator = changes.makeAsyncIterator()
         let first = withObservationTracking { mapped.value } onChange: { signal.yield(()) }
         #expect(first == .available(2))
-        try await base.mutations.replace(4)
+        try await base.replace(4)
         #expect(mapped.value == .available(8))
         #expect(await iterator.next() != nil)
     }
@@ -140,7 +140,7 @@ struct MappedTests {
             _ = withObservationTracking { mapped.value } onChange: {
                 MainActor.assumeIsolated { _ = mapped.value }
             }
-            try await base.mutations.replace(value)
+            try await base.replace(value)
             #expect(mapped.value == .available(value * 10))
         }
     }
@@ -189,7 +189,7 @@ struct MappedTests {
             mutations: RemoteEdits<String, String, String>(edit: .remote { $0.uppercased() })
         )
         let mapped = Mapped(bucket, transform: Profile.init)
-        let save = mapped.mutations.edit.mapInput { (draft: Draft) in draft.title }.mapOutput(Profile.init)
+        let save = mapped.edit.mapInput { (draft: Draft) in draft.title }.mapOutput(Profile.init)
         let profile: Profile = try await save(Draft(title: "Sam"))
         #expect(profile == Profile("SAM"))
         #expect(mapped.value == .available(Profile("Stored")))
@@ -210,7 +210,7 @@ struct MappedTests {
         )
         let mapped = Mapped(base) { $0 * 10 }
         #expect(mapped.value == .available(10))
-        let edit = mapped.mutations.edit.mapInput { (value: String) in value.count }.mapOutput { value in
+        let edit = mapped.edit.mapInput { (value: String) in value.count }.mapOutput { value in
             Issue.record("A failed call has no output")
             return value
         }
@@ -229,7 +229,7 @@ struct MappedTests {
         let base = Bucket(Int.self, remote: .snapshot { 1 }, mutations: RemoteEdits<Int, Int, Void>(
             edit: .remote { input in #expect(input == 42) }
         ))
-        let submit = base.mutations.edit.mapInput { (_: Void) in 42 }.mapOutput { "Done" }
+        let submit = base.edit.mapInput { (_: Void) in 42 }.mapOutput { "Done" }
         try await base.reset()
         #expect(try await submit() == "Done")
         #expect(base.value == .available(1))

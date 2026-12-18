@@ -64,7 +64,7 @@ struct IntegrationTests {
         #expect(bucket.error is Failure)
 
         let edit = Task {
-            try await bucket.mutations.set(8)
+            try await bucket.set(8)
         }
         if case .available(8)? = (await received.next())?.value {} else {
             Issue.record("Expected Ensemble to receive the optimistic value")

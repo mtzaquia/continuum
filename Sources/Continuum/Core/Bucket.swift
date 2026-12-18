@@ -26,7 +26,7 @@ import Observation
 ///
 /// Local storage, remote loads, edits, compositions and updates use the same
 /// snapshot type. For ordered lookup by ID use an `IdentifiedArray` snapshot.
-/// Supply a ``MutationSet`` to call named edits through `bucket.mutations`.
+/// Supply a ``MutationSet`` to call named edits directly, as in `posts.create(draft)`.
 /// A ``RemoteMutationSet`` requires a remote snapshot or page provider.
 /// Omitting `mutations:` infers `Never` and hides that capability.
 ///
@@ -307,19 +307,18 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
 
 extension Bucket: Source, CompositionSource, Resetting {}
 
-extension Bucket: Mutating, MutationOwner where Operations: MutationSet, Operations.Snapshot == Snapshot {
-    /// The named mutations bound to this bucket's queue and snapshot.
-    public var mutations: BoundMutations<Operations> {
-        // Only read-only initializers (Operations == Never) omit the definitions.
+extension Bucket: Mutating where Operations: MutationSet, Operations.Snapshot == Snapshot {
+    /// Returns a callable that retains this bucket and submits the edit when invoked.
+    public subscript<Input, Output>(
+        dynamicMember key: KeyPath<Operations, Operations.Mutation<Input, Output>> & Sendable
+    ) -> BoundMutation<Input, Output> {
         guard let definitions else { preconditionFailure("Missing mutation set") }
-        return BoundMutations(definitions: definitions, owner: self)
-    }
-
-    func submit<Input, Output>(
-        _ definition: MutationDefinition<Operations, Input, Output>, input: Input, kind: BucketMutationKind
-    ) async throws -> Output {
-        try await runMutation(kind) { [self] queue in
-            try await performMutation(definition, input: input, kind: kind, in: queue)
+        let definition = definitions[keyPath: key]
+        let kind = BucketMutationKind.binding(key)
+        return BoundMutation { [self] input in
+            try await runMutation(kind) { [self] queue in
+                try await performMutation(definition, input: input, kind: kind, in: queue)
+            }
         }
     }
 }

@@ -139,9 +139,13 @@ extension MappedBucket: Paginating where Loading: PaginatedLoadingKind {
 }
 
 extension MappedBucket: Mutating where Operations: MutationSet, Operations.Snapshot == Original {
-    /// The original operations with their declared input and output types.
+    /// Binds the original operation with its declared input and output types.
     /// Use ``BoundMutation/mapInput(_:)`` and ``BoundMutation/mapOutput(_:)`` to adapt individual calls.
-    public var mutations: BoundMutations<Operations> { bucket.mutations }
+    public subscript<Input, Output>(
+        dynamicMember key: KeyPath<Operations, Operations.Mutation<Input, Output>> & Sendable
+    ) -> BoundMutation<Input, Output> {
+        bucket[dynamicMember: key]
+    }
 }
 
 extension MappedBucket: Resetting {

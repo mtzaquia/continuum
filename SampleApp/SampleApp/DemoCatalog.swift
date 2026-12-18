@@ -168,7 +168,7 @@ final class DemoCatalog {
             detail: "The bucket publishes and persists the optimistic edit before the request."
         )
         do {
-            try await products.mutations.store(product)
+            try await products.store(product)
             record(
                 .success,
                 title: "Server item stored",
@@ -190,7 +190,7 @@ final class DemoCatalog {
             detail: "The bucket removes \(product.name) while the request is in flight."
         )
         do {
-            try await products.mutations.remove(product.id)
+            try await products.remove(product.id)
             record(
                 .success,
                 title: "Product removed",

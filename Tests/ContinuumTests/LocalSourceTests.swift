@@ -20,13 +20,13 @@ struct LocalSourceTests {
             mutations: ValueEdits()
         ).tested(as: form)
         await bucket.load()
-        try await bucket.mutations.write(.available(nil))
+        try await bucket.write(.available(nil))
         #expect(await store.value == .available(nil))
         try await bucket.reset()
         #expect(!bucket.isLoaded)
         await bucket.load()
         #expect(bucket.value == .available(nil))
-        try await bucket.mutations.write(.unavailable)
+        try await bucket.write(.unavailable)
         #expect(await store.value == .unavailable)
         await bucket.load()
         #expect(!bucket.isLoaded)
@@ -57,7 +57,7 @@ struct LocalSourceTests {
             )
         ).tested(as: form)
         await bucket.load()
-        let edit = Task { try await bucket.mutations.edit(2) }
+        let edit = Task { try await bucket.edit(2) }
         await endpoint.started()
         #expect(await store.value == 2)
         try await bucket.reset()
@@ -159,7 +159,7 @@ struct LocalSourceTests {
             )
         ).tested(as: form)
         await bucket.load()
-        let output = try await bucket.mutations.edit([2, 1])
+        let output = try await bucket.edit([2, 1])
         #expect(output == [2, 1])
         #expect(bucket.error == nil)
 
@@ -225,7 +225,7 @@ struct LocalSourceTests {
         await bucket.load(using: .remote)
         try await bucket.loadNext()
         #expect(bucket.value == .available(2))
-        try await bucket.mutations.replace(3)
+        try await bucket.replace(3)
         #expect(bucket.value == .available(3))
         await bucket.load(using: .remote)
         #expect(bucket.value == .available(1))
@@ -342,9 +342,9 @@ struct LocalSourceTests {
             )
         ).tested(as: form)
         await bucket.load()
-        try await bucket.mutations.edit(11)
+        try await bucket.edit(11)
         #expect(bucket.value == .available(10))
-        try await bucket.mutations.edit(-1)
+        try await bucket.edit(-1)
         #expect(bucket.value == .available(10))
         #expect(await store.value == 10)
     }
@@ -369,7 +369,7 @@ struct LocalSourceTests {
             mutations: Replacement<Record>()
         ).tested(as: form)
         await bucket.load()
-        let edit = Task { try await bucket.mutations.replace(optimistic) }
+        let edit = Task { try await bucket.replace(optimistic) }
         await write.started()
         let current = withObservationTracking { bucket.value } onChange: {
             Issue.record("An equal stored value should not publish twice")
@@ -405,7 +405,7 @@ struct LocalSourceTests {
             )
         ).tested(as: form)
         await bucket.load()
-        try await bucket.mutations.edit(Entry(id: 1, name: "pending"))
+        try await bucket.edit(Entry(id: 1, name: "pending"))
         #expect(try bucket.value.get().map(\.name) == ["confirmed"])
         #expect(await store.value?.map(\.name) == ["confirmed"])
     }
@@ -441,7 +441,7 @@ struct LocalSourceTests {
         #expect(bucket.error == nil)
         await bucket.load()
         #expect(bucket.value == .available(3))
-        try await bucket.mutations.write(.available(4))
+        try await bucket.write(.available(4))
         await bucket.load(using: .local)
         #expect(bucket.value == .available(4))
         try await bucket.reset()
@@ -520,13 +520,13 @@ struct LocalSourceTests {
         ).tested(as: form)
         await bucket.load()
         #expect(bucket.value == .available(1))
-        try await bucket.mutations.edit(nil)
+        try await bucket.edit(nil)
         #expect(bucket.value == .available(nil))
 
         await bucket.load()
         #expect(bucket.value == .available(nil))
         #expect(bucket.isLoaded)
-        try await bucket.mutations.edit(2)
+        try await bucket.edit(2)
         #expect(bucket.value == .available(2))
 
         try await bucket.reset()
@@ -573,7 +573,7 @@ struct LocalSourceTests {
             ).tested(as: form)
         }
         #expect(buckets["first"].value == .available(1))
-        try await buckets["first"].mutations.write(.available(9))
+        try await buckets["first"].write(.available(9))
         await buckets["first"].load()
         #expect(buckets["first"].value == .available(9))
         #expect(buckets["second"].value == .available(1))
@@ -628,20 +628,20 @@ struct LocalSourceTests {
             )
         ).tested(as: form)
 
-        try await bucket.mutations.edit(2)
+        try await bucket.edit(2)
         #expect(edits == 0)
         #expect(!bucket.isLoaded)
         #expect(await store.value == 7)
 
         await bucket.load()
         #expect(bucket.value == .available(7))
-        try await bucket.mutations.edit(2)
+        try await bucket.edit(2)
         #expect(edits == 1)
         #expect(bucket.value == .available(9))
         #expect(await store.value == 9)
 
         try await bucket.reset()
-        try await bucket.mutations.edit(2)
+        try await bucket.edit(2)
         #expect(edits == 1)
         #expect(!bucket.isLoaded)
         #expect(await store.value == nil)
@@ -958,7 +958,7 @@ struct LocalSourceTests {
         #expect(bucket.value == .available(1))
         await store.write(2)
         await #expect(throws: Failure.rejected) {
-            try await bucket.mutations.edit(3)
+            try await bucket.edit(3)
         }
         #expect(bucket.value == .available(1))
         #expect(await store.value == 2)

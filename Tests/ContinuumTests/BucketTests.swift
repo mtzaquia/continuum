@@ -108,7 +108,7 @@ struct BucketTests {
             edit: .update(id: \.id) { _, label in label }
         )).tested(as: form)
         await feed.load()
-        try await feed.mutations.edit(Label(id: 1, text: "edited"))
+        try await feed.edit(Label(id: 1, text: "edited"))
         try await feed.loadNext()
         #expect(try feed.value.get().map(\.text) == ["edited", "updated", "three"])
         await feed.load(using: .local)
@@ -167,12 +167,12 @@ struct BucketTests {
         #expect(count.isLoaded == false)
 
         await count.load()
-        try await count.mutations.write(.available(3))
+        try await count.write(.available(3))
 
         #expect(count.value == .available(3))
         #expect(count.isLoaded)
 
-        try await count.mutations.write(.unavailable)
+        try await count.write(.unavailable)
 
         #expect(count.value == .unavailable)
         #expect(count.isLoaded == false)
@@ -190,7 +190,7 @@ struct BucketTests {
                 changed()
             }
 
-            try await count.mutations.write(.available(1))
+            try await count.write(.available(1))
         }
     }
 
@@ -242,7 +242,7 @@ struct BucketTests {
         var updates = labels.makeAsyncIterator()
         _ = await updates.next()
 
-        try await labels.mutations.delete(1)
+        try await labels.delete(1)
 
         #expect(labels.isLoaded)
         #expect(labels.value == .available([]))
@@ -458,13 +458,13 @@ struct BucketTests {
 
         await labels[.buy].load()
         await labels[.sell].load()
-        try await labels[.buy].mutations.put(Label(id: 1, text: "buy"))
-        try await labels[.sell].mutations.put(Label(id: 1, text: "sell"))
+        try await labels[.buy].put(Label(id: 1, text: "buy"))
+        try await labels[.sell].put(Label(id: 1, text: "sell"))
 
         #expect(labels[.buy][1].map(\.text) == .available("buy"))
         #expect(labels[.sell][1].map(\.text) == .available("sell"))
 
-        try await labels[.buy].mutations.delete(1)
+        try await labels[.buy].delete(1)
 
         #expect(labels[.buy].isLoaded)
         #expect(labels[.buy].value == .available([]))
@@ -513,7 +513,7 @@ struct BucketTests {
                 changed()
             }
 
-            try await buying.mutations.put(Label(id: 1, text: "buy"))
+            try await buying.put(Label(id: 1, text: "buy"))
         }
     }
 
@@ -531,10 +531,10 @@ struct BucketTests {
         ).tested(as: form)
         await labels.load()
 
-        try await labels.mutations.put(Label(id: 1, text: "one"))
-        try await labels.mutations.put(Label(id: 2, text: "two"))
-        try await labels.mutations.delete(1)
-        try await labels.mutations.delete(2)
+        try await labels.put(Label(id: 1, text: "one"))
+        try await labels.put(Label(id: 2, text: "two"))
+        try await labels.delete(1)
+        try await labels.delete(2)
 
         let snapshots = await writes.snapshots
         #expect(snapshots.count == 4)
@@ -576,14 +576,14 @@ struct BucketTests {
         ).tested(as: form)
         await labels.load()
 
-        try await labels.mutations.save()
+        try await labels.save()
 
         #expect(try labels.value.get().elements == [authoritative])
         #expect(await remoteStores.snapshots == [submitted])
         #expect(await calls.values == ["local", "remote store", "local"])
         #expect(await writes.snapshots == [[submitted], [authoritative]])
 
-        try await labels.mutations.remove()
+        try await labels.remove()
 
         #expect(labels.isLoaded)
         #expect(labels.value == .available([]))
@@ -621,7 +621,7 @@ struct BucketTests {
         ).tested(as: form)
         await labels.load()
         let mutation = Task {
-            try await labels.mutations.edit(Label(id: 1, text: "draft"))
+            try await labels.edit(Label(id: 1, text: "draft"))
         }
         await remoteStore.waitForLoads(1)
 
@@ -668,7 +668,7 @@ struct BucketTests {
         ).tested(as: form)
         await labels.load()
 
-        try await labels.mutations.edit(Label(id: 1, text: "draft"))
+        try await labels.edit(Label(id: 1, text: "draft"))
 
         #expect(try labels.value.get().ids == [2])
         #expect(labels[1] == .unavailable)
@@ -695,12 +695,12 @@ struct BucketTests {
         ).tested(as: form)
         await count.load()
 
-        try await count.mutations.save()
+        try await count.save()
 
         #expect(count.value == .available(3))
         #expect(await stored.snapshots == [3])
 
-        try await count.mutations.remove()
+        try await count.remove()
 
         #expect(count.value == .unavailable)
         #expect(count.isLoaded == false)
@@ -730,7 +730,7 @@ struct BucketTests {
         await labels.load()
 
         let mutation = Task {
-            try await labels.mutations.edit(Label(id: 2, text: "new"))
+            try await labels.edit(Label(id: 2, text: "new"))
         }
         await remoteStore.waitForLoads(1)
 
@@ -780,7 +780,7 @@ struct BucketTests {
             )
         ).tested(as: form)
         await #expect(throws: TestError.self) {
-            try await count.mutations.edit(1)
+            try await count.edit(1)
         }
         #expect(await writes.snapshots.isEmpty)
         #expect(count.value == .unavailable)
@@ -811,7 +811,7 @@ struct BucketTests {
         await labels.load()
 
         let mutation = Task {
-            try await labels.mutations.edit(existing.id)
+            try await labels.edit(existing.id)
         }
         await remoteRemove.waitForLoads(1)
 
@@ -856,7 +856,7 @@ struct BucketTests {
         await labels.load()
 
         await #expect(throws: TestError.self) {
-            try await labels.mutations.edit(Label(id: 2, text: "remote"))
+            try await labels.edit(Label(id: 2, text: "remote"))
         }
 
         #expect(await remoteStores.value == 0)
@@ -879,8 +879,8 @@ struct BucketTests {
         ).tested(as: form)
         await count.load()
 
-        try await count.mutations.write(.available(3))
-        try await count.mutations.write(.unavailable)
+        try await count.write(.available(3))
+        try await count.write(.unavailable)
 
         let snapshots = await writes.snapshots
         #expect(snapshots.count == 2)
@@ -904,12 +904,12 @@ struct BucketTests {
         await labels.load()
 
         let first = Task {
-            try await labels.mutations.put(Label(id: 1, text: "one"))
+            try await labels.put(Label(id: 1, text: "one"))
         }
         await writes.waitForWrites(1)
 
         let second = Task {
-            try await labels.mutations.put(Label(id: 2, text: "two"))
+            try await labels.put(Label(id: 2, text: "two"))
         }
         await Task.yield()
 
@@ -1102,21 +1102,21 @@ struct BucketTests {
         #expect(labels.isLoaded == false)
 
         await labels.load()
-        try await labels.mutations.put(Label(id: 3, text: "three"))
-        try await labels.mutations.put(Label(id: 1, text: "one"))
-        try await labels.mutations.put(Label(id: 2, text: "two"))
+        try await labels.put(Label(id: 3, text: "three"))
+        try await labels.put(Label(id: 1, text: "one"))
+        try await labels.put(Label(id: 2, text: "two"))
 
         #expect(try labels.value.get().count == 3)
         #expect(try labels.value.get().ids == [3, 1, 2])
         #expect(try labels.value.get().map(\.text) == ["three", "one", "two"])
 
-        try await labels.mutations.put(Label(id: 1, text: "ONE"))
+        try await labels.put(Label(id: 1, text: "ONE"))
 
         #expect(try labels.value.get().ids == [3, 1, 2])
         #expect(try labels.value.get().map(\.text) == ["three", "ONE", "two"])
 
-        try await labels.mutations.delete(1)
-        try await labels.mutations.put(Label(id: 1, text: "one-again"))
+        try await labels.delete(1)
+        try await labels.put(Label(id: 1, text: "one-again"))
 
         #expect(try labels.value.get().ids == [3, 2, 1])
         #expect(try labels.value.get().map(\.text) == ["three", "two", "one-again"])
@@ -1683,8 +1683,8 @@ struct BucketTests {
         ).tested(as: form)
         await labels.load()
 
-        try await labels.mutations.save()
-        try await labels.mutations.remove()
+        try await labels.save()
+        try await labels.remove()
 
         #expect(try labels.value.get().ids == [2])
         #expect(labels[2].map(\.text) == .available("remote"))
@@ -1910,7 +1910,7 @@ struct BucketTests {
         let pending = Task { try await bucket.loadNext() }
         await next.waitForLoads(1)
 
-        try await bucket.mutations.edit(20)
+        try await bucket.edit(20)
         #expect(bucket.pagination.hasNextPage)
         #expect(bucket.value == .available([20]))
         await next.complete(load: 1, with: Page(value: [1], next: nil))
@@ -2228,7 +2228,7 @@ struct BucketTests {
             )
         ).tested(as: form)
         await bucket.load()
-        try await bucket.mutations.edit("edited")
+        try await bucket.edit("edited")
         try await bucket.loadNext()
         #expect(bucket.value == .available(Feed(title: "edited", values: [1, 2, 2, 3])))
         await bucket.load(using: .remote)
@@ -2359,7 +2359,7 @@ struct BucketTests {
         let labels = Bucket(Labels.self, local: .inMemory(initialValue: .available([])) { events }, mutations: ItemEdits())
             .tested(as: form)
         await labels.load()
-        try await labels.mutations.put(Label(id: 1, text: "one"))
+        try await labels.put(Label(id: 1, text: "one"))
 
         continuation.yield()
         while labels.isLoaded {

@@ -29,7 +29,7 @@ struct ObservationLifetimeTests {
         )
         weak var owner: Bucket<Int, Replacement<Int>, LoadingKind.Local>?
         owner = bucket
-        var replace = bucket?.tested(as: form).mutations.replace
+        var replace = bucket?.tested(as: form).replace
         bucket = nil
         try await replace?(2)
         #expect(owner?.value == .available(2))
@@ -99,10 +99,10 @@ struct ObservationLifetimeTests {
         do {
             let value = Payload()
             buffered = value
-            try await bucket.mutations.write(.available(value))
+            try await bucket.write(.available(value))
             await composition.load()
         }
-        try await bucket.mutations.write(.available(Payload()))
+        try await bucket.write(.available(Payload()))
         await composition.load()
         #expect(buffered != nil)
         iterator = nil
@@ -126,9 +126,9 @@ struct ObservationLifetimeTests {
         }
         var acknowledgements = evaluated.makeAsyncIterator()
         #expect(await acknowledgements.next() == 1)
-        try await bucket.mutations.write(.available(2))
+        try await bucket.write(.available(2))
         #expect(await acknowledgements.next() == 2)
-        try await bucket.mutations.write(.available(3))
+        try await bucket.write(.available(3))
         #expect(await acknowledgements.next() == 3)
 
         for expected in [2, 3] {

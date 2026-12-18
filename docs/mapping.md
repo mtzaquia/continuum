@@ -1,6 +1,6 @@
 # Map a shared bucket to a domain model
 
-Starting in [3.0.0-beta.7](../CHANGELOG.md#300-beta7), a shared library can own the profile bucket and its endpoints while your app defines `Profile`. Use `Mapped` in the app to convert the library’s `ProfileDTO` into a `Profile`. Edits from either module reach the same bucket.
+A shared library can own the profile bucket and its endpoints while your app defines `Profile`. Use `Mapped` in the app to convert the library’s `ProfileDTO` into a `Profile`. Edits from either module reach the same bucket.
 
 ## Read the domain model
 
@@ -32,6 +32,8 @@ Keep the transform pure and nonthrowing. It runs synchronously on the main actor
 
 ## Adapt a mutation
 
+This example uses direct calls from this checkout. See the [beta.7 example](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/mapping.md#adapt-a-mutation) if you use the published package.
+
 Suppose the shared bucket declares `rename` as `Mutation<String, ProfileDTO>`. The mapped bucket forwards that exact operation. The app can keep the mapped source and the adapted call together, exposing only domain types to the editor.
 
 ```swift
@@ -47,7 +49,7 @@ struct ProfileEditor {
   init(_ repository: Repository) {
     let mapped = Mapped(repository.profile, transform: Profile.init)
     profile = mapped
-    rename = mapped.mutations.rename
+    rename = mapped.rename
       .mapInput { (edit: Rename) in edit.name }
       .mapOutput(Profile.init)
   }

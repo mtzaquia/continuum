@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Call named mutations directly on a bucket, a mapped bucket or `any Mutating<PostMutations>`. Replace `posts.mutations.create(draft)` with `posts.create(draft)`. The `mutations:` initializer argument stays the same.
+- `Mutating` now requires a key-path subscript. The `mutations` property and `BoundMutations` are removed. A saved call such as `let create = posts.create` still returns a `BoundMutation` that supports `mapInput` and `mapOutput`. [Migrate from beta.7](docs/migrating-from-beta-7.md)
+
 ## 3.0.0-beta.7
 
 Continuum 3.0 lets a shared library own loading, storage and edits while each app reads the same data through its own domain models.

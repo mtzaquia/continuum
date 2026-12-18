@@ -20,36 +20,6 @@
 //  SOFTWARE.
 //
 
-@MainActor
-protocol MutationOwner<Operations>: AnyObject, Sendable {
-    associatedtype Operations: MutationSet
-
-    func submit<Input, Output>(
-        _ definition: MutationDefinition<Operations, Input, Output>, input: Input, kind: BucketMutationKind
-    ) async throws -> Output
-}
-
-/// The callable mutations of one bucket. Retaining this value retains the bucket.
-///
-/// Access a stored declaration by name, for example `posts.mutations.create(draft)`.
-/// Only declarations from the bucket's mutation set participate in lookup.
-@dynamicMemberLookup
-public struct BoundMutations<Operations: MutationSet>: Sendable {
-    let definitions: Operations
-    let owner: any MutationOwner<Operations>
-
-    /// Binds a declaration to this bucket. The call itself enters the queue.
-    public subscript<Input, Output>(
-        dynamicMember key: KeyPath<Operations, MutationDefinition<Operations, Input, Output>>
-    ) -> BoundMutation<Input, Output> {
-        let definition = definitions[keyPath: key]
-        let kind = BucketMutationKind.binding(key)
-        return BoundMutation { [owner] input in
-            try await owner.submit(definition, input: input, kind: kind)
-        }
-    }
-}
-
 /// A named operation that retains its bucket and uses its current queue on each call.
 public struct BoundMutation<Input: Sendable, Output: Sendable>: Sendable {
     let run: @MainActor @Sendable (Input) async throws -> Output
