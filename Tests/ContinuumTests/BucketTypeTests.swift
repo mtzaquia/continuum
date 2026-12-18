@@ -16,10 +16,10 @@ struct BucketTypeTests {
         requireSendable((any Resetting).self)
     }
 
-    @Test("A refresh can send standalone and combined capabilities to child tasks")
-    func concurrentRefresh() async {
+    @Test("A refresh can send standalone and combined capabilities to child tasks", arguments: BucketForm.allCases)
+    func concurrentRefresh(form: BucketForm) async {
         let feeds = Partitioned<Int, any Source<[Int]> & RemoteLoading> { id in
-            Bucket(remote: .snapshot { [id] })
+            Bucket(remote: .snapshot { [id] }).tested(as: form)
         }
         let first = feeds[1]
         let second: any RemoteLoading = feeds[2]
@@ -31,8 +31,9 @@ struct BucketTypeTests {
         #expect(feeds[2].value == .available([2]))
     }
 
-    @Test("Views can use the same source for editable buckets and composed results")
-    func sourceCapabilities() async throws {
+    @Test("Views can use the same source for editable buckets and composed results",
+          arguments: BucketForm.allCases)
+    func sourceCapabilities(form: BucketForm) async throws {
         typealias Cards = IdentifiedArrayOf<Card>
         let bucket = Bucket(
             Cards.self,
@@ -42,7 +43,7 @@ struct BucketTypeTests {
                 Page(value: [Card(id: id, code: "b")], next: nil)
             },
             mutations: Replacement<Cards>()
-        )
+        ).tested(as: form)
         let pages: any Source<Cards> & Paginating & Mutating<Replacement<Cards>> & RemoteLoading = bucket
         let child = Composition { Input(pages) } transform: { $0 }
         let sources: [any Source<Cards>] = [pages, child]
@@ -67,11 +68,12 @@ struct BucketTypeTests {
         #expect(pages.pagination.hasNextPage)
     }
 
-    @Test("Partitions expose only the requested capabilities and share one bucket per key")
-    func partitionCapabilities() async throws {
+    @Test("Partitions expose only the requested capabilities and share one bucket per key",
+          arguments: BucketForm.allCases)
+    func partitionCapabilities(form: BucketForm) async throws {
         typealias Options = any Source<Bool> & RemoteLoading & Mutating<OptionMutations> & Resetting
         let options = Partitioned<String, Options> { _ in
-            Bucket(remote: .snapshot { false }, mutations: OptionMutations())
+            Bucket(remote: .snapshot { false }, mutations: OptionMutations()).tested(as: form)
         }
 
         let loader: any RemoteLoading = options["A"]
@@ -127,21 +129,21 @@ struct BucketTypeTests {
         }
     }
 
-    @Test("A collection used as a single value preserves duplicates")
-    func atomicArray() {
-        let values = Bucket(local: .inMemory(initialValue: .available([1, 2, 1])))
+    @Test("A collection used as a single value preserves duplicates", arguments: BucketForm.allCases)
+    func atomicArray(form: BucketForm) {
+        let values = Bucket(local: .inMemory(initialValue: .available([1, 2, 1]))).tested(as: form)
         #expect(values.value == .available([1, 2, 1]))
     }
 
-    @Test("Array pages append and identified pages update existing entries")
-    func paginatedArrays() async throws {
+    @Test("Array pages append and identified pages update existing entries", arguments: BucketForm.allCases)
+    func paginatedArrays(form: BucketForm) async throws {
         let source = RemoteSource.initial {
             Page(value: [2, 1], next: 3)
         } next: { Page(value: [1, $0], next: nil) }
-        let value = Bucket(remote: source)
+        let value = Bucket(remote: source).tested(as: form)
         let indexed = Bucket(remote: .initial {
             Page(value: indexedInts([2, 1]), next: 3)
-        } next: { Page(value: indexedInts([1, $0]), next: nil) })
+        } next: { Page(value: indexedInts([1, $0]), next: nil) }).tested(as: form)
 
         await value.load()
         await indexed.load()
@@ -159,21 +161,24 @@ struct BucketTypeTests {
         #expect(!value.pagination.hasNextPage)
     }
 
-    @Test("Paginated buckets infer a custom index with and without mutations")
-    func paginatedConstruction() async throws {
+    @Test("Paginated buckets infer a custom index with and without mutations",
+          arguments: BucketForm.allCases)
+    func paginatedConstruction(form: BucketForm) async throws {
         let source = RemoteSource.initial {
             Page(value: IdentifiedArray(uniqueElements: [Item(code: "a")], id: \.code), next: "b")
         } next: { cursor in
             Page(value: IdentifiedArray(uniqueElements: [Item(code: cursor)], id: \.code), next: nil)
         }
-        let readOnly = Bucket(remote: source)
+        let readOnlyBase = Bucket(remote: source)
         typealias Edits = TestEdits<IdentifiedArray<String, Item>, String>
-        let editable = Bucket(remote: source, mutations: Edits(
+        let editableBase = Bucket(remote: source, mutations: Edits(
             edit: .update(id: \.self) { _, _ in Item(code: "edited") }
         ))
-        let _: Bucket<IdentifiedArray<String, Item>, Never, LoadingKind.RemotePaginated> = readOnly
-        let _: Bucket<IdentifiedArray<String, Item>, Edits, LoadingKind.RemotePaginated> = editable
+        let _: Bucket<IdentifiedArray<String, Item>, Never, LoadingKind.RemotePaginated> = readOnlyBase
+        let _: Bucket<IdentifiedArray<String, Item>, Edits, LoadingKind.RemotePaginated> = editableBase
 
+        let readOnly = readOnlyBase.tested(as: form)
+        let editable = editableBase.tested(as: form)
         await readOnly.load()
         await editable.load()
         try await editable.mutations.edit("a")
@@ -183,8 +188,9 @@ struct BucketTypeTests {
         #expect(try editable.value.get().ids == ["edited", "b"])
     }
 
-    @Test("Sources choose independent indexes and support typed mutation on a custom ID")
-    func sharedSource() async throws {
+    @Test("Sources choose independent indexes and support typed mutation on a custom ID",
+          arguments: BucketForm.allCases)
+    func sharedSource(form: BucketForm) async throws {
         let cards = [Card(id: 1, code: "a"), Card(id: 2, code: "b")]
         let edits = TestEdits<IdentifiedArray<String, Card>, String>(
             edit: .update(id: \.self) { card, _ in Card(id: card.id, code: "c") }
@@ -193,8 +199,8 @@ struct BucketTypeTests {
             IdentifiedArray<String, Card>.self,
             remote: .snapshot { IdentifiedArray(uniqueElements: cards, id: \.code) },
             mutations: edits
-        )
-        let byID = Bucket(remote: .snapshot { IdentifiedArrayOf<Card>(uniqueElements: cards) })
+        ).tested(as: form)
+        let byID = Bucket(remote: .snapshot { IdentifiedArrayOf<Card>(uniqueElements: cards) }).tested(as: form)
         await byCode.load()
         await byID.load()
         #expect(try byCode["a"].get().id == 1)
@@ -204,8 +210,9 @@ struct BucketTypeTests {
         #expect(try byCode["c"].get().id == 1)
     }
 
-    @Test("Whole edits preserve the replacement collection's index and all its entries")
-    func replacementKeyPath() async throws {
+    @Test("Whole edits preserve the replacement collection's index and all its entries",
+          arguments: BucketForm.allCases)
+    func replacementKeyPath(form: BucketForm) async throws {
         let replacement = IdentifiedArray(
             uniqueElements: [Card(id: 1, code: "a"), Card(id: 1, code: "bb")],
             id: \Card.code.count
@@ -214,30 +221,31 @@ struct BucketTypeTests {
             IdentifiedArrayOf<Card>.self,
             local: .inMemory(initialValue: .available([])),
             mutations: Replacement<IdentifiedArrayOf<Card>>()
-        )
+        ).tested(as: form)
         try await bucket.mutations.replace(replacement)
         #expect(try bucket.value.get().ids == [1, 2])
         #expect(try bucket[1].get().code == "a")
         #expect(try bucket[2].get().code == "bb")
     }
 
-    @Test("An identified snapshot determines the item and ID types")
-    func indexedLookup() async throws {
+    @Test("An identified snapshot determines the item and ID types", arguments: BucketForm.allCases)
+    func indexedLookup(form: BucketForm) async throws {
         let first = Card(id: 1, code: "first")
         let last = Card(id: 1, code: "last")
         let seed = IdentifiedArrayOf([first, last], uniquingIDsWith: { _, latest in latest })
-        let bucket = Bucket(local: .inMemory(initialValue: .available(seed)))
+        let bucket = Bucket(local: .inMemory(initialValue: .available(seed))).tested(as: form)
         #expect(try bucket.value.get().count == 1)
         #expect(bucket[1].map(\.code) == .available("last"))
         try await bucket.reset()
         #expect(!bucket[1].isAvailable)
     }
 
-    @Test("Items distinguish positions from numeric IDs and observe changes after a read")
-    func identifiedItems() async throws {
+    @Test("Items distinguish positions from numeric IDs and observe changes after a read",
+          arguments: BucketForm.allCases)
+    func identifiedItems(form: BucketForm) async throws {
         let bucket = Bucket(IdentifiedArrayOf<Card>.self, local: .inMemory(initialValue: .available([
             Card(id: 1, code: "latest"), Card(id: 0, code: "second"),
-        ])))
+        ]))).tested(as: form)
         var copy = try bucket.value.get()
         #expect(Array(copy.ids) == [1, 0])
         #expect(copy[0].code == "latest")
@@ -258,20 +266,20 @@ struct BucketTypeTests {
         #expect(copy[id: 0]?.code == "second")
     }
 
-    @Test("Buckets with the same name have independent snapshots")
-    func namedBuckets() {
-        let first = Bucket(IdentifiedArrayOf<Card>.self, name: "cards")
+    @Test("Buckets with the same name have independent snapshots", arguments: BucketForm.allCases)
+    func namedBuckets(form: BucketForm) {
+        let first = Bucket(IdentifiedArrayOf<Card>.self, name: "cards").tested(as: form)
         let second = Bucket(
             IdentifiedArrayOf<Card>.self, name: "cards",
             local: .inMemory(initialValue: .available([Card(id: 1, code: "standard")]))
-        )
+        ).tested(as: form)
         #expect(second[1].isAvailable)
         #expect(!first[1].isAvailable)
         #expect(throws: AvailabilityError.unavailable) { try first[1].get() }
     }
 
-    @Test("An index reflects ID changes and rollback")
-    func updatedID() async throws {
+    @Test("An index reflects ID changes and rollback", arguments: BucketForm.allCases)
+    func updatedID(form: BucketForm) async throws {
         enum Failure: Error { case rejected }
         let gate = OperationGate<Void>()
         let bucket = Bucket(
@@ -283,7 +291,7 @@ struct BucketTypeTests {
                     throw Failure.rejected
                 }
             )
-        )
+        ).tested(as: form)
         #expect(bucket[1].isAvailable)
         let edit = Task { try await bucket.mutations.edit(1) }
         await gate.started()
@@ -295,47 +303,61 @@ struct BucketTypeTests {
         #expect(!bucket[2].isAvailable)
     }
 
-    @Test("Repository properties infer bucket types from their sources")
-    func repositorySnapshots() async {
+    @Test("Repository properties infer bucket types from their sources",
+          arguments: BucketForm.allCases)
+    func repositorySnapshots(form: BucketForm) async {
         let repository: any BucketRepository = TestRepository()
-        await repository.options.load()
-        #expect(repository.options.value == .available(true))
-        await repository.optionsByRegion["eu"].load()
-        #expect(repository.optionsByRegion["eu"].value == .available(["eu"]))
-        await repository.cards.load()
-        #expect(repository.cards[1].map(\.code) == .available("standard"))
-        await repository.cardsByRegion["eu"].load()
-        #expect(repository.cardsByRegion["eu"][2].map(\.code) == .available("eu"))
-        await repository.cardsByCode.load()
-        #expect(repository.cardsByCode["standard"].map(\.id) == .available(1))
-        await repository.itemsByRegion["eu"].load()
-        #expect(repository.itemsByRegion["eu"]["eu"].map(\.code) == .available("eu"))
+        let regionalOptions = repository.optionsByRegion["eu"].tested(as: form)
+        let options = repository.options.tested(as: form)
+        let byCode = repository.cardsByCode.tested(as: form)
+        let regionalCards = repository.cardsByRegion["eu"].tested(as: form)
+        let cards = repository.cards.tested(as: form)
+        let regionalItems = repository.itemsByRegion["eu"].tested(as: form)
+
+        await options.load()
+        #expect(options.value == .available(true))
+        await regionalOptions.load()
+        #expect(regionalOptions.value == .available(["eu"]))
+        await cards.load()
+        #expect(cards[1].map(\.code) == .available("standard"))
+        await regionalCards.load()
+        #expect(regionalCards[2].map(\.code) == .available("eu"))
+        await byCode.load()
+        #expect(byCode["standard"].map(\.id) == .available(1))
+        await regionalItems.load()
+        #expect(regionalItems["eu"].map(\.code) == .available("eu"))
     }
 
-    @Test("Typed buckets preserve operations in repository requirements and partitions")
-    func mutableRepositorySnapshots() async throws {
+    @Test("Typed buckets preserve operations in repository requirements and partitions",
+          arguments: BucketForm.allCases)
+    func mutableRepositorySnapshots(form: BucketForm) async throws {
         let repository: any MutableBucketRepository = MutableTestRepository()
         let indexed: Partitioned<String, Bucket<IdentifiedArrayOf<Card>, CardMutations, LoadingKind.Remote>> =
             repository.cardsByRegion
-        let cards: Bucket<IdentifiedArrayOf<Card>, CardMutations, LoadingKind.Remote> = repository.cards
+        let base: Bucket<IdentifiedArrayOf<Card>, CardMutations, LoadingKind.Remote> = repository.cards
+        let cards = base.tested(as: form)
+        let eu = indexed["eu"].tested(as: form)
+        let us = indexed["us"].tested(as: form)
+        let option = repository.option.tested(as: form)
+        let regionalOption = repository.optionsByRegion["eu"].tested(as: form)
 
         await cards.load()
-        await indexed["eu"].load()
-        await indexed["us"].load()
-        await repository.option.load()
-        await repository.optionsByRegion["eu"].load()
+        await eu.load()
+        await us.load()
+        await option.load()
+        await regionalOption.load()
 
         try await cards.mutations.clear()
-        try await indexed["eu"].mutations.clear()
-        try await repository.option.mutations.set(true)
-        try await repository.optionsByRegion["eu"].mutations.set(true)
+        try await eu.mutations.clear()
+        try await option.mutations.set(true)
+        try await regionalOption.mutations.set(true)
 
         #expect(cards.isLoaded)
         #expect(try cards.value.get().isEmpty)
-        #expect(try indexed["eu"].value.get().isEmpty)
-        #expect(indexed["us"][1].map(\.code) == .available("us"))
-        #expect(repository.option.value == .available(true))
-        #expect(repository.optionsByRegion["eu"].value == .available(true))
+        #expect(try eu.value.get().isEmpty)
+        #expect(us[1].map(\.code) == .available("us"))
+        #expect(option.value == .available(true))
+        #expect(regionalOption.value == .available(true))
     }
 }
 
@@ -438,15 +460,15 @@ private nonisolated struct Post: Sendable, Identifiable, Equatable {
 private typealias Posts = IdentifiedArrayOf<Post>
 
 extension BucketTypeTests {
-    @Test("A remote snapshot supplies its own index before and after reset")
-    func remoteIndex() async throws {
+    @Test("A remote snapshot supplies its own index before and after reset", arguments: BucketForm.allCases)
+    func remoteIndex(form: BucketForm) async throws {
         let post = Post(id: 1, authorID: 11, title: "First")
         let changed = Post(id: 2, authorID: 11, title: "New")
         let seed = Posts(uniqueElements: [post], id: \.authorID)
         let bucket = Bucket(
             local: .inMemory(initialValue: .available(seed)),
             remote: .snapshot { Posts(uniqueElements: [post, changed]) }
-        )
+        ).tested(as: form)
         #expect(bucket[11] == .available(post))
         await bucket.load(using: .remote)
         #expect(try bucket.value.get().ids == [1, 2])
@@ -457,8 +479,8 @@ extension BucketTypeTests {
         #expect(bucket[2] == .available(changed))
     }
 
-    @Test("Local reads and committed writes keep the index supplied by the store")
-    func storeIndex() async throws {
+    @Test("Local reads and committed writes keep the index supplied by the store", arguments: BucketForm.allCases)
+    func storeIndex(form: BucketForm) async throws {
         let post = Post(id: 1, authorID: 11, title: "First")
         let changed = Post(id: 2, authorID: 11, title: "Updated")
         let byAuthor = Posts(uniqueElements: [post], id: \.authorID)
@@ -476,7 +498,7 @@ extension BucketTypeTests {
             },
             remote: .snapshot { Posts(uniqueElements: [post]) },
             mutations: Replacement<Posts>()
-        )
+        ).tested(as: form)
         await bucket.load()
         #expect(bucket[11] == .available(post))
         await bucket.load(using: .local)
@@ -488,8 +510,9 @@ extension BucketTypeTests {
         #expect(!bucket[1].isAvailable)
     }
 
-    @Test("Indexed pages retain their snapshot type through iteration and relationships")
-    func indexedPages() async throws {
+    @Test("Indexed pages retain their snapshot type through iteration and relationships",
+          arguments: BucketForm.allCases)
+    func indexedPages(form: BucketForm) async throws {
         let first: @Sendable () -> Page<Posts, Int> = {
             Page(value: [Post(id: 7, authorID: 3, title: "A"), Post(id: 0, authorID: 3, title: "B")], next: 1)
         }
@@ -497,7 +520,7 @@ extension BucketTypeTests {
             Page(value: [Post(id: 7, authorID: 3, title: "C"), Post(id: 2, authorID: 5, title: "D")], next: nil)
         }
         let source = RemoteSource.initial(first, next: next)
-        let bucket = Bucket(remote: source)
+        let bucket = Bucket(remote: source).tested(as: form)
         let rows = Composition {
             Input(bucket).resolving(\.authorID) { id in String(id) }
         } transform: { pair in pair.root }
@@ -560,8 +583,9 @@ private struct PostMutations: RemoteMutationSet {
 }
 
 extension BucketTypeTests {
-    @Test("A partition binds named calls to its own snapshot and returns the created post")
-    func boundMutations() async throws {
+    @Test("A partition binds named calls to its own snapshot and returns the created post",
+          arguments: BucketForm.allCases)
+    func boundMutations(form: BucketForm) async throws {
         typealias Feed = any Source<Posts> & Mutating<PostMutations> & RemoteLoading & Resetting
         @MainActor final class FeedStore {
             var posts = Posts()
@@ -580,7 +604,7 @@ extension BucketTypeTests {
                     },
                     delete: .update { posts, id in .available(posts.filter { $0.id != id }) }
                 )
-            )
+            ).tested(as: form)
         }
         let first = feeds[1]
         let second = feeds[2]
@@ -599,8 +623,9 @@ extension BucketTypeTests {
         #expect(try first[result.id].get() == result)
     }
 
-    @Test("An optimistic create returns the server ID independently of the committed collection")
-    func optimisticCreation() async throws {
+    @Test("An optimistic create returns the server ID independently of the committed collection",
+          arguments: BucketForm.allCases)
+    func optimisticCreation(form: BucketForm) async throws {
         struct Edits: RemoteMutationSet {
             typealias Snapshot = Posts
             let create: Mutation<String, Post.ID>
@@ -623,7 +648,7 @@ extension BucketTypeTests {
                     .updated(.available([created]), returning: created.id)
                 }
             )
-        )
+        ).tested(as: form)
         await posts.load()
         let editor: any Mutating<Edits> = posts
         let id = try await editor.mutations.create("Draft")
@@ -631,8 +656,9 @@ extension BucketTypeTests {
         #expect(try posts.value.get().elements == [stored])
     }
 
-    @Test("Endpoint fakes supply plain outputs and remain callable from child tasks")
-    func endpointOutputs() async throws {
+    @Test("Endpoint fakes supply plain outputs and remain callable from child tasks",
+          arguments: BucketForm.allCases)
+    func endpointOutputs(form: BucketForm) async throws {
         let editor: any Mutating<PostMutations> = Bucket(
             Posts.self,
             remote: .snapshot { [] },
@@ -640,7 +666,7 @@ extension BucketTypeTests {
                 create: .remote { Post(id: $0.count, authorID: 1, title: $0) },
                 delete: .remote { _ in }
             )
-        )
+        ).tested(as: form)
         async let first = editor.mutations.create("one")
         async let second = editor.mutations.create("second")
         let outputs = try await [first.id, second.id]
@@ -648,8 +674,9 @@ extension BucketTypeTests {
         try await editor.mutations.delete(3)
     }
 
-    @Test("A normalized local write changes the snapshot without changing the endpoint output")
-    func outputBeforeLocalNormalization() async throws {
+    @Test("A normalized local write changes the snapshot without changing the endpoint output",
+          arguments: BucketForm.allCases)
+    func outputBeforeLocalNormalization(form: BucketForm) async throws {
         let response = Post(id: 17, authorID: 1, title: "From server")
         let stored = Post(id: 17, authorID: 1, title: "From storage")
         let posts = Bucket(
@@ -660,15 +687,16 @@ extension BucketTypeTests {
                 create: .remote { _ in response },
                 delete: .noChange
             )
-        )
+        ).tested(as: form)
         await posts.load()
         let output = try await posts.mutations.create("Draft")
         #expect(output == response)
         #expect(try posts[output.id].get() == stored)
     }
 
-    @Test("A failed refresh write preserves the endpoint response and reports a load error")
-    func outputAfterFailedSave() async throws {
+    @Test("A failed refresh write preserves the endpoint response and reports a load error",
+          arguments: BucketForm.allCases)
+    func outputAfterFailedSave(form: BucketForm) async throws {
         enum Failure: Error { case save, endpoint }
         let posts = Bucket(
             Posts.self,
@@ -681,7 +709,7 @@ extension BucketTypeTests {
                 },
                 delete: .noChange
             )
-        )
+        ).tested(as: form)
         await posts.load(using: .local)
         await #expect(throws: Failure.endpoint) { try await posts.mutations.create("") }
         #expect(posts.error == nil)

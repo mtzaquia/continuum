@@ -4,8 +4,9 @@ import Testing
 
 @Suite("Bucket mutations", .timeLimit(.minutes(1)))
 struct MutationTests {
-    @Test("Named mutations edit loaded snapshots and persist authoritative entries")
-    func namedMutations() async throws {
+    @Test("Named mutations edit loaded snapshots and persist authoritative entries",
+          arguments: BucketForm.allCases)
+    func namedMutations(form: BucketForm) async throws {
         let service = CardService()
         let cards = Bucket(
             IdentifiedArrayOf<Card>.self,
@@ -27,7 +28,7 @@ struct MutationTests {
                     return .acknowledged
                 }
             )
-        )
+        ).tested(as: form)
 
         let unloaded = try await cards.mutations.rename(.init(id: 1, name: "Unloaded"))
         #expect(unloaded == Card(id: 1, name: "UNLOADED"))
@@ -54,8 +55,9 @@ struct MutationTests {
     }
 
     @Test("Indexed edits preserve the replacement position and persist the resulting order",
-          arguments: IndexedEdit.allCases, [1, 4, 99])
-    func indexedReplacementOrder(edit: IndexedEdit, destination: Int) async throws {
+          arguments: BucketForm.allCases, combinations(IndexedEdit.allCases, [1, 4, 99]))
+    func indexedReplacementOrder(form: BucketForm, pair: (IndexedEdit, Int)) async throws {
+        let (edit, destination) = pair
         let service = CardService()
         let initial = [1, 2, 3, 4].map { Card(id: $0, name: "Original \($0)") }
         let temporary = Card(id: -2, name: "Temporary")
@@ -70,7 +72,7 @@ struct MutationTests {
                     .updated(replacement, returning: replacement.id)
                 }
             )
-        )
+        ).tested(as: form)
 
         await cards.load()
         switch edit {
@@ -90,8 +92,8 @@ struct MutationTests {
         #expect(persistedIDs == (edit == .confirmed ? [[1, -2, 3, 4], expectedIDs] : [expectedIDs]))
     }
 
-    @Test("A returned optional nil is an established snapshot")
-    func optionalServerSnapshot() async throws {
+    @Test("A returned optional nil is an established snapshot", arguments: BucketForm.allCases)
+    func optionalServerSnapshot(form: BucketForm) async throws {
         let bucket = Bucket(
             Int?.self, local: LocalSource.availabilityFixture { .available(1) },
             remote: .unexpectedRefresh,
@@ -100,7 +102,7 @@ struct MutationTests {
                     .updated(.available(nil))
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
 
         let result = try await bucket.mutations.edit(2)
@@ -112,8 +114,9 @@ struct MutationTests {
         }
     }
 
-    @Test("Reset revokes the optimistic edit without discarding a successful endpoint output")
-    func optimisticOutputAfterReset() async throws {
+    @Test("Reset revokes the optimistic edit without discarding a successful endpoint output",
+          arguments: BucketForm.allCases)
+    func optimisticOutputAfterReset(form: BucketForm) async throws {
         let endpoint = OperationGate<Int>()
         let bucket = Bucket(
             Int.self, local: .inMemory(initialValue: .available(1)),
@@ -124,7 +127,7 @@ struct MutationTests {
                     return .updated(.available(confirmed), returning: "receipt-\(confirmed)")
                 }
             )
-        )
+        ).tested(as: form)
 
         let edit = Task { try await bucket.mutations.edit(2) }
         await endpoint.started()
@@ -136,8 +139,9 @@ struct MutationTests {
         #expect(!bucket.isLoaded)
     }
 
-    @Test("An absent entry skips the local edit and returns the endpoint's explicit output")
-    func missingEntryOutput() async throws {
+    @Test("An absent entry skips the local edit and returns the endpoint's explicit output",
+          arguments: BucketForm.allCases)
+    func missingEntryOutput(form: BucketForm) async throws {
         let cards = Bucket(
             IdentifiedArrayOf<Card>.self, local: .inMemory(initialValue: .available([])),
             remote: .unexpectedRefresh,
@@ -149,14 +153,14 @@ struct MutationTests {
                     .updated(Card(id: id, name: "Server"), returning: "receipt-\(id)")
                 }
             )
-        )
+        ).tested(as: form)
         let output = try await cards.mutations.edit(5)
         #expect(output == "receipt-5")
         #expect(try cards.value.get().isEmpty)
     }
 
-    @Test("Optimistic edits keep a prior load failure visible")
-    func preservesLoadError() async throws {
+    @Test("Optimistic edits keep a prior load failure visible", arguments: BucketForm.allCases)
+    func preservesLoadError(form: BucketForm) async throws {
         let gate = OperationGate<Void>()
         let bucket = Bucket(
             Int.self,
@@ -169,7 +173,7 @@ struct MutationTests {
                     throw Failure.edit
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         await bucket.load(using: .remote)
         #expect(bucket.error as? Failure == .refresh)
@@ -191,8 +195,8 @@ struct MutationTests {
         #expect((composition.error as? CompositionError)?.errors.first as? Failure == .refresh)
     }
 
-    @Test("A local clear emits one unavailable update with no error")
-    func mutationClearDropsLoadError() async throws {
+    @Test("A local clear emits one unavailable update with no error", arguments: BucketForm.allCases)
+    func mutationClearDropsLoadError(form: BucketForm) async throws {
         let bucket = Bucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
@@ -200,7 +204,7 @@ struct MutationTests {
             mutations: TestEdits<Int, Void>(
                 edit: .update { _, _ in .unavailable }
             )
-        )
+        ).tested(as: form)
         await bucket.load(using: .remote)
         #expect(bucket.error as? Failure == .refresh)
         var updates = bucket.makeAsyncIterator()
@@ -224,8 +228,8 @@ struct MutationTests {
     }
 
     @Test("An optimistic clear restores the prior load error on rollback or replacement",
-          arguments: [false, true])
-    func optimisticClearRestoresLoadError(reject: Bool) async throws {
+          arguments: BucketForm.allCases, [false, true])
+    func optimisticClearRestoresLoadError(form: BucketForm, reject: Bool) async throws {
         let gate = OperationGate<Void>()
         let bucket = Bucket(
             Int.self,
@@ -238,7 +242,7 @@ struct MutationTests {
                     return .updated(.available(2))
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load(using: .remote)
         #expect(bucket.error as? Failure == .refresh)
 
@@ -258,8 +262,9 @@ struct MutationTests {
         #expect(bucket.value == .available(reject ? 1 : 2))
     }
 
-    @Test("The confirmed value stays visible when its local write settles", arguments: [false, true])
-    func confirmedWrite(fails: Bool) async throws {
+    @Test("The confirmed value stays visible when its local write settles",
+          arguments: BucketForm.allCases, [false, true])
+    func confirmedWrite(form: BucketForm, fails: Bool) async throws {
         let (writing, didStartWrite) = AsyncStream<Void>.makeStream()
         let (resume, allowWriteToFinish) = AsyncStream<Void>.makeStream()
         let (writes, recordedWrite) = AsyncStream<Int?>.makeStream()
@@ -278,7 +283,7 @@ struct MutationTests {
                     .updated(.available(3), returning: 3)
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         await bucket.load(using: .remote)
         #expect(bucket.error as? Failure == .refresh)
@@ -313,8 +318,9 @@ struct MutationTests {
         }
     }
 
-    @Test("A failed confirmed write protects the edit or clear from local reads", arguments: [false, true])
-    func failedConfirmationProtectsPublication(clear: Bool) async throws {
+    @Test("A failed confirmed write protects the edit or clear from local reads",
+          arguments: BucketForm.allCases, [false, true])
+    func failedConfirmationProtectsPublication(form: BucketForm, clear: Bool) async throws {
         let store = ConfirmationStore()
         let confirmed: Availability<Int> = clear ? .unavailable : .available(2)
         let bucket = Bucket(
@@ -327,7 +333,7 @@ struct MutationTests {
                     return .updated(value)
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         #expect(bucket.value == .available(1))
 
@@ -360,8 +366,8 @@ struct MutationTests {
     }
 
     @Test("A cancelled store write after confirmation is distinct from cancelling the caller",
-          arguments: [false, true])
-    func cancelledConfirmedWrite(cancelCaller: Bool) async throws {
+          arguments: BucketForm.allCases, [false, true])
+    func cancelledConfirmedWrite(form: BucketForm, cancelCaller: Bool) async throws {
         let gate = OperationGate<Void>()
         let bucket = Bucket(
             Int.self,
@@ -376,7 +382,7 @@ struct MutationTests {
                     .updated(.available(value), returning: value)
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         let edit = Task { try await bucket.mutations.edit(2) }
         await gate.started()
@@ -395,8 +401,9 @@ struct MutationTests {
         #expect(bucket.value == .available(3))
     }
 
-    @Test("Rollback preserves an unpersisted confirmation until a later write succeeds")
-    func rollbackKeepsUnpersistedConfirmation() async throws {
+    @Test("Rollback preserves an unpersisted confirmation until a later write succeeds",
+          arguments: BucketForm.allCases)
+    func rollbackKeepsUnpersistedConfirmation(form: BucketForm) async throws {
         let store = ConfirmationStore()
         struct RollbackEdits: RemoteMutationSet {
             typealias Snapshot = Int
@@ -416,7 +423,7 @@ struct MutationTests {
                 reject: .update { value, _ in .available(value + 1) } remote: { _ in throw Failure.edit },
                 increment: .update { value, _ in .available(value + 1) }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         try await bucket.mutations.confirm()
         await bucket.load(using: .local)
@@ -442,8 +449,8 @@ struct MutationTests {
     }
 
     @Test("A remote refresh keeps the confirmed edit visible until its snapshot is stored",
-          arguments: [LoadPolicy.automatic, .remote])
-    func remoteRefreshProtectsUnpersistedConfirmation(policy: LoadPolicy) async throws {
+          arguments: BucketForm.allCases, [LoadPolicy.automatic, .remote])
+    func remoteRefreshProtectsUnpersistedConfirmation(form: BucketForm, policy: LoadPolicy) async throws {
         let store = ConfirmationStore()
         let (loading, didStartLoad) = AsyncStream<Void>.makeStream()
         let (resume, allowLoadToFinish) = AsyncStream<Void>.makeStream()
@@ -463,7 +470,7 @@ struct MutationTests {
                     return .updated(.available(2), returning: 2)
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load(using: .local)
         #expect(try await bucket.mutations.edit() == 2)
         #expect(bucket.error == nil)
@@ -483,8 +490,8 @@ struct MutationTests {
         #expect(bucket.value == .available(4))
     }
 
-    @Test("A failed operation preserves an earlier acknowledged edit")
-    func rollbackKeepsAcknowledgedEdit() async throws {
+    @Test("A failed operation preserves an earlier acknowledged edit", arguments: BucketForm.allCases)
+    func rollbackKeepsAcknowledgedEdit(form: BucketForm) async throws {
         let bucket = Bucket(
             Int.self, local: LocalSource.testStore { 1 },
             remote: .unexpectedRefresh,
@@ -494,7 +501,7 @@ struct MutationTests {
                     return .acknowledged
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
 
         try await bucket.mutations.edit(2)
@@ -502,8 +509,9 @@ struct MutationTests {
         #expect(bucket.value == .available(2))
     }
 
-    @Test("A no-change mutation lets an active load publish and persist its result")
-    func noChangeKeepsActiveLoad() async throws {
+    @Test("A no-change mutation lets an active load publish and persist its result",
+          arguments: BucketForm.allCases)
+    func noChangeKeepsActiveLoad(form: BucketForm) async throws {
         let (loading, didStartLoad) = AsyncStream<Void>.makeStream()
         let (resume, allowLoadToFinish) = AsyncStream<Void>.makeStream()
         let (writes, recordedWrite) = AsyncStream<Int?>.makeStream()
@@ -518,7 +526,7 @@ struct MutationTests {
                 return 2
             },
             mutations: TestEdits<Int, Void>(edit: .noChange)
-        )
+        ).tested(as: form)
         await bucket.load()
         let load = Task { await bucket.load(using: .remote) }
         for await _ in loading {}
@@ -536,8 +544,9 @@ struct MutationTests {
         #expect(snapshots == [2])
     }
 
-    @Test("A remote mutation restarts pagination only after a successful refresh", arguments: [false, true])
-    func remotePageRefresh(fails: Bool) async throws {
+    @Test("A remote mutation restarts pagination only after a successful refresh",
+          arguments: BucketForm.allCases, [false, true])
+    func remotePageRefresh(form: BucketForm, fails: Bool) async throws {
         actor Feed {
             var changed = false
             func submit() { changed = true }
@@ -560,7 +569,7 @@ struct MutationTests {
                     return "receipt"
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         try await bucket.loadNext()
         #expect(bucket.value == .available([1, 2]))
@@ -572,8 +581,9 @@ struct MutationTests {
         #expect(bucket.value == .available(fails ? [1, 2, 3] : [10, 11]))
     }
 
-    @Test("A committed snapshot clear discards the pagination cursor", arguments: SnapshotClear.allCases)
-    func clearDiscardsPagination(_ clear: SnapshotClear) async throws {
+    @Test("A committed snapshot clear discards the pagination cursor",
+          arguments: BucketForm.allCases, SnapshotClear.allCases)
+    func clearDiscardsPagination(form: BucketForm, _ clear: SnapshotClear) async throws {
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
             remote: .initial {
@@ -585,7 +595,7 @@ struct MutationTests {
                 local: .update { _, _ in .unavailable },
                 acknowledged: .update { _, _ in .unavailable } remote: { _ in .acknowledged }
             )
-        )
+        ).tested(as: form)
         await bucket.load(using: .remote)
         #expect(bucket.pagination.hasNextPage)
 
@@ -606,8 +616,9 @@ struct MutationTests {
         #expect(try bucket.value.get().elements == [1, 2])
     }
 
-    @Test("An optimistic clear can resume pagination on rollback or replacement", arguments: [false, true])
-    func optimisticClearKeepsCursorIfSnapshotReturns(reject: Bool) async throws {
+    @Test("An optimistic clear can resume pagination on rollback or replacement",
+          arguments: BucketForm.allCases, [false, true])
+    func optimisticClearKeepsCursorIfSnapshotReturns(form: BucketForm, reject: Bool) async throws {
         let (started, didStartRequest) = AsyncStream<Void>.makeStream()
         let (resume, allowRequestToFinish) = AsyncStream<Void>.makeStream()
         defer { allowRequestToFinish.finish() }
@@ -627,7 +638,7 @@ struct MutationTests {
                     return .updated(.available(.init(uniqueElements: [3], id: \Int.self)))
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         let mutation = Task { try await bucket.mutations.edit(reject) }
         for await _ in started {}
@@ -645,14 +656,14 @@ struct MutationTests {
         #expect(try bucket.value.get().elements == [reject ? 1 : 3, 2])
     }
 
-    @Test("Each selected partition owns its mutations and snapshot")
-    func partitionedMutations() async throws {
+    @Test("Each selected partition owns its mutations and snapshot", arguments: BucketForm.allCases)
+    func partitionedMutations(form: BucketForm) async throws {
         let bucket = Partitioned { (partition: String) in
             Bucket(
                 String.self,
                 remote: .snapshot { partition },
                 mutations: LabelMutations(append: .update { label, suffix in .available(label + suffix) })
-            )
+            ).tested(as: form)
         }
         await bucket["first"].load()
         await bucket["second"].load()
@@ -662,8 +673,9 @@ struct MutationTests {
         #expect(bucket["second"].value == .available("second"))
     }
 
-    @Test("Reset revokes a remote mutation during its endpoint or refresh", arguments: [false, true])
-    func resetRemoteMutation(duringRefresh: Bool) async throws {
+    @Test("Reset revokes a remote mutation during its endpoint or refresh",
+          arguments: BucketForm.allCases, [false, true])
+    func resetRemoteMutation(form: BucketForm, duringRefresh: Bool) async throws {
         let gate = OperationGate<Int>()
         let bucket = Bucket(
             Int.self,
@@ -681,7 +693,7 @@ struct MutationTests {
                     return await gate.wait()
                 }
             )
-        )
+        ).tested(as: form)
         let mutation = Task { try await bucket.mutations.edit() }
         await gate.started()
         #expect(bucket.isLoading == duringRefresh)

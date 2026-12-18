@@ -17,7 +17,8 @@ enum Failure: Error { case test, edit }
 
 @Suite(.timeLimit(.minutes(1)))
 struct IntegrationTests {
-    @MainActor @Test func directBucketBinding() async throws {
+    @MainActor @Test(arguments: [false, true])
+    func directBucketBinding(mapped: Bool) async throws {
         let remote = FirstSnapshot()
         let (failureGate, allowFailure) = AsyncStream<Void>.makeStream()
         let bucket = Bucket(
@@ -29,6 +30,17 @@ struct IntegrationTests {
                 }
             )
         )
+        if mapped {
+            try await checkBinding(Mapped(bucket) { $0 }, allowFailure: allowFailure)
+        } else {
+            try await checkBinding(bucket, allowFailure: allowFailure)
+        }
+    }
+
+    @MainActor
+    private func checkBinding<S: Source<Int> & RemoteLoading & Mutating<CounterMutations> & Resetting>(
+        _ bucket: S, allowFailure: AsyncStream<Void>.Continuation
+    ) async throws {
         let model = Consumer(bucket) { await bucket.load(using: .remote) }
         let data = model.data
         var received = model.updates.makeAsyncIterator()
@@ -88,12 +100,14 @@ struct IntegrationTests {
         if case .failure = data.phase {} else { Issue.record("Expected failure without a snapshot") }
     }
 
-    @MainActor @Test func retainedBucketInComposition() async throws {
-        let bucket = Bucket(
+    @MainActor @Test(arguments: [false, true])
+    func retainedBucketInComposition(mapped: Bool) async throws {
+        let base = Bucket(
             Int.self,
             local: .inMemory(initialValue: .available(7)),
             remote: .snapshot { throw Failure.test }
         )
+        let bucket: any Source<Int> = mapped ? Mapped(base) { $0 } : base
         await bucket.load()
         let sibling = External()
         sibling.update = .init(value: .available(1))
@@ -122,9 +136,11 @@ struct IntegrationTests {
         if case .available(9) = data.latestValue {} else { Issue.record("Expected the updated composition") }
     }
 
-    @MainActor @Test func relationshipResetFailureAndRetry() async throws {
+    @MainActor @Test(arguments: [false, true])
+    func relationshipResetFailureAndRetry(mapped: Bool) async throws {
         let service = RelationshipService()
-        let posts = Bucket([Int].self, remote: .snapshot { [1] })
+        let base = Bucket([Int].self, remote: .snapshot { [1] })
+        let posts: any Source<[Int]> & Resetting = mapped ? Mapped(base) { $0 } : base
         let child = Composition {
             Input(posts).resolving(\.self) { try await service.name($0) }
         } transform: { $0.related[1] ?? "" }
@@ -253,12 +269,13 @@ private actor RelationshipService {
 
 
 extension IntegrationTests {
-    @MainActor @Test func partitionRetryKeepsViewDataLoading() async throws {
+    @MainActor @Test(arguments: [false, true])
+    func partitionRetryKeepsViewDataLoading(mapped: Bool) async throws {
         let remote = RetryRemote()
         let buckets = Partitioned { (_: String) in
             Bucket(Int.self, remote: .snapshot { try await remote.load() })
         }
-        let partition = buckets["selected"]
+        let partition: any Source<Int> & Resetting = mapped ? Mapped(buckets) { $0 }["selected"] : buckets["selected"]
         let composition = Composition { Input(partition) } transform: { $0 }
 
         await composition.load(using: .remoteWhenAvailable)

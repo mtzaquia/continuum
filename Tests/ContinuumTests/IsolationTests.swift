@@ -3,8 +3,8 @@ import Testing
 
 @Suite("Isolation")
 nonisolated struct IsolationTests {
-    @Test("Value and source APIs remain usable away from the main actor")
-    func nonisolatedValues() async {
+    @Test("Value and source APIs remain usable away from the main actor", arguments: BucketForm.allCases)
+    func nonisolatedValues(form: BucketForm) async {
         let source = LocalSource<Int>.inMemory(initialValue: .available(42))
         let (isLoading, isLoaded, pagination) = await MainActor.run {
             let bucket = Bucket(
@@ -14,7 +14,7 @@ nonisolated struct IsolationTests {
                 } next: { cursor in
                     Page(value: [cursor], next: nil)
                 }
-            )
+            ).tested(as: form)
             return (bucket.isLoading, bucket.isLoaded, bucket.pagination)
         }
 

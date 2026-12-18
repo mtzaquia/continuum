@@ -4,9 +4,10 @@ import Testing
 
 @Suite("Bucket composition", .timeLimit(.minutes(1)))
 struct CompositionTests {
-    @Test("Composition load publishes changed input before returning and leaves a cache hit alone")
-    func loadObservesOnlyChangedInputs() async {
-        let bucket = Bucket(Int.self, local: .inMemory(initialValue: .available(2)))
+    @Test("Composition load publishes changed input before returning and leaves a cache hit alone",
+          arguments: BucketForm.allCases)
+    func loadObservesOnlyChangedInputs(form: BucketForm) async {
+        let bucket = Bucket(Int.self, local: .inMemory(initialValue: .available(2))).tested(as: form)
         var transforms = 0
         let composition = Composition { Input(bucket) } transform: { value in
             transforms += 1
@@ -95,18 +96,19 @@ struct CompositionTests {
         #expect(composition.error == nil)
     }
 
-    @Test("Concrete bucket values, partitions and observable values reach the transform")
-    func concreteInputs() async throws {
-        let user = Bucket(String.self, local: LocalSource.testStore { "Sam" })
+    @Test("Concrete bucket values, partitions and observable values reach the transform",
+          arguments: BucketForm.allCases)
+    func concreteInputs(form: BucketForm) async throws {
+        let user = Bucket(String.self, local: LocalSource.testStore { "Sam" }).tested(as: form)
         let favorites = Bucket(
             IdentifiedArrayOf<Favorite>.self,
             local: LocalSource.testStore { [Favorite(id: 1)] }
-        )
+        ).tested(as: form)
         let partitioned = Partitioned { (_: String) in
             Bucket(
                 Int.self,
                 local: LocalSource.testStore { 42 }
-            )
+            ).tested(as: form)
         }
         let preferences = Preferences()
         await user.load()
@@ -317,8 +319,8 @@ struct CompositionTests {
     }
 
     @Test("Bucket and optional partition inputs automatically use the composition load policy",
-          arguments: [CompositionLoadPolicy.automatic, .local, .remoteWhenAvailable])
-    func automaticBucketLoading(policy: CompositionLoadPolicy) async {
+          arguments: BucketForm.allCases, [CompositionLoadPolicy.automatic, .local, .remoteWhenAvailable])
+    func automaticBucketLoading(form: BucketForm, policy: CompositionLoadPolicy) async {
         let calls = LocalLoadCalls()
         let bucket = Bucket(
             Int.self,
@@ -327,7 +329,7 @@ struct CompositionTests {
                 return 1
             },
             remote: .snapshot { 2 }
-        )
+        ).tested(as: form)
         let partitioned = Partitioned { (key: String) in
             Bucket(
                 String.self,
@@ -336,7 +338,7 @@ struct CompositionTests {
                     return "local-\(key)"
                 },
                 remote: .snapshot { "remote-\(key)" }
-            )
+            ).tested(as: form)
         }
         let composition = Composition {
             Input(bucket)
@@ -358,15 +360,16 @@ struct CompositionTests {
         #expect(composition.error == nil)
     }
 
-    @Test("Remote-when-available loads local-only inputs and leaves local misses unavailable")
-    func mixedInputsLoadUsingAvailableSources() async {
-        let local = Bucket(Int.self, local: LocalSource.testStore { 1 })
+    @Test("Remote-when-available loads local-only inputs and leaves local misses unavailable",
+          arguments: BucketForm.allCases)
+    func mixedInputsLoadUsingAvailableSources(form: BucketForm) async {
+        let local = Bucket(Int.self, local: LocalSource.testStore { 1 }).tested(as: form)
         let remote = Bucket(
             Int.self,
             local: .inMemory(initialValue: .available(10)),
             remote: .snapshot { 2 }
-        )
-        let missing = Bucket(Int.self)
+        ).tested(as: form)
+        let missing = Bucket(Int.self).tested(as: form)
         let composition = Composition {
             Input(local)
             Input(remote)
@@ -444,13 +447,14 @@ struct CompositionTests {
         #expect(success(await b.next()) == 3)
     }
 
-    @Test("Bucket loading errors recover when the bucket succeeds outside the composition")
-    func bucketLoadRecovery() async throws {
+    @Test("Bucket loading errors recover when the bucket succeeds outside the composition",
+          arguments: BucketForm.allCases)
+    func bucketLoadRecovery(form: BucketForm) async throws {
         let bucket = Bucket(
             Int.self,
             local: LocalSource.testStore { 5 },
             remote: .snapshot { throw TestError.failed }
-        )
+        ).tested(as: form)
         let composition = Composition {
             Input(bucket)
         } transform: { $0 + 1 }
@@ -469,17 +473,18 @@ struct CompositionTests {
         Issue.record("Expected the composition to recover after loading the bucket")
     }
 
-    @Test("A failed partition refresh retains its value alongside an observation-only bucket")
-    func retainedPartitionAfterCompositionLoad() async throws {
+    @Test("A failed partition refresh retains its value alongside an observation-only bucket",
+          arguments: BucketForm.allCases)
+    func retainedPartitionAfterCompositionLoad(form: BucketForm) async throws {
         let bucket = Partitioned { (_: String) in
             Bucket(
                 Int.self,
                 local: LocalSource.testStore { 10 },
                 remote: .snapshot { throw TestError.failed }
-            )
+            ).tested(as: form)
         }
         let partition = bucket["selected"]
-        let sibling = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutations: ValueEdits())
+        let sibling = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutations: ValueEdits()).tested(as: form)
         await partition.load()
         await sibling.load()
         let composition = Composition {
@@ -606,9 +611,10 @@ struct CompositionTests {
         #expect(composition.value == .available(true))
     }
 
-    @Test("Optional-valued snapshots flatten only when the dependency is optional")
-    func flattenedOptional() async throws {
+    @Test("Optional-valued snapshots flatten only when the dependency is optional", arguments: BucketForm.allCases)
+    func flattenedOptional(form: BucketForm) async throws {
         let bucket = Bucket(Int?.self, local: LocalSource.availabilityFixture { .available(nil) }, mutations: ValueEdits())
+            .tested(as: form)
         let descriptor = Input(bucket).optional()
         // Infer the overload first, then verify its exact type without context.
         let _: Input<Int?> = descriptor
@@ -830,8 +836,9 @@ struct CompositionTests {
         #expect(calls == 2)
     }
 
-    @Test("Cancelling one composition load leaves the bucket fetch available to another caller")
-    func cancellationKeepsBucketFetch() async {
+    @Test("Cancelling one composition load leaves the bucket fetch available to another caller",
+          arguments: BucketForm.allCases)
+    func cancellationKeepsBucketFetch(form: BucketForm) async {
         let gate = OperationGate<Int>()
         let calls = LocalLoadCalls()
         let bucket = Bucket(Int.self, remote: .snapshot {
@@ -840,7 +847,7 @@ struct CompositionTests {
             let value = await gate.wait()
             try Task.checkCancellation()
             return value
-        })
+        }).tested(as: form)
         let child = Composition { Input(bucket) } transform: { $0 * 2 }
         let parent = Composition {
             Input(child)
@@ -880,17 +887,17 @@ struct CompositionTests {
         #expect(composition.error == nil)
     }
 
-    @Test("A bucket still loads through the public source contract")
-    func bucketAsSource() async {
-        let bucket = Bucket(Int.self, remote: .snapshot { 5 })
+    @Test("A bucket still loads through the public source contract", arguments: BucketForm.allCases)
+    func bucketAsSource(form: BucketForm) async {
+        let bucket = Bucket(Int.self, remote: .snapshot { 5 }).tested(as: form)
         let source: any Source<Int> = bucket
 
         await source.load()
         #expect(source.value == .available(5))
     }
 
-    @Test("Built-in sources load once across direct and nested inputs per call")
-    func sharedBucketLoading() async {
+    @Test("Built-in sources load once across direct and nested inputs per call", arguments: BucketForm.allCases)
+    func sharedBucketLoading(form: BucketForm) async {
         let bucketCalls = LocalLoadCalls()
         let partitionCalls = LocalLoadCalls()
         let bucket = Bucket(
@@ -899,7 +906,7 @@ struct CompositionTests {
                 await bucketCalls.record("bucket")
                 return 3
             }
-        )
+        ).tested(as: form)
         let partitions = Partitioned { (key: String) in
             Bucket(
                 Int.self,
@@ -907,7 +914,7 @@ struct CompositionTests {
                     await partitionCalls.record(key)
                     return 4
                 }
-            )
+            ).tested(as: form)
         }
         let selected = partitions["selected"]
         let other = partitions["other"]
@@ -976,14 +983,15 @@ struct CompositionTests {
         #expect(isFailure(await iterator.next()))
     }
 
-    @Test("Buckets, partitions and compositions share observable outcomes and direct iteration")
-    func uniformSources() async throws {
-        let bucket = Bucket(Int.self, local: LocalSource.testStore { 3 })
+    @Test("Buckets, partitions and compositions share observable outcomes and direct iteration",
+          arguments: BucketForm.allCases)
+    func uniformSources(form: BucketForm) async throws {
+        let bucket = Bucket(Int.self, local: LocalSource.testStore { 3 }).tested(as: form)
         let partitions = Partitioned { (_: String) in
             Bucket(
                 Int.self,
                 local: LocalSource.testStore { 4 }
-            )
+            ).tested(as: form)
         }
         let partition = partitions["one"]
         #expect(!bucket.value.isAvailable)
@@ -1004,9 +1012,9 @@ struct CompositionTests {
         #expect(success(try await firstUpdate(composition)) == 5)
     }
 
-    @Test("Every built-in update source exposes observable state")
-    func builtInSourceObservation() async {
-        let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 })
+    @Test("Every built-in update source exposes observable state", arguments: BucketForm.allCases)
+    func builtInSourceObservation(form: BucketForm) async {
+        let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }).tested(as: form)
         #expect(await observesSourceChange(bucket) {
             await bucket.load()
         })
@@ -1015,23 +1023,24 @@ struct CompositionTests {
             Bucket(
                 Int.self,
                 local: LocalSource.testStore { 2 }
-            )
+            ).tested(as: form)
         }
         let partition = partitions["one"]
         #expect(await observesSourceChange(partition) {
             await partition.load()
         })
 
-        let root = Bucket(Int.self, local: LocalSource.testStore { 3 })
+        let root = Bucket(Int.self, local: LocalSource.testStore { 3 }).tested(as: form)
         let composition = Composition { Input(root) } transform: { $0 + 1 }
         #expect(await observesSourceChange(composition) {
             await root.load()
         })
     }
 
-    @Test("Direct bucket iteration stays silent initially, emits resets and recovers")
-    func directBucketReset() async throws {
-        let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }, remote: .snapshot { 2 })
+    @Test("Direct bucket iteration stays silent initially, emits resets and recovers",
+          arguments: BucketForm.allCases)
+    func directBucketReset(form: BucketForm) async throws {
+        let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }, remote: .snapshot { 2 }).tested(as: form)
         let first = Task { try await firstUpdate(bucket) }
         for _ in 0..<10 { await Task.yield() }
         await bucket.load()
@@ -1046,14 +1055,15 @@ struct CompositionTests {
         #expect(success(await iterator.next()) == 2)
     }
 
-    @Test("A failed refresh emits one paired update without publishing a value change")
-    func directBucketFailure() async throws {
+    @Test("A failed refresh emits one paired update without publishing a value change",
+          arguments: BucketForm.allCases)
+    func directBucketFailure(form: BucketForm) async throws {
         let bucket = Bucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: .snapshot { throw TestError.failed },
             mutations: ValueEdits()
-        )
+        ).tested(as: form)
         await bucket.load()
         var iterator = bucket.makeAsyncIterator()
         #expect(success(await iterator.next()) == 1)
@@ -1085,14 +1095,15 @@ struct CompositionTests {
         #expect(isReset(await iterator.next()))
     }
 
-    @Test("A failed refresh reruns the transform once with the retained bucket value")
-    func bucketErrorAppearsOnce() async throws {
+    @Test("A failed refresh reruns the transform once with the retained bucket value",
+          arguments: BucketForm.allCases)
+    func bucketErrorAppearsOnce(form: BucketForm) async throws {
         let bucket = Bucket(
             Int.self,
             local: .inMemory(initialValue: .available(1)),
             remote: .snapshot { throw TestError.failed },
             mutations: ValueEdits()
-        )
+        ).tested(as: form)
         var transforms = 0
         let composition = Composition { Input(bucket) } transform: {
             transforms += 1
@@ -1110,9 +1121,9 @@ struct CompositionTests {
         #expect(success(await updates.next()) == 4)
     }
 
-    @Test("Direct bucket subscribers cancel independently")
-    func directSubscribers() async throws {
-        let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutations: ValueEdits())
+    @Test("Direct bucket subscribers cancel independently", arguments: BucketForm.allCases)
+    func directSubscribers(form: BucketForm) async throws {
+        let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutations: ValueEdits()).tested(as: form)
         await bucket.load()
         var other = bucket.makeAsyncIterator()
         #expect(success(await other.next()) == 1)
@@ -1131,9 +1142,9 @@ struct CompositionTests {
         #expect(success(await other.next()) == 2)
     }
 
-    @Test("Releasing a direct iterator releases its retained bucket")
-    func directIteratorLifetime() async {
-        var bucket: Bucket<Int, Never, LoadingKind.Local>? = Bucket(Int.self, local: LocalSource.testStore { 1 })
+    @Test("Releasing a direct iterator releases its retained bucket", arguments: BucketForm.allCases)
+    func directIteratorLifetime(form: BucketForm) async {
+        var bucket: (any Source<Int>)? = Bucket(Int.self, local: LocalSource.testStore { 1 }).tested(as: form)
         await bucket?.load()
         weak var weakBucket = bucket
         var iterator = bucket?.makeAsyncIterator()

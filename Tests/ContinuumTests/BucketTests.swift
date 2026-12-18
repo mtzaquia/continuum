@@ -27,15 +27,15 @@ struct BucketTests {
         case sell
     }
 
-    @Test("Local pagination reuses its window until a local reload or reset")
-    func localPages() async throws {
+    @Test("Local pagination reuses its window until a local reload or reset", arguments: BucketForm.allCases)
+    func localPages(form: BucketForm) async throws {
         let reads = Counter()
         let feed = Bucket([Int].self, local: .initial {
             await reads.increment()
             return Page(value: [await reads.value], next: 2)
         } next: { cursor in
             Page(value: [1, cursor], next: nil)
-        })
+        }).tested(as: form)
         let source: any Source<[Int]> & Paginating & LocalLoading = feed
         let child = Composition { Input(source) } transform: { $0 }
         do {
@@ -64,8 +64,9 @@ struct BucketTests {
         #expect(source.value == .available([4]))
     }
 
-    @Test("Local retries preserve the cursor and separate page failures from refresh failures")
-    func localPageRetry() async throws {
+    @Test("Local retries preserve the cursor and separate page failures from refresh failures",
+          arguments: BucketForm.allCases)
+    func localPageRetry(form: BucketForm) async throws {
         let reads = Counter()
         let pages = Counter()
         let feed = Bucket(local: .initial {
@@ -79,7 +80,7 @@ struct BucketTests {
             await pages.increment()
             if await pages.value == 1 { throw TestError.failed }
             return Page(value: [cursor], next: nil)
-        })
+        }).tested(as: form)
         await feed.load()
         await feed.load(using: .local)
         await feed.load(using: .local)
@@ -96,15 +97,16 @@ struct BucketTests {
         #expect(feed.value == .available([1]))
     }
 
-    @Test("Local indexed pages merge into the edited window and leave the query unchanged")
-    func localIndexedPages() async throws {
+    @Test("Local indexed pages merge into the edited window and leave the query unchanged",
+          arguments: BucketForm.allCases)
+    func localIndexedPages(form: BucketForm) async throws {
         let feed = Bucket(Labels.self, local: .initial {
             Page(value: [Label(id: 1, text: "one"), Label(id: 2, text: "two")], next: 3)
         } next: { id in
             Page(value: [Label(id: 2, text: "updated"), Label(id: id, text: "three")], next: nil)
         }, mutations: TestEdits<_, Label>(
             edit: .update(id: \.id) { _, label in label }
-        ))
+        )).tested(as: form)
         await feed.load()
         try await feed.mutations.edit(Label(id: 1, text: "edited"))
         try await feed.loadNext()
@@ -113,8 +115,8 @@ struct BucketTests {
         #expect(try feed.value.get().map(\.text) == ["one", "two"])
     }
 
-    @Test("Local nested pages preserve sibling fields and invalidate together")
-    func localNestedPages() async throws {
+    @Test("Local nested pages preserve sibling fields and invalidate together", arguments: BucketForm.allCases)
+    func localNestedPages(form: BucketForm) async throws {
         nonisolated struct Feed: Sendable, Equatable {
             var title: String
             var rows: [Int]
@@ -125,7 +127,7 @@ struct BucketTests {
             Page(value: Feed(title: "first", rows: [1]), next: 2)
         } next: { cursor in
             Page(value: Feed(title: "later", rows: [cursor]), next: 3)
-        })
+        }).tested(as: form)
         await feed.load()
         try await feed.loadNext()
         var updates = feed.makeAsyncIterator()
@@ -136,14 +138,14 @@ struct BucketTests {
         #expect(!feed.pagination.hasNextPage)
     }
 
-    @Test("An explicit local restart supersedes a pending page")
-    func restartLocalFeed() async throws {
+    @Test("An explicit local restart supersedes a pending page", arguments: BucketForm.allCases)
+    func restartLocalFeed(form: BucketForm) async throws {
         let page = SnapshotGate<[Int]>()
         let feed = Bucket(local: .initial {
             Page(value: [1], next: 2)
         } next: { _ in
             Page(value: await page.load(), next: nil)
-        })
+        }).tested(as: form)
         await feed.load()
         let pending = Task { try await feed.loadNext() }
         await page.waitForLoads(1)
@@ -157,9 +159,9 @@ struct BucketTests {
         #expect(!feed.pagination.isLoadingNextPage)
     }
 
-    @Test("A singleton bucket stores and removes its value")
-    func singletonMemory() async throws {
-        let count = Bucket(Int.self, local: LocalSource.testStore { 0 }, mutations: ValueEdits())
+    @Test("A singleton bucket stores and removes its value", arguments: BucketForm.allCases)
+    func singletonMemory(form: BucketForm) async throws {
+        let count = Bucket(Int.self, local: LocalSource.testStore { 0 }, mutations: ValueEdits()).tested(as: form)
 
         #expect(count.value == .unavailable)
         #expect(count.isLoaded == false)
@@ -176,9 +178,9 @@ struct BucketTests {
         #expect(count.isLoaded == false)
     }
 
-    @Test("A stored value participates in observation tracking")
-    func observation() async throws {
-        let count = Bucket(Int.self, local: LocalSource.testStore { 0 }, mutations: ValueEdits())
+    @Test("A stored value participates in observation tracking", arguments: BucketForm.allCases)
+    func observation(form: BucketForm) async throws {
+        let count = Bucket(Int.self, local: LocalSource.testStore { 0 }, mutations: ValueEdits()).tested(as: form)
         await count.load()
 
         try await confirmation { changed in
@@ -192,10 +194,10 @@ struct BucketTests {
         }
     }
 
-    @Test("Updates emit an established snapshot immediately")
-    func updatesEmitEstablishedSnapshot() async {
+    @Test("Updates emit an established snapshot immediately", arguments: BucketForm.allCases)
+    func updatesEmitEstablishedSnapshot(form: BucketForm) async {
         let expected = Label(id: 1, text: "one")
-        let labels = Bucket(Labels.self, local: LocalSource.testStore { [expected] })
+        let labels = Bucket(Labels.self, local: LocalSource.testStore { [expected] }).tested(as: form)
         await labels.load()
         var updates = labels.makeAsyncIterator()
 
@@ -206,9 +208,9 @@ struct BucketTests {
         #expect(snapshot == [expected])
     }
 
-    @Test("Updates emit reset while the bucket remains unavailable")
-    func updatesEmitReset() async throws {
-        let labels = Bucket(Labels.self, local: LocalSource.testStore { [Label(id: 1, text: "before")] })
+    @Test("Updates emit reset while the bucket remains unavailable", arguments: BucketForm.allCases)
+    func updatesEmitReset(form: BucketForm) async throws {
+        let labels = Bucket(Labels.self, local: LocalSource.testStore { [Label(id: 1, text: "before")] }).tested(as: form)
         await labels.load()
         var updates = labels.makeAsyncIterator()
         _ = await updates.next()
@@ -221,10 +223,10 @@ struct BucketTests {
         }
     }
 
-    @Test("An indexed subscript returns the model")
-    func indexedSubscript() async throws {
+    @Test("An indexed subscript returns the model", arguments: BucketForm.allCases)
+    func indexedSubscript(form: BucketForm) async throws {
         let label = Label(id: 7, text: "seven")
-        let labels = Bucket(Labels.self, local: LocalSource.testStore { [label] })
+        let labels = Bucket(Labels.self, local: LocalSource.testStore { [label] }).tested(as: form)
 
         await labels.load()
 
@@ -232,9 +234,10 @@ struct BucketTests {
         #expect(try labels.value.get()[id: 7] == label)
     }
 
-    @Test("Removing the final indexed value emits loaded empty")
-    func indexedRemovalRemainsAvailable() async throws {
+    @Test("Removing the final indexed value emits loaded empty", arguments: BucketForm.allCases)
+    func indexedRemovalRemainsAvailable(form: BucketForm) async throws {
         let labels = Bucket(Labels.self, local: LocalSource.testStore { [Label(id: 1, text: "one")] }, mutations: ItemEdits())
+            .tested(as: form)
         await labels.load()
         var updates = labels.makeAsyncIterator()
         _ = await updates.next()
@@ -250,9 +253,9 @@ struct BucketTests {
         #expect(snapshot.isEmpty)
     }
 
-    @Test("The snapshot type provides context for the remote source")
-    func singletonRemoteSourceInference() async {
-        let count = Bucket(Int.self, remote: .snapshot { 42 })
+    @Test("The snapshot type provides context for the remote source", arguments: BucketForm.allCases)
+    func singletonRemoteSourceInference(form: BucketForm) async {
+        let count = Bucket(Int.self, remote: .snapshot { 42 }).tested(as: form)
 
         await count.load()
         let value = count.value
@@ -262,8 +265,8 @@ struct BucketTests {
         #expect(count.isLoaded)
     }
 
-    @Test("An indexed source loads the complete snapshot atomically")
-    func indexedRemoteSourceInference() async throws {
+    @Test("An indexed source loads the complete snapshot atomically", arguments: BucketForm.allCases)
+    func indexedRemoteSourceInference(form: BucketForm) async throws {
         let labels = Bucket(
             Labels.self,
             remote: .snapshot {
@@ -272,7 +275,7 @@ struct BucketTests {
                     Label(id: 1, text: "one"),
                 ]
             }
-        )
+        ).tested(as: form)
 
         await labels.load()
         let snapshot = try? labels.value.get()
@@ -283,8 +286,8 @@ struct BucketTests {
         #expect(labels.isLoaded)
     }
 
-    @Test("The partition initializer establishes independent snapshots")
-    func partitionedSnapshots() async {
+    @Test("The partition initializer establishes independent snapshots", arguments: BucketForm.allCases)
+    func partitionedSnapshots(form: BucketForm) async {
         let requested = PartitionCounter<Purpose>()
         let labels = Partitioned { (purpose: Purpose) in
             Bucket(
@@ -298,7 +301,7 @@ struct BucketTests {
                         return [Label(id: 2, text: "sell")]
                     }
                 }
-            )
+            ).tested(as: form)
         }
 
         let buying = labels[.buy]
@@ -323,13 +326,13 @@ struct BucketTests {
         #expect(await requested.value(for: .sell) == 1)
     }
 
-    @Test("Update streams are scoped to a partition lifetime")
-    func partitionedUpdates() async throws {
+    @Test("Update streams are scoped to a partition lifetime", arguments: BucketForm.allCases)
+    func partitionedUpdates(form: BucketForm) async throws {
         let labels = Partitioned { (_: Purpose) in
             Bucket(
                 Labels.self,
                 local: LocalSource.testStore { [Label(id: 1, text: "buy")] }
-            )
+            ).tested(as: form)
         }
         let buying = labels[.buy]
         let selling = labels[.sell]
@@ -348,15 +351,15 @@ struct BucketTests {
         #expect(selling.isLoaded == false)
     }
 
-    @Test("A composition combines buckets and selected partitions")
-    func combinedUpdates() async throws {
-        let count = Bucket(Int.self, local: LocalSource.testStore { 2 })
-        let labels = Bucket(Labels.self, local: LocalSource.testStore { [Label(id: 1, text: "one")] })
+    @Test("A composition combines buckets and selected partitions", arguments: BucketForm.allCases)
+    func combinedUpdates(form: BucketForm) async throws {
+        let count = Bucket(Int.self, local: LocalSource.testStore { 2 }).tested(as: form)
+        let labels = Bucket(Labels.self, local: LocalSource.testStore { [Label(id: 1, text: "one")] }).tested(as: form)
         let subscriptions = Partitioned { (_: Purpose) in
             Bucket(
                 Subscription.self,
                 local: LocalSource.testStore { Subscription(plan: "plus", runs: []) }
-            )
+            ).tested(as: form)
         }
         let subscription = subscriptions[.buy]
         let composition = Composition {
@@ -386,15 +389,15 @@ struct BucketTests {
         }
     }
 
-    @Test("A refresh does not republish the established snapshot")
-    func updatesIgnoreRefreshBookkeeping() async {
+    @Test("A refresh does not republish the established snapshot", arguments: BucketForm.allCases)
+    func updatesIgnoreRefreshBookkeeping(form: BucketForm) async {
         let gate = SnapshotGate<Labels>()
         let labels = Bucket(
             Labels.self,
             remote: .snapshot {
                 await gate.load()
             }
-        )
+        ).tested(as: form)
 
         let initialLoad = Task {
             await labels.load(using: .remote)
@@ -426,13 +429,13 @@ struct BucketTests {
         #expect(snapshot.map(\.text) == ["after"])
     }
 
-    @Test("A loaded empty partition does not load another partition")
-    func partitionedEmptyState() async {
+    @Test("A loaded empty partition does not load another partition", arguments: BucketForm.allCases)
+    func partitionedEmptyState(form: BucketForm) async {
         let labels = Partitioned { (_: Purpose) in
             Bucket(
                 Labels.self,
                 remote: .snapshot { [] }
-            )
+            ).tested(as: form)
         }
 
         await labels[.buy].load()
@@ -443,14 +446,14 @@ struct BucketTests {
         #expect(labels[.sell].value == .unavailable)
     }
 
-    @Test("Partition mutations remain scoped to the selected list")
-    func partitionedMutations() async throws {
+    @Test("Partition mutations remain scoped to the selected list", arguments: BucketForm.allCases)
+    func partitionedMutations(form: BucketForm) async throws {
         let labels = Partitioned { (_: Purpose) in
             Bucket(
                 Labels.self,
                 local: LocalSource.testStore { [] },
                 mutations: ItemEdits()
-            )
+            ).tested(as: form)
         }
 
         await labels[.buy].load()
@@ -468,8 +471,8 @@ struct BucketTests {
         #expect(labels[.sell][1].map(\.text) == .available("sell"))
     }
 
-    @Test("Loads coalesce within a partition but not across partitions")
-    func partitionedCoalescing() async throws {
+    @Test("Loads coalesce within a partition but not across partitions", arguments: BucketForm.allCases)
+    func partitionedCoalescing(form: BucketForm) async throws {
         let counter = PartitionCounter<Purpose>()
         let labels = Partitioned { (purpose: Purpose) in
             Bucket(
@@ -479,7 +482,7 @@ struct BucketTests {
                     try await Task.sleep(for: .milliseconds(20))
                     return [Label(id: purpose == .buy ? 1 : 2, text: "loaded")]
                 }
-            )
+            ).tested(as: form)
         }
 
         async let firstBuy = labels[.buy].load()
@@ -491,14 +494,14 @@ struct BucketTests {
         #expect(await counter.value(for: .sell) == 1)
     }
 
-    @Test("A selected partition participates in observation tracking")
-    func partitionObservation() async throws {
+    @Test("A selected partition participates in observation tracking", arguments: BucketForm.allCases)
+    func partitionObservation(form: BucketForm) async throws {
         let labels = Partitioned { (_: Purpose) in
             Bucket(
                 Labels.self,
                 local: LocalSource.testStore { [] },
                 mutations: ItemEdits()
-            )
+            ).tested(as: form)
         }
         let buying = labels[.buy]
         await buying.load()
@@ -514,8 +517,8 @@ struct BucketTests {
         }
     }
 
-    @Test("Mutations persist normalized atomic snapshots")
-    func mutationPersistence() async throws {
+    @Test("Mutations persist normalized atomic snapshots", arguments: BucketForm.allCases)
+    func mutationPersistence(form: BucketForm) async throws {
         let writes = SnapshotRecorder<Labels>()
         let labels = Bucket(
             Labels.self,
@@ -525,7 +528,7 @@ struct BucketTests {
                 await writes.record(snapshot)
             },
             mutations: ItemEdits()
-        )
+        ).tested(as: form)
         await labels.load()
 
         try await labels.mutations.put(Label(id: 1, text: "one"))
@@ -543,8 +546,8 @@ struct BucketTests {
         #expect(labels.value == .available([]))
     }
 
-    @Test("Remote mutations publish locally before remote reconciliation")
-    func remoteMutations() async throws {
+    @Test("Remote mutations publish locally before remote reconciliation", arguments: BucketForm.allCases)
+    func remoteMutations(form: BucketForm) async throws {
         let calls = StringRecorder()
         let writes = SnapshotRecorder<Labels>()
         let remoteStores = SnapshotRecorder<Label>()
@@ -570,7 +573,7 @@ struct BucketTests {
                     return .acknowledged
                 }
             )
-        )
+        ).tested(as: form)
         await labels.load()
 
         try await labels.mutations.save()
@@ -594,8 +597,9 @@ struct BucketTests {
         #expect(await writes.snapshots == [[submitted], [authoritative], []])
     }
 
-    @Test("Reset keeps a running request's outcome and discards its snapshot edits", arguments: [false, true])
-    func resetDuringMutation(fails: Bool) async throws {
+    @Test("Reset keeps a running request's outcome and discards its snapshot edits",
+          arguments: BucketForm.allCases, [false, true])
+    func resetDuringMutation(form: BucketForm, fails: Bool) async throws {
         let remoteStore = SnapshotGate<Label>()
         let writes = SnapshotRecorder<Labels>()
         let labels = Bucket(
@@ -614,7 +618,7 @@ struct BucketTests {
                     return .updated(.available([response]))
                 }
             )
-        )
+        ).tested(as: form)
         await labels.load()
         let mutation = Task {
             try await labels.mutations.edit(Label(id: 1, text: "draft"))
@@ -645,8 +649,8 @@ struct BucketTests {
         #expect(labels.error == nil)
     }
 
-    @Test("An authoritative remote identifier replaces the submitted entry")
-    func authoritativeRemoteIdentifier() async throws {
+    @Test("An authoritative remote identifier replaces the submitted entry", arguments: BucketForm.allCases)
+    func authoritativeRemoteIdentifier(form: BucketForm) async throws {
         let existing = Label(id: 1, text: "existing")
         let labels = Bucket(
             Labels.self,
@@ -661,7 +665,7 @@ struct BucketTests {
                     .updated(Label(id: 2, text: "created"))
                 }
             )
-        )
+        ).tested(as: form)
         await labels.load()
 
         try await labels.mutations.edit(Label(id: 1, text: "draft"))
@@ -671,8 +675,8 @@ struct BucketTests {
         #expect(labels[2].map(\.text) == .available("created"))
     }
 
-    @Test("A remote acknowledgment retains the optimistic value")
-    func voidRemoteStore() async throws {
+    @Test("A remote acknowledgment retains the optimistic value", arguments: BucketForm.allCases)
+    func voidRemoteStore(form: BucketForm) async throws {
         let stored = SnapshotRecorder<Int>()
         let removed = Counter()
         let count = Bucket(
@@ -688,7 +692,7 @@ struct BucketTests {
                     return .acknowledged
                 }
             )
-        )
+        ).tested(as: form)
         await count.load()
 
         try await count.mutations.save()
@@ -703,8 +707,8 @@ struct BucketTests {
         #expect(await removed.value == 1)
     }
 
-    @Test("A failed remote store rolls back local and memory state")
-    func remoteStoreFailure() async throws {
+    @Test("A failed remote store rolls back local and memory state", arguments: BucketForm.allCases)
+    func remoteStoreFailure(form: BucketForm) async throws {
         let writes = SnapshotRecorder<Labels>()
         let remoteStore = SnapshotGate<Label>()
         let existing = Label(id: 1, text: "existing")
@@ -722,7 +726,7 @@ struct BucketTests {
                     throw TestError.failed
                 }
             )
-        )
+        ).tested(as: form)
         await labels.load()
 
         let mutation = Task {
@@ -757,8 +761,8 @@ struct BucketTests {
         } else { Issue.record("Expected the snapshot restored by rollback") }
     }
 
-    @Test("A failed remote mutation while unloaded only throws to the caller")
-    func unloadedMutationFailure() async {
+    @Test("A failed remote mutation while unloaded only throws to the caller", arguments: BucketForm.allCases)
+    func unloadedMutationFailure(form: BucketForm) async {
         let writes = SnapshotRecorder<Int>()
         let count = Bucket(
             Int.self,
@@ -774,7 +778,7 @@ struct BucketTests {
                     throw TestError.failed
                 }
             )
-        )
+        ).tested(as: form)
         await #expect(throws: TestError.self) {
             try await count.mutations.edit(1)
         }
@@ -784,8 +788,8 @@ struct BucketTests {
         if case .unavailable = count.value, count.error == nil {} else { Issue.record("Expected the original unavailable outcome") }
     }
 
-    @Test("A failed remote remove rolls back local and memory state")
-    func remoteRemoveFailure() async throws {
+    @Test("A failed remote remove rolls back local and memory state", arguments: BucketForm.allCases)
+    func remoteRemoveFailure(form: BucketForm) async throws {
         let writes = SnapshotRecorder<Labels>()
         let remoteRemove = SnapshotGate<Void>()
         let existing = Label(id: 1, text: "existing")
@@ -803,7 +807,7 @@ struct BucketTests {
                     throw TestError.failed
                 }
             )
-        )
+        ).tested(as: form)
         await labels.load()
 
         let mutation = Task {
@@ -825,8 +829,9 @@ struct BucketTests {
         #expect(labels.error == nil)
     }
 
-    @Test("A rejected write restores the publication without another write or a remote call")
-    func rejectedOptimisticWrite() async throws {
+    @Test("A rejected write restores the publication without another write or a remote call",
+          arguments: BucketForm.allCases)
+    func rejectedOptimisticWrite(form: BucketForm) async throws {
         let remoteStores = Counter()
         let localWrites = Counter()
         let existing = Label(id: 1, text: "existing")
@@ -847,7 +852,7 @@ struct BucketTests {
                     return .acknowledged
                 }
             )
-        )
+        ).tested(as: form)
         await labels.load()
 
         await #expect(throws: TestError.self) {
@@ -860,8 +865,8 @@ struct BucketTests {
         #expect(labels.error == nil)
     }
 
-    @Test("Removing a singleton persists an absent snapshot")
-    func singletonPersistenceRemoval() async throws {
+    @Test("Removing a singleton persists an absent snapshot", arguments: BucketForm.allCases)
+    func singletonPersistenceRemoval(form: BucketForm) async throws {
         let writes = SnapshotRecorder<Int>()
         let count = Bucket(
             Int.self,
@@ -871,7 +876,7 @@ struct BucketTests {
                 await writes.record(snapshot)
             },
             mutations: ValueEdits()
-        )
+        ).tested(as: form)
         await count.load()
 
         try await count.mutations.write(.available(3))
@@ -884,8 +889,8 @@ struct BucketTests {
         #expect(count.isLoaded == false)
     }
 
-    @Test("Concurrent mutations derive snapshots serially")
-    func concurrentMutationPersistence() async throws {
+    @Test("Concurrent mutations derive snapshots serially", arguments: BucketForm.allCases)
+    func concurrentMutationPersistence(form: BucketForm) async throws {
         let writes = PersistenceGate<Labels>()
         let labels = Bucket(
             Labels.self,
@@ -895,7 +900,7 @@ struct BucketTests {
                 await writes.persist(snapshot)
             },
             mutations: ItemEdits()
-        )
+        ).tested(as: form)
         await labels.load()
 
         let first = Task {
@@ -921,8 +926,8 @@ struct BucketTests {
         #expect(try labels.value.get().ids == [1, 2])
     }
 
-    @Test("Coalesced remote loading writes through once")
-    func remoteWriteThroughCoalescing() async throws {
+    @Test("Coalesced remote loading writes through once", arguments: BucketForm.allCases)
+    func remoteWriteThroughCoalescing(form: BucketForm) async throws {
         let writes = SnapshotRecorder<Labels>()
         let labels = Bucket(
             Labels.self,
@@ -935,7 +940,7 @@ struct BucketTests {
                 try await Task.sleep(for: .milliseconds(20))
                 return [Label(id: 1, text: "remote")]
             }
-        )
+        ).tested(as: form)
 
         async let first = labels.load()
         async let second = labels.load()
@@ -945,8 +950,9 @@ struct BucketTests {
         #expect(labels[1].map(\.text) == .available("remote"))
     }
 
-    @Test("A cancelled local read leaves the bucket idle without falling back to remote")
-    func cancelledLocalRead() async {
+    @Test("A cancelled local read leaves the bucket idle without falling back to remote",
+          arguments: BucketForm.allCases)
+    func cancelledLocalRead(form: BucketForm) async {
         let bucket = Bucket(
             Int.self,
             local: .read { throw CancellationError() } write: { $0.cacheValue },
@@ -954,7 +960,7 @@ struct BucketTests {
                 Issue.record("A cancelled read is not a cache miss")
                 return 1
             }
-        )
+        ).tested(as: form)
 
         await confirmation(expectedCount: 0) { changed in
             withObservationTracking { _ = (bucket.value, bucket.error) } onChange: { changed() }
@@ -966,8 +972,9 @@ struct BucketTests {
     }
 
     @Test("A cancelled fetch or write preserves the snapshot and any previous error",
-          arguments: [false, true], [false, true])
-    func cancelledSnapshotSource(duringWrite: Bool, priorFailure: Bool) async {
+          arguments: BucketForm.allCases, combinations([false, true], [false, true]))
+    func cancelledSnapshotSource(form: BucketForm, pair: (Bool, Bool)) async {
+        let (duringWrite, priorFailure) = pair
         let attempts = Counter()
         let bucket = Bucket(
             Int.self,
@@ -978,7 +985,7 @@ struct BucketTests {
                 if !duringWrite { throw CancellationError() }
                 return 2
             }
-        )
+        ).tested(as: form)
         await bucket.load(using: .local)
         if priorFailure { await bucket.load(using: .remote) }
 
@@ -996,12 +1003,12 @@ struct BucketTests {
         #expect(await attempts.value == (priorFailure ? 2 : 1))
     }
 
-    @Test("A cancelled next-page fetch still throws and preserves the cursor")
-    func cancelledPageSource() async {
+    @Test("A cancelled next-page fetch still throws and preserves the cursor", arguments: BucketForm.allCases)
+    func cancelledPageSource(form: BucketForm) async {
         let bucket = Bucket(
             [Int].self,
             remote: .initial { Page(value: [1], next: 2) } next: { _ in throw CancellationError() }
-        )
+        ).tested(as: form)
         await bucket.load()
         await #expect(throws: CancellationError.self) { try await bucket.loadNext() }
         #expect(bucket.value == .available([1]))
@@ -1010,8 +1017,8 @@ struct BucketTests {
         #expect(!bucket.pagination.isLoadingNextPage)
     }
 
-    @Test("A first load failure emits unavailability with the error")
-    func remotePersistenceFailure() async {
+    @Test("A first load failure emits unavailability with the error", arguments: BucketForm.allCases)
+    func remotePersistenceFailure(form: BucketForm) async {
         let response = SnapshotGate<Labels>()
         let labels = Bucket(
             Labels.self,
@@ -1021,7 +1028,7 @@ struct BucketTests {
                 throw TestError.failed
             },
             remote: .snapshot { await response.load() }
-        )
+        ).tested(as: form)
 
         let waitingUpdate = Task {
             var updates = labels.makeAsyncIterator()
@@ -1043,8 +1050,9 @@ struct BucketTests {
         #expect(failed?.error is TestError)
     }
 
-    @Test("Initial load and retry failures each publish unavailability with their error")
-    func initialLoadRetryFailure() async {
+    @Test("Initial load and retry failures each publish unavailability with their error",
+          arguments: BucketForm.allCases)
+    func initialLoadRetryFailure(form: BucketForm) async {
         let attempts = Counter()
         let bucket = Bucket(
             Int.self,
@@ -1053,7 +1061,7 @@ struct BucketTests {
                 if await attempts.value == 1 { throw TestError.failed }
                 throw TestError.refresh
             }
-        )
+        ).tested(as: form)
 
         for expectedError in [TestError.failed, .refresh] {
             await bucket.load()
@@ -1063,13 +1071,13 @@ struct BucketTests {
         }
     }
 
-    @Test("A remote persistence failure retains an established empty snapshot")
-    func remotePersistenceFailureWithSnapshot() async throws {
+    @Test("A remote persistence failure retains an established empty snapshot", arguments: BucketForm.allCases)
+    func remotePersistenceFailureWithSnapshot(form: BucketForm) async throws {
         let labels = Bucket(
             Labels.self,
             local: LocalSource.optionalFixture { Labels() } write: { _ in throw TestError.failed },
             remote: .snapshot { [Label(id: 1, text: "remote")] }
-        )
+        ).tested(as: form)
         await labels.load()
         #expect((try? labels.value.get())?.isEmpty == true)
         await confirmation(expectedCount: 0) { valueChanged in
@@ -1086,9 +1094,9 @@ struct BucketTests {
         } else { Issue.record("Expected the empty local snapshot") }
     }
 
-    @Test("Indexed values preserve insertion order")
-    func insertionOrder() async throws {
-        let labels = Bucket(Labels.self, local: LocalSource.testStore { [] }, mutations: ItemEdits())
+    @Test("Indexed values preserve insertion order", arguments: BucketForm.allCases)
+    func insertionOrder(form: BucketForm) async throws {
+        let labels = Bucket(Labels.self, local: LocalSource.testStore { [] }, mutations: ItemEdits()).tested(as: form)
 
         #expect(labels.value == .unavailable)
         #expect(labels.isLoaded == false)
@@ -1114,8 +1122,8 @@ struct BucketTests {
         #expect(try labels.value.get().map(\.text) == ["three", "two", "one-again"])
     }
 
-    @Test("Duplicate indices retain first position and last value")
-    func sourceDuplicateNormalization() async throws {
+    @Test("Duplicate indices retain first position and last value", arguments: BucketForm.allCases)
+    func sourceDuplicateNormalization(form: BucketForm) async throws {
         let labels = Bucket(
             Labels.self,
             local: LocalSource.testStore {
@@ -1125,7 +1133,7 @@ struct BucketTests {
                     Label(id: 1, text: "replacement"),
                 ], uniquingIDsWith: { _, latest in latest })
             }
-        )
+        ).tested(as: form)
 
         await labels.load()
 
@@ -1133,9 +1141,9 @@ struct BucketTests {
         #expect(try labels.value.get().map(\.text) == ["replacement", "second"])
     }
 
-    @Test("A successful empty snapshot is loaded, not untouched")
-    func emptySnapshotState() async {
-        let labels = Bucket(Labels.self, remote: .snapshot { [] })
+    @Test("A successful empty snapshot is loaded, not untouched", arguments: BucketForm.allCases)
+    func emptySnapshotState(form: BucketForm) async {
+        let labels = Bucket(Labels.self, remote: .snapshot { [] }).tested(as: form)
 
         #expect(labels.value == .unavailable)
         #expect(labels.isLoaded == false)
@@ -1150,8 +1158,8 @@ struct BucketTests {
         #expect(labels.error == nil)
     }
 
-    @Test("A cached empty snapshot resolves from memory")
-    func cachedEmptySnapshot() async {
+    @Test("A cached empty snapshot resolves from memory", arguments: BucketForm.allCases)
+    func cachedEmptySnapshot(form: BucketForm) async {
         let counter = Counter()
         let labels = Bucket(
             Labels.self,
@@ -1159,7 +1167,7 @@ struct BucketTests {
                 await counter.increment()
                 return []
             }
-        )
+        ).tested(as: form)
 
         await labels.load()
         await labels.load()
@@ -1167,13 +1175,13 @@ struct BucketTests {
         #expect(await counter.value == 1)
     }
 
-    @Test("An automatic load falls through a local miss to remote")
-    func remoteFallback() async {
+    @Test("An automatic load falls through a local miss to remote", arguments: BucketForm.allCases)
+    func remoteFallback(form: BucketForm) async {
         let labels = Bucket(
             Labels.self,
             local: .inMemory(),
             remote: .snapshot { [Label(id: 5, text: "remote")] }
-        )
+        ).tested(as: form)
 
         await labels.load()
         let snapshot = try? labels.value.get()
@@ -1181,8 +1189,8 @@ struct BucketTests {
         #expect(snapshot == [Label(id: 5, text: "remote")])
     }
 
-    @Test("A remote load skips established memory and local snapshots")
-    func remoteLoading() async {
+    @Test("A remote load skips established memory and local snapshots", arguments: BucketForm.allCases)
+    func remoteLoading(form: BucketForm) async {
         let local = Counter()
         let remote = Counter()
         let labels = Bucket(
@@ -1195,7 +1203,7 @@ struct BucketTests {
                 await remote.increment()
                 return [Label(id: 3, text: await remote.value == 1 ? "memory" : "remote")]
             }
-        )
+        ).tested(as: form)
 
         await labels.load(using: .remote)
         await labels.load(using: .remote)
@@ -1206,8 +1214,8 @@ struct BucketTests {
         #expect(labels[3].map(\.text) == .available("remote"))
     }
 
-    @Test("Concurrent cached loads share one source flight")
-    func coalescing() async throws {
+    @Test("Concurrent cached loads share one source flight", arguments: BucketForm.allCases)
+    func coalescing(form: BucketForm) async throws {
         let counter = Counter()
         let labels = Bucket(
             Labels.self,
@@ -1216,7 +1224,7 @@ struct BucketTests {
                 try await Task.sleep(for: .milliseconds(20))
                 return [Label(id: 4, text: "four")]
             }
-        )
+        ).tested(as: form)
 
         async let first = labels.load()
         async let second = labels.load()
@@ -1226,8 +1234,9 @@ struct BucketTests {
         #expect(await counter.value == 1)
     }
 
-    @Test("Concurrent forced refreshes share one fetch and its outcome", arguments: [false, true])
-    func repeatedRemoteLoads(fails: Bool) async throws {
+    @Test("Concurrent forced refreshes share one fetch and its outcome",
+          arguments: BucketForm.allCases, [false, true])
+    func repeatedRemoteLoads(form: BucketForm, fails: Bool) async throws {
         let calls = Counter()
         let (blocked, release) = AsyncStream<Void>.makeStream()
         let (started, didStart) = AsyncStream<Void>.makeStream()
@@ -1236,7 +1245,7 @@ struct BucketTests {
             for await _ in blocked {}
             if fails { throw TestError.refresh }
             return 7
-        })
+        }).tested(as: form)
 
         let first = Task { await bucket.load(using: .remote) }
         await calls.waitUntilIncremented()
@@ -1259,10 +1268,10 @@ struct BucketTests {
         #expect(!bucket.isLoading)
     }
 
-    @Test("Superseding a shared fetch discards a late failure for every waiter")
-    func sharedRefreshSuperseded() async throws {
+    @Test("Superseding a shared fetch discards a late failure for every waiter", arguments: BucketForm.allCases)
+    func sharedRefreshSuperseded(form: BucketForm) async throws {
         let remote = SnapshotGate<Result<Int, TestError>>()
-        let bucket = Bucket(Int.self, remote: .snapshot { try await remote.load().get() })
+        let bucket = Bucket(Int.self, remote: .snapshot { try await remote.load().get() }).tested(as: form)
         let first = Task { await bucket.load(using: .remote) }
         await remote.waitForLoads(1)
         let (started, didStart) = AsyncStream<Void>.makeStream()
@@ -1280,14 +1289,15 @@ struct BucketTests {
         #expect(bucket.error == nil)
     }
 
-    @Test("A local read can publish while a remote fetch is pending", arguments: [false, true])
-    func localDuringRefresh(fails: Bool) async throws {
+    @Test("A local read can publish while a remote fetch is pending",
+          arguments: BucketForm.allCases, [false, true])
+    func localDuringRefresh(form: BucketForm, fails: Bool) async throws {
         let remote = SnapshotGate<Result<Int, TestError>>()
         let bucket = Bucket(
             Int.self,
             local: LocalSource.testStore { 7 },
             remote: .snapshot { try await remote.load().get() }
-        )
+        ).tested(as: form)
         let refresh = Task { await bucket.load(using: .remote) }
         await remote.waitForLoads(1)
         await bucket.load(using: .local)
@@ -1305,14 +1315,15 @@ struct BucketTests {
         #expect(!bucket.isLoading)
     }
 
-    @Test("A forced refresh starts during a local read and both can publish in order")
-    func refreshDuringLocalRead() async {
+    @Test("A forced refresh starts during a local read and both can publish in order",
+          arguments: BucketForm.allCases)
+    func refreshDuringLocalRead(form: BucketForm) async {
         let local = SnapshotGate<Int>()
         let remote = SnapshotGate<Int>()
         let bucket = Bucket(
             Int.self, local: LocalSource.testStore { await local.load() },
             remote: .snapshot { await remote.load() }
-        )
+        ).tested(as: form)
         let read = Task { await bucket.load(using: .local) }
         await local.waitForLoads(1)
         let refresh = Task { await bucket.load(using: .remote) }
@@ -1328,13 +1339,13 @@ struct BucketTests {
         #expect(!bucket.isLoading)
     }
 
-    @Test("A late local hit preserves the failure of an overlapping refresh")
-    func localAfterRefreshFailure() async throws {
+    @Test("A late local hit preserves the failure of an overlapping refresh", arguments: BucketForm.allCases)
+    func localAfterRefreshFailure(form: BucketForm) async throws {
         let local = SnapshotGate<Int>()
         let bucket = Bucket(
             Int.self, local: LocalSource.testStore { await local.load() },
             remote: .snapshot { throw TestError.refresh }
-        )
+        ).tested(as: form)
         let read = Task { await bucket.load(using: .local) }
         await local.waitForLoads(1)
         await bucket.load(using: .remote)
@@ -1344,8 +1355,9 @@ struct BucketTests {
         #expect(bucket.error as? TestError == .refresh)
     }
 
-    @Test("Local callers share the automatic read and finish before remote validation")
-    func localJoinsAutomaticRead() async {
+    @Test("Local callers share the automatic read and finish before remote validation",
+          arguments: BucketForm.allCases)
+    func localJoinsAutomaticRead(form: BucketForm) async {
         let calls = Counter()
         let remote = SnapshotGate<Int>()
         let (started, didStart) = AsyncStream<Void>.makeStream()
@@ -1358,7 +1370,7 @@ struct BucketTests {
                 return 3
             },
             remote: .snapshot(staleAfter: .zero) { await remote.load() }
-        )
+        ).tested(as: form)
         let automatic = Task { await bucket.load() }
         await calls.waitUntilIncremented()
         let local = Task {
@@ -1377,8 +1389,9 @@ struct BucketTests {
         #expect(bucket.value == .available(4))
     }
 
-    @Test("An automatic miss uses the refresh that overlapped the read even if it already failed")
-    func automaticMissSharesFailedRefresh() async throws {
+    @Test("An automatic miss uses the refresh that overlapped the read even if it already failed",
+          arguments: BucketForm.allCases)
+    func automaticMissSharesFailedRefresh(form: BucketForm) async throws {
         let local = SnapshotGate<Int?>()
         let calls = Counter()
         let bucket = Bucket(
@@ -1387,7 +1400,7 @@ struct BucketTests {
                 await calls.increment()
                 throw TestError.refresh
             }
-        )
+        ).tested(as: form)
         let automatic = Task { await bucket.load() }
         await local.waitForLoads(1)
         await bucket.load(using: .remote)
@@ -1398,8 +1411,8 @@ struct BucketTests {
         #expect(!bucket.isLoaded)
     }
 
-    @Test("Reset cancels both an active local read and a remote fetch")
-    func resetBothLoads() async throws {
+    @Test("Reset cancels both an active local read and a remote fetch", arguments: BucketForm.allCases)
+    func resetBothLoads(form: BucketForm) async throws {
         let reads = Counter()
         let (blocked, release) = AsyncStream<Void>.makeStream()
         defer { release.finish() }
@@ -1414,7 +1427,7 @@ struct BucketTests {
                 return 3
             },
             remote: .snapshot { await remote.load() }
-        )
+        ).tested(as: form)
         let read = Task { await bucket.load(using: .local) }
         await reads.waitUntilIncremented()
         let refresh = Task { await bucket.load(using: .remote) }
@@ -1428,8 +1441,9 @@ struct BucketTests {
         #expect(bucket.error == nil)
     }
 
-    @Test("A local read started before pagination cannot change the active page's base")
-    func pageProtectsBase() async throws {
+    @Test("A local read started before pagination cannot change the active page's base",
+          arguments: BucketForm.allCases)
+    func pageProtectsBase(form: BucketForm) async throws {
         let local = SnapshotGate<[Int]>()
         let next = SnapshotGate<[Int]>()
         let reads = Counter()
@@ -1443,7 +1457,7 @@ struct BucketTests {
             remote: .initial { Page(value: indexedInts([1]), next: 2) } next: { (_: Int) in
                 Page(value: indexedInts(await next.load()), next: nil)
             }
-        )
+        ).tested(as: form)
         await bucket.load(using: .remote)
         let read = Task { await bucket.load(using: .local) }
         await local.waitForLoads(1)
@@ -1461,8 +1475,9 @@ struct BucketTests {
         #expect(try bucket.value.get().elements == [1, 2])
     }
 
-    @Test("An automatic load joins an active remote refresh even with fresh memory")
-    func automaticJoinsRefresh() async throws {
+    @Test("An automatic load joins an active remote refresh even with fresh memory",
+          arguments: BucketForm.allCases)
+    func automaticJoinsRefresh(form: BucketForm) async throws {
         let remote = SnapshotGate<Labels>()
         let labels = Bucket(
             Labels.self,
@@ -1470,7 +1485,7 @@ struct BucketTests {
             remote: .snapshot {
                 await remote.load()
             }
-        )
+        ).tested(as: form)
         await labels.load()
 
         let refresh = Task {
@@ -1499,8 +1514,8 @@ struct BucketTests {
         #expect(labels.isLoading == false)
     }
 
-    @Test("Automatic validation publishes both phases before completing")
-    func automaticValidation() async throws {
+    @Test("Automatic validation publishes both phases before completing", arguments: BucketForm.allCases)
+    func automaticValidation(form: BucketForm) async throws {
         let local = Counter()
         let remote = SnapshotGate<Labels>()
         let labels = Bucket(
@@ -1512,7 +1527,7 @@ struct BucketTests {
             remote: .snapshot(staleAfter: .zero) {
                 await remote.load()
             }
-        )
+        ).tested(as: form)
 
         let refresh = Task {
             await labels.load()
@@ -1537,8 +1552,8 @@ struct BucketTests {
         #expect(await remote.loadCount == 1)
     }
 
-    @Test("A failed remote phase preserves the published cached phase")
-    func automaticValidationFailure() async {
+    @Test("A failed remote phase preserves the published cached phase", arguments: BucketForm.allCases)
+    func automaticValidationFailure(form: BucketForm) async {
         let labels = Bucket(
             Labels.self,
             local: LocalSource.testStore {
@@ -1547,7 +1562,7 @@ struct BucketTests {
             remote: .snapshot(staleAfter: .zero) { () async throws -> Labels in
                 throw TestError.failed
             }
-        )
+        ).tested(as: form)
 
         await labels.load()
 
@@ -1557,15 +1572,15 @@ struct BucketTests {
         #expect(labels.error is TestError)
     }
 
-    @Test("A failed refresh preserves the established snapshot")
-    func failedRefresh() async throws {
+    @Test("A failed refresh preserves the established snapshot", arguments: BucketForm.allCases)
+    func failedRefresh(form: BucketForm) async throws {
         let labels = Bucket(
             Labels.self,
             local: LocalSource.testStore { [Label(id: 1, text: "existing")] },
             remote: .snapshot { () async throws -> Labels in
                 throw TestError.failed
             }
-        )
+        ).tested(as: form)
         await labels.load()
 
         await labels.load(using: .remote)
@@ -1576,8 +1591,8 @@ struct BucketTests {
         #expect(labels.error != nil)
     }
 
-    @Test("Paginated remote pages append in order and replace duplicates")
-    func pagination() async throws {
+    @Test("Paginated remote pages append in order and replace duplicates", arguments: BucketForm.allCases)
+    func pagination(form: BucketForm) async throws {
         let nextPages = Counter()
         let writes = SnapshotRecorder<Labels>()
         let labels = Bucket(
@@ -1606,7 +1621,7 @@ struct BucketTests {
                     next: Optional<Int>.none
                 )
             }
-        )
+        ).tested(as: form)
 
         #expect(labels.pagination.hasNextPage == false)
         #expect(labels.pagination.isLoadingNextPage == false)
@@ -1639,8 +1654,8 @@ struct BucketTests {
         #expect(await nextPages.value == 1)
     }
 
-    @Test("A paginated remote source can also mutate values")
-    func paginatedRemoteMutations() async throws {
+    @Test("A paginated remote source can also mutate values", arguments: BucketForm.allCases)
+    func paginatedRemoteMutations(form: BucketForm) async throws {
         let calls = StringRecorder()
         let labels = Bucket(
             Labels.self,
@@ -1665,7 +1680,7 @@ struct BucketTests {
                     return .acknowledged
                 }
             )
-        )
+        ).tested(as: form)
         await labels.load()
 
         try await labels.mutations.save()
@@ -1677,8 +1692,8 @@ struct BucketTests {
         #expect(await calls.values == ["store 2", "remove 1"])
     }
 
-    @Test("Concurrent next-page loads share one cursor operation")
-    func paginationCoalescing() async throws {
+    @Test("Concurrent next-page loads share one cursor operation", arguments: BucketForm.allCases)
+    func paginationCoalescing(form: BucketForm) async throws {
         let nextPage = SnapshotGate<Page<Labels, Int>>()
         let labels = Bucket(
             Labels.self,
@@ -1691,7 +1706,7 @@ struct BucketTests {
                 #expect(cursor == 2)
                 return await nextPage.load()
             }
-        )
+        ).tested(as: form)
         await labels.load()
 
         try await confirmation("Page loading is observable") { started in
@@ -1721,8 +1736,9 @@ struct BucketTests {
         #expect(await nextPage.loadCount == 1)
     }
 
-    @Test("Page failure and recovery preserve a snapshot error until a successful refresh")
-    func paginationFailure() async throws {
+    @Test("Page failure and recovery preserve a snapshot error until a successful refresh",
+          arguments: BucketForm.allCases)
+    func paginationFailure(form: BucketForm) async throws {
         let attempts = Counter()
         let refreshes = Counter()
         let labels = Bucket(
@@ -1745,7 +1761,7 @@ struct BucketTests {
                     next: Optional<String>.none
                 )
             }
-        )
+        ).tested(as: form)
         await labels.load()
         await labels.load(using: .remote)
         #expect(labels.error as? TestError == .refresh)
@@ -1788,8 +1804,9 @@ struct BucketTests {
         #expect(labels.error == nil)
     }
 
-    @Test("A local read started during pagination cannot replace its snapshot after a page failure")
-    func pageOwnsPublicationDuringRead() async throws {
+    @Test("A local read started during pagination cannot replace its snapshot after a page failure",
+          arguments: BucketForm.allCases)
+    func pageOwnsPublicationDuringRead(form: BucketForm) async throws {
         let local = SnapshotGate<Labels>()
         let next = SnapshotGate<Result<Page<Labels, Int>, TestError>>()
         let first = Label(id: 1, text: "remote")
@@ -1800,7 +1817,7 @@ struct BucketTests {
             remote: .initial { Page(value: [first], next: 2) } next: { _ in
                 try await next.load().get()
             }
-        )
+        ).tested(as: form)
         await labels.load(using: .remote)
 
         let page = Task { try await labels.loadNext() }
@@ -1821,8 +1838,9 @@ struct BucketTests {
         #expect(labels.error == nil)
     }
 
-    @Test("A failed page keeps its cursor without a defensive read or compensating write", arguments: [false, true])
-    func pageRetry(failDuringPersistence: Bool) async throws {
+    @Test("A failed page keeps its cursor without a defensive read or compensating write",
+          arguments: BucketForm.allCases, [false, true])
+    func pageRetry(form: BucketForm, failDuringPersistence: Bool) async throws {
         let attempts = Counter()
         let writes = SnapshotRecorder<[Int]>()
         let bucket = Bucket(
@@ -1853,7 +1871,7 @@ struct BucketTests {
                 if !failDuringPersistence, await attempts.value == 1 { throw TestError.failed }
                 return Page(value: [cursor], next: nil)
             }
-        )
+        ).tested(as: form)
         await bucket.load(using: .remote)
         await confirmation(expectedCount: 0) { changed in
             withObservationTracking { _ = (bucket.value, bucket.error) } onChange: { changed() }
@@ -1872,8 +1890,9 @@ struct BucketTests {
         #expect(await writes.snapshots == [[1], [1, 2]])
     }
 
-    @Test("A mutation supersedes an active next page and preserves its cursor for retry")
-    func mutationSupersedesNextPage() async throws {
+    @Test("A mutation supersedes an active next page and preserves its cursor for retry",
+          arguments: BucketForm.allCases)
+    func mutationSupersedesNextPage(form: BucketForm) async throws {
         let next = SnapshotGate<Page<[Int], Int>>()
         let bucket = Bucket(
             [Int].self,
@@ -1886,7 +1905,7 @@ struct BucketTests {
             mutations: TestEdits<_, Int>(
                 edit: .update { _, value in .available([value]) }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         let pending = Task { try await bucket.loadNext() }
         await next.waitForLoads(1)
@@ -1906,8 +1925,8 @@ struct BucketTests {
         #expect(!bucket.pagination.hasNextPage)
     }
 
-    @Test("A failed optimistic reset restores its pagination checkpoint")
-    func resetFailureRestoresPagination() async throws {
+    @Test("A failed optimistic reset restores its pagination checkpoint", arguments: BucketForm.allCases)
+    func resetFailureRestoresPagination(form: BucketForm) async throws {
         let existing = Label(id: 1, text: "existing")
         let writes = SnapshotRecorder<Labels>()
         let labels = Bucket(
@@ -1923,7 +1942,7 @@ struct BucketTests {
             } next: { (_: String) in
                 Page(value: Labels(), next: nil)
             }
-        )
+        ).tested(as: form)
         await labels.load()
 
         await #expect(throws: TestError.self) {
@@ -1936,8 +1955,8 @@ struct BucketTests {
         #expect(labels.error == nil)
     }
 
-    @Test("A remote initial page prevents an obsolete next page from publishing")
-    func paginationSupersession() async throws {
+    @Test("A remote initial page prevents an obsolete next page from publishing", arguments: BucketForm.allCases)
+    func paginationSupersession(form: BucketForm) async throws {
         let firstPages = Counter()
         let nextPage = SnapshotGate<Page<Labels, Int>>()
         let labels = Bucket(
@@ -1957,7 +1976,7 @@ struct BucketTests {
             } next: { _ in
                 await nextPage.load()
             }
-        )
+        ).tested(as: form)
         await labels.load()
 
         let obsolete = Task {
@@ -1985,8 +2004,8 @@ struct BucketTests {
         #expect(labels.pagination.isLoadingNextPage == false)
     }
 
-    @Test("Pagination remains independent for each selected partition")
-    func partitionPagination() async throws {
+    @Test("Pagination remains independent for each selected partition", arguments: BucketForm.allCases)
+    func partitionPagination(form: BucketForm) async throws {
         let pages = PartitionCounter<Purpose>()
         let labels = Partitioned { (purpose: Purpose) in
             Bucket(
@@ -2016,8 +2035,9 @@ struct BucketTests {
             )
         }
 
-        let buying: Bucket<IdentifiedArray<Int, Label>, Never, LoadingKind.RemotePaginated> = labels[.buy]
-        let selling = labels[.sell]
+        let base: Bucket<IdentifiedArray<Int, Label>, Never, LoadingKind.RemotePaginated> = labels[.buy]
+        let buying = base.tested(as: form)
+        let selling = labels[.sell].tested(as: form)
         await buying.load()
         await selling.load()
         try await buying.loadNext()
@@ -2030,8 +2050,9 @@ struct BucketTests {
         #expect(await pages.value(for: .sell) == 0)
     }
 
-    @Test("A waiting page checks its prerequisite after the initial load fails", arguments: [false, true])
-    func pageWaitsForFailedInitialLoad(failLocally: Bool) async throws {
+    @Test("A waiting page checks its prerequisite after the initial load fails",
+          arguments: BucketForm.allCases, [false, true])
+    func pageWaitsForFailedInitialLoad(form: BucketForm, failLocally: Bool) async throws {
         let gate = OperationGate<Void>()
         let bucket = Bucket(
             [Int].self,
@@ -2052,7 +2073,7 @@ struct BucketTests {
                 Issue.record("No cursor was established")
                 return Page(value: [], next: nil)
             }
-        )
+        ).tested(as: form)
         let initial = Task { await bucket.load() }
         await gate.started()
         let (joining, joined) = AsyncStream<Void>.makeStream()
@@ -2072,8 +2093,8 @@ struct BucketTests {
         #expect(!bucket.pagination.isLoadingNextPage)
     }
 
-    @Test("A page waiting for a failed refresh can still use the previous cursor")
-    func pageAfterFailedRefresh() async throws {
+    @Test("A page waiting for a failed refresh can still use the previous cursor", arguments: BucketForm.allCases)
+    func pageAfterFailedRefresh(form: BucketForm) async throws {
         let requests = SnapshotGate<Result<[Int], TestError>>()
         let bucket = Bucket(
             [Int].self,
@@ -2082,7 +2103,7 @@ struct BucketTests {
             } next: { cursor in
                 Page(value: [cursor], next: nil)
             }
-        )
+        ).tested(as: form)
         let initial = Task { await bucket.load() }
         await requests.waitForLoads(1)
         await requests.complete(load: 1, with: .success([1]))
@@ -2105,8 +2126,9 @@ struct BucketTests {
     }
 
     @Test("A local snapshot does not establish a remote page cursor",
-          arguments: [false, true], [false, true])
-    func paginationPreconditions(hasLocalSnapshot: Bool, hasLoadError: Bool) async throws {
+          arguments: BucketForm.allCases, combinations([false, true], [false, true]))
+    func paginationPreconditions(form: BucketForm, pair: (Bool, Bool)) async throws {
+        let (hasLocalSnapshot, hasLoadError) = pair
         let local: Availability<Labels> = hasLocalSnapshot ? .available([Label(id: 1, text: "local")]) : .unavailable
         let paginated = Bucket(
             Labels.self,
@@ -2123,7 +2145,7 @@ struct BucketTests {
                     next: Optional<Int>.none
                 )
             }
-        )
+        ).tested(as: form)
 
         if hasLoadError {
             await paginated.load(using: .remote)
@@ -2140,8 +2162,8 @@ struct BucketTests {
         #expect(paginated.error as? TestError == (hasLoadError ? .failed : nil))
     }
 
-    @Test("Nested indexed pages update overlapping IDs and preserve siblings")
-    func nestedPagination() async throws {
+    @Test("Nested indexed pages update overlapping IDs and preserve siblings", arguments: BucketForm.allCases)
+    func nestedPagination(form: BucketForm) async throws {
         let firstPage: @Sendable () -> Page<Subscription, Int> = {
             Page(
                 value: Subscription(
@@ -2165,7 +2187,7 @@ struct BucketTests {
             Subscription.self,
             local: .inMemory(appending: \.runs),
             remote: .initial(firstPage, next: page)
-        )
+        ).tested(as: form)
 
         await subscription.load()
         #expect(subscription.value.map(\.plan) == .available("starter"))
@@ -2188,8 +2210,8 @@ struct BucketTests {
         #expect(subscription.pagination.hasNextPage == false)
     }
 
-    @Test("Nested arrays preserve duplicates and local edits until refresh")
-    func nestedArray() async throws {
+    @Test("Nested arrays preserve duplicates and local edits until refresh", arguments: BucketForm.allCases)
+    func nestedArray(form: BucketForm) async throws {
         nonisolated struct Feed: Sendable, Equatable {
             var title: String
             var values: [Int]
@@ -2204,7 +2226,7 @@ struct BucketTests {
             mutations: TestEdits<_, String>(
                 edit: .update { feed, title in .available(Feed(title: title, values: feed.values)) }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         try await bucket.mutations.edit("edited")
         try await bucket.loadNext()
@@ -2214,8 +2236,8 @@ struct BucketTests {
         #expect(bucket.pagination.hasNextPage)
     }
 
-    @Test("Reset distinguishes untouched state from loaded empty")
-    func reset() async throws {
+    @Test("Reset distinguishes untouched state from loaded empty", arguments: BucketForm.allCases)
+    func reset(form: BucketForm) async throws {
         let writes = SnapshotRecorder<Labels>()
         let labels = Bucket(
             Labels.self,
@@ -2224,7 +2246,7 @@ struct BucketTests {
             } write: { snapshot in
                 await writes.record(snapshot)
             }
-        )
+        ).tested(as: form)
 
         await labels.load()
         #expect(await writes.snapshots.isEmpty)
@@ -2239,15 +2261,15 @@ struct BucketTests {
         #expect(labels.isLoaded == false)
     }
 
-    @Test("A memory reset prevents pending source work from publishing")
-    func resetDuringLoad() async throws {
+    @Test("A memory reset prevents pending source work from publishing", arguments: BucketForm.allCases)
+    func resetDuringLoad(form: BucketForm) async throws {
         let remote = SnapshotGate<Labels>()
         let labels = Bucket(
             Labels.self,
             remote: .snapshot {
                 await remote.load()
             }
-        )
+        ).tested(as: form)
         let load = Task {
             await labels.load()
         }
@@ -2264,8 +2286,8 @@ struct BucketTests {
         #expect(labels.value == .unavailable)
     }
 
-    @Test("A reset removes persistence and memory")
-    func localInclusiveReset() async throws {
+    @Test("A reset removes persistence and memory", arguments: BucketForm.allCases)
+    func localInclusiveReset(form: BucketForm) async throws {
         let existing = Label(id: 1, text: "one")
         let writes = PersistenceGate<Labels>()
         let labels = Bucket(
@@ -2275,7 +2297,7 @@ struct BucketTests {
             } write: { snapshot in
                 await writes.persist(snapshot)
             }
-        )
+        ).tested(as: form)
         await labels.load()
 
         let mutation = Task {
@@ -2295,8 +2317,8 @@ struct BucketTests {
         #expect(labels.error == nil)
     }
 
-    @Test("A failed reset restores the snapshot and its prior load error")
-    func localInclusiveResetFailure() async throws {
+    @Test("A failed reset restores the snapshot and its prior load error", arguments: BucketForm.allCases)
+    func localInclusiveResetFailure(form: BucketForm) async throws {
         let existing = Label(id: 1, text: "existing")
         let labels = Bucket(
             Labels.self,
@@ -2308,7 +2330,7 @@ struct BucketTests {
                 }
             },
             remote: .snapshot { throw TestError.refresh }
-        )
+        ).tested(as: form)
         await labels.load()
         await labels.load(using: .remote)
         var updates = labels.makeAsyncIterator()
@@ -2330,10 +2352,12 @@ struct BucketTests {
         #expect(snapshot == [existing])
     }
 
-    @Test("An invalidation signal resets the published snapshot and its in-memory source")
-    func invalidationSignal() async throws {
+    @Test("An invalidation signal resets the published snapshot and its in-memory source",
+          arguments: BucketForm.allCases)
+    func invalidationSignal(form: BucketForm) async throws {
         let (events, continuation) = AsyncStream<Void>.makeStream()
         let labels = Bucket(Labels.self, local: .inMemory(initialValue: .available([])) { events }, mutations: ItemEdits())
+            .tested(as: form)
         await labels.load()
         try await labels.mutations.put(Label(id: 1, text: "one"))
 
@@ -2347,15 +2371,15 @@ struct BucketTests {
         #expect(labels.value == .unavailable)
     }
 
-    @Test("NotificationCenter can provide invalidation events")
-    func notificationInvalidation() async throws {
+    @Test("NotificationCenter can provide invalidation events", arguments: BucketForm.allCases)
+    func notificationInvalidation(form: BucketForm) async throws {
         let name = Notification.Name("ContinuumTests.notificationInvalidation")
         let labels = Bucket(
             Labels.self,
             local: .inMemory(initialValue: .available([Label(id: 1, text: "one")])) {
                 NotificationCenter.default.notifications(named: name)
             }
-        )
+        ).tested(as: form)
         await labels.load()
 
         for _ in 0..<100 where labels.isLoaded {

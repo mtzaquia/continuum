@@ -4,26 +4,32 @@ import Testing
 
 @Suite("Observation lifetime", .timeLimit(.minutes(1)))
 struct ObservationLifetimeTests {
-    @Test("Accessed partitions live until their owning bucket is released")
-    func partitionRetention() {
-        var bucket: Partitioned<Int, Bucket<Int, Never, LoadingKind.Local>>? = Partitioned { _ in
-            Bucket(Int.self)
+    @Test("Accessed partitions live until their container is released", arguments: BucketForm.allCases)
+    func partitionRetention(form: BucketForm) {
+        weak var selected: (any Source<Int>)?
+        do {
+            let buckets = Partitioned { (_: Int) in Bucket(Int.self) }
+            switch form {
+            case .direct:
+                selected = buckets[42]
+                #expect(selected === buckets[42])
+            case .mapped:
+                let mapped = Mapped(buckets) { $0 }
+                selected = mapped[42]
+                #expect(selected === mapped[42])
+            }
         }
-        weak var selected = bucket?[42]
-        #expect(selected != nil)
-        #expect(selected === bucket?[42])
-        bucket = nil
         #expect(selected == nil)
     }
 
-    @Test("A bound mutation retains its bucket until the caller releases it")
-    func boundMutationLifetime() async throws {
+    @Test("A bound mutation retains its bucket until the caller releases it", arguments: BucketForm.allCases)
+    func boundMutationLifetime(form: BucketForm) async throws {
         var bucket: Bucket<Int, Replacement<Int>, LoadingKind.Local>? = Bucket(
             Int.self, local: .inMemory(initialValue: .available(1)), mutations: Replacement()
         )
         weak var owner: Bucket<Int, Replacement<Int>, LoadingKind.Local>?
         owner = bucket
-        var replace = bucket?.mutations.replace
+        var replace = bucket?.tested(as: form).mutations.replace
         bucket = nil
         try await replace?(2)
         #expect(owner?.value == .available(2))
@@ -31,25 +37,31 @@ struct ObservationLifetimeTests {
         #expect(owner == nil)
     }
 
-    @Test("Concurrent requests create one bucket per key on first access")
-    func concurrentPartitionLookup() async {
+    @Test("Concurrent requests create one bucket per key on first access", arguments: BucketForm.allCases)
+    func concurrentPartitionLookup(form: BucketForm) async {
         var creations: [Int] = []
         let partitions = Partitioned { (key: Int) in
             creations.append(key)
             return Bucket(Int.self)
         }
         #expect(creations.isEmpty)
-        await withTaskGroup(of: Bucket<Int, Never, LoadingKind.Local>.self) { group in
-            for _ in 0..<32 {
-                group.addTask { await partitions[1] }
+        func check<S: Source<Int>>(_ partitions: Partitioned<Int, S>) async {
+            await withTaskGroup(of: S.self) { group in
+                for _ in 0..<32 {
+                    group.addTask { await partitions[1] }
+                }
+                for await bucket in group {
+                    #expect(bucket === partitions[1])
+                }
             }
-            for await bucket in group {
-                #expect(bucket === partitions[1])
-            }
+            #expect(creations == [1])
+            #expect(partitions[1] !== partitions[2])
+            #expect(creations == [1, 2])
         }
-        #expect(creations == [1])
-        #expect(partitions[1] !== partitions[2])
-        #expect(creations == [1, 2])
+        switch form {
+        case .direct: await check(partitions)
+        case .mapped: await check(Mapped(partitions) { $0 })
+        }
     }
 
     @Test("Cancelling iteration releases the observed source")
@@ -70,14 +82,15 @@ struct ObservationLifetimeTests {
         #expect(await releases.next() != nil)
     }
 
-    @Test("Dropping an iterator releases its buffer while the source stays live", arguments: [false, true])
-    func releasesBuffer(composed: Bool) async throws {
+    @Test("Dropping an iterator releases its buffer while the source stays live",
+          arguments: BucketForm.allCases, [false, true])
+    func releasesBuffer(form: BucketForm, composed: Bool) async throws {
         final class Payload: Sendable {}
         let bucket = Bucket(
             Payload.self,
             local: .inMemory(initialValue: .available(Payload())),
             mutations: ValueEdits()
-        )
+        ).tested(as: form)
         let composition = Composition { Input(bucket) } transform: { $0 }
         var iterator = Optional(composed ? composition.makeAsyncIterator() : bucket.makeAsyncIterator())
         #expect(await iterator?.next() != nil)
@@ -98,9 +111,9 @@ struct ObservationLifetimeTests {
         #expect(composition.value.isAvailable)
     }
 
-    @Test("A slow consumer retains each result already emitted by observation")
-    func slowConsumerBuffersResults() async throws {
-        let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutations: ValueEdits())
+    @Test("A slow consumer retains each result already emitted by observation", arguments: BucketForm.allCases)
+    func slowConsumerBuffersResults(form: BucketForm) async throws {
+        let bucket = Bucket(Int.self, local: LocalSource.testStore { 1 }, mutations: ValueEdits()).tested(as: form)
         await bucket.load()
         let (evaluated, acknowledgement) = AsyncStream<Int>.makeStream()
         let composition = Composition { Input(bucket) } transform: { value in

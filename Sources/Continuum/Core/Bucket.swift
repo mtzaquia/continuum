@@ -644,9 +644,11 @@ extension Bucket {
     }
 
     private func adoptStoredEdit(_ committed: Availability<Snapshot>, proposed: Availability<Snapshot>) {
-        // Keep the store's actual result without notifying observers twice for equal values.
+        // A store may return an equal but distinct instance. Invalidate mapped
+        // reads without sending a second notification for the same value.
         if (proposed as? any Equatable)?.matches(committed) == true {
             publication.value = committed
+            snapshotVersion &+= 1
         } else if committed.isAvailable {
             value = committed
         }

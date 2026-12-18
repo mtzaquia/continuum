@@ -4,12 +4,13 @@ import Testing
 @Suite("Operation ordering", .timeLimit(.minutes(1)))
 struct OperationOrderingTests {
     @Test("Cancelled callers return before shared snapshot work publishes",
-          arguments: [LoadPolicy.automatic, .local, .remote])
-    func cancelledSnapshotCaller(policy: LoadPolicy) async {
+          arguments: BucketForm.allCases, [LoadPolicy.automatic, .local, .remote])
+    func cancelledSnapshotCaller(form: BucketForm, policy: LoadPolicy) async {
         let source = OperationGate<Int>()
         let local = LocalSource<Int>.read { .available(await source.wait()) } write: { $0.cacheValue }
 
-        func checkCancellation(_ bucket: Bucket<Int, Never, LoadingKind.Remote>) async {
+        func checkCancellation(_ base: Bucket<Int, Never, LoadingKind.Remote>) async {
+            let bucket = base.tested(as: form)
             let caller = Task { await bucket.load(using: policy) }
             await source.started()
             caller.cancel()
@@ -50,8 +51,8 @@ struct OperationOrderingTests {
         }
     }
 
-    @Test("Cancelling both callers of a shared page leaves its publication intact")
-    func cancelledPageCallers() async throws {
+    @Test("Cancelling both callers of a shared page leaves its publication intact", arguments: BucketForm.allCases)
+    func cancelledPageCallers(form: BucketForm) async throws {
         let source = OperationGate<[Int]>()
         let (joining, didRequestJoin) = AsyncStream<Void>.makeStream()
         let bucket = Bucket(
@@ -61,7 +62,7 @@ struct OperationOrderingTests {
             } next: { _ in
                 Page(value: indexedInts(await source.wait()), next: Optional<Int>.none)
             }
-        )
+        ).tested(as: form)
         await bucket.load()
         let first = Task { try await bucket.loadNext() }
         await source.started()
@@ -87,8 +88,8 @@ struct OperationOrderingTests {
         #expect(!bucket.pagination.hasNextPage)
     }
 
-    @Test("Only the remaining local page caller receives a shared query failure")
-    func cancelledPageJoiner() async throws {
+    @Test("Only the remaining local page caller receives a shared query failure", arguments: BucketForm.allCases)
+    func cancelledPageJoiner(form: BucketForm) async throws {
         let source = OperationGate<Void>()
         let (joining, joined) = AsyncStream<Void>.makeStream()
         let bucket = Bucket([Int].self, local: .initial {
@@ -98,7 +99,7 @@ struct OperationOrderingTests {
             await source.wait()
             try Task.checkCancellation()
             throw EditFailure.rejected
-        })
+        }).tested(as: form)
         await bucket.load()
         let first = Task { try await bucket.loadNext() }
         await source.started()
@@ -119,8 +120,9 @@ struct OperationOrderingTests {
         #expect(bucket.value == .available([1, 2]))
     }
 
-    @Test("Cancelled loads leave a pending mutation alone and never start queued fetches")
-    func cancelledLoadsDuringMutation() async throws {
+    @Test("Cancelled loads leave a pending mutation alone and never start queued fetches",
+          arguments: BucketForm.allCases)
+    func cancelledLoadsDuringMutation(form: BucketForm) async throws {
         let endpoint = OperationGate<Void>()
         let bucket = Bucket(
             [Int].self,
@@ -138,7 +140,7 @@ struct OperationOrderingTests {
                     return .acknowledged
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         let mutation = Task { try await bucket.mutations.edit(3) }
         await endpoint.started()
@@ -166,14 +168,15 @@ struct OperationOrderingTests {
         #expect(bucket.value == .available([3]))
     }
 
-    @Test("A caller can leave an active commit and a queued refresh without interrupting storage")
-    func cancelledLoadsDuringCommit() async {
+    @Test("A caller can leave an active commit and a queued refresh without interrupting storage",
+          arguments: BucketForm.allCases)
+    func cancelledLoadsDuringCommit(form: BucketForm) async {
         let disk = OrderedDisk()
         let local = LocalSource<Int>.optionalFixture { await disk.value } write: { await disk.write($0) }
         let bucket = Bucket(Int.self, local: local, remote: .snapshot {
             if await disk.value != nil { Issue.record("Unexpected second fetch") }
             return 1
-        })
+        }).tested(as: form)
         let first = Task { await bucket.load(using: .remote) }
         await disk.writeGate.started()
         let (requests, requested) = AsyncStream<Void>.makeStream()
@@ -196,15 +199,16 @@ struct OperationOrderingTests {
         #expect(!bucket.isLoading)
     }
 
-    @Test("Leaving a page request during the initial read never starts the next page")
-    func cancelledPageDuringInitialLoad() async {
+    @Test("Leaving a page request during the initial read never starts the next page",
+          arguments: BucketForm.allCases)
+    func cancelledPageDuringInitialLoad(form: BucketForm) async {
         let source = OperationGate<Int>()
         let bucket = Bucket([Int].self, remote: .initial {
             Page(value: [await source.wait()], next: 2)
         } next: { _ in
             Issue.record("Unexpected page read")
             return Page(value: [], next: nil)
-        })
+        }).tested(as: form)
         let load = Task { await bucket.load() }
         await source.started()
         let (requests, requested) = AsyncStream<Void>.makeStream()
@@ -223,8 +227,8 @@ struct OperationOrderingTests {
     }
 
     @Test("A later refresh waits for the commit and cannot take over its callers",
-          arguments: [false, true])
-    func refreshDuringCommit(replacementFails: Bool) async throws {
+          arguments: BucketForm.allCases, [false, true])
+    func refreshDuringCommit(form: BucketForm, replacementFails: Bool) async throws {
         let disk = OrderedDisk()
         let (requests, requested) = AsyncStream<Void>.makeStream()
         let local = LocalSource<Int>.read {
@@ -239,7 +243,7 @@ struct OperationOrderingTests {
             if await disk.value == 9 { return 1 }
             if replacementFails { throw EditFailure.rejected }
             return 7
-        })
+        }).tested(as: form)
         await disk.write(9)
         await bucket.load()
         let first = Task { await bucket.load(using: .remote) }
@@ -257,14 +261,14 @@ struct OperationOrderingTests {
         let expected = replacementFails ? 1 : 7
         #expect(bucket.value == .available(expected))
         #expect(await disk.writes == (replacementFails ? [9, 1] : [9, 1, 7]))
-        let reopened = Bucket(Int.self, local: local)
+        let reopened = Bucket(Int.self, local: local).tested(as: form)
         await reopened.load()
         #expect(reopened.value == bucket.value)
     }
 
     @Test("A local edit or a post-mutation refresh waits for an active commit",
-          arguments: [false, true])
-    func editDuringCommit(remoteFirst: Bool) async throws {
+          arguments: BucketForm.allCases, [false, true])
+    func editDuringCommit(form: BucketForm, remoteFirst: Bool) async throws {
         let disk = OrderedDisk()
         let (requests, requested) = AsyncStream<Void>.makeStream()
         let bucket = Bucket(
@@ -279,7 +283,7 @@ struct OperationOrderingTests {
                     ? .remote { _ in requested.finish() }
                     : .update { value, _ in .available(value + 1) }
             )
-        )
+        ).tested(as: form)
         await disk.write(9)
         await bucket.load()
         let load = Task { await bucket.load(using: .remote) }
@@ -296,8 +300,9 @@ struct OperationOrderingTests {
         #expect(await disk.writes == [9, 1, 2])
     }
 
-    @Test("Reset waits for the stored result of a confirmed mutation before taking its rollback point")
-    func resetDuringConfirmedWrite() async throws {
+    @Test("Reset waits for the stored result of a confirmed mutation before taking its rollback point",
+          arguments: BucketForm.allCases)
+    func resetDuringConfirmedWrite(form: BucketForm) async throws {
         let disk = OrderedDisk()
         let (requests, requested) = AsyncStream<Void>.makeStream()
         let bucket = Bucket(Int.self, local: .read {
@@ -311,7 +316,7 @@ struct OperationOrderingTests {
             edit: .update { current, _ in .available(current) } remote: { _ in
                 .updated(.available(5), returning: 5)
             }
-        ))
+        )).tested(as: form)
         await disk.write(0)
         await bucket.load()
         let mutation = Task { try await bucket.mutations.edit() }
@@ -329,8 +334,8 @@ struct OperationOrderingTests {
         #expect(await disk.value == 1)
     }
 
-    @Test("Concurrent next-page requests share a page during its write")
-    func joinCommittingPage() async throws {
+    @Test("Concurrent next-page requests share a page during its write", arguments: BucketForm.allCases)
+    func joinCommittingPage(form: BucketForm) async throws {
         let disk = PageDisk()
         let writing = OperationGate<Void>()
         let (requests, requested) = AsyncStream<Void>.makeStream()
@@ -343,7 +348,7 @@ struct OperationOrderingTests {
             remote: .initial { Page(value: indexedInts([1]), next: 2) } next: { cursor in
                 Page(value: indexedInts([cursor]), next: cursor + 1)
             }
-        )
+        ).tested(as: form)
         await bucket.load()
         let first = Task { try await bucket.loadNext() }
         await writing.started()
@@ -360,8 +365,8 @@ struct OperationOrderingTests {
     }
 
     @Test("A failed reset during an optimistic edit restores publication and storage independently",
-          arguments: [false, true])
-    func failedResetDuringEdit(acknowledged: Bool) async throws {
+          arguments: BucketForm.allCases, [false, true])
+    func failedResetDuringEdit(form: BucketForm, acknowledged: Bool) async throws {
         let disk = OrderedDisk()
         let endpoint = OperationGate<Void>()
         let bucket = Bucket(
@@ -380,7 +385,7 @@ struct OperationOrderingTests {
                     throw EditFailure.rejected
                 }
             )
-        )
+        ).tested(as: form)
         await disk.write(9)
         await bucket.load()
         await disk.write(8)
@@ -397,14 +402,14 @@ struct OperationOrderingTests {
         #expect(await disk.value == (acknowledged ? 10 : 8))
     }
 
-    @Test("Reset waits for publication before clearing the committed snapshot")
-    func resetFencesPersistence() async throws {
+    @Test("Reset waits for publication before clearing the committed snapshot", arguments: BucketForm.allCases)
+    func resetFencesPersistence(form: BucketForm) async throws {
         let disk = OrderedDisk()
         let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
             remote: .snapshot { 1 }
-        )
+        ).tested(as: form)
         await disk.write(9)
         await bucket.load()
         let load = Task { await bucket.load(using: .remote) }
@@ -425,14 +430,14 @@ struct OperationOrderingTests {
         #expect(await disk.writes == [9, 1, nil])
     }
 
-    @Test("A cached read waits for reset to finish clearing disk")
-    func cachedReadWaitsForReset() async throws {
+    @Test("A cached read waits for reset to finish clearing disk", arguments: BucketForm.allCases)
+    func cachedReadWaitsForReset(form: BucketForm) async throws {
         let disk = OrderedDisk(blockReset: true)
         let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await disk.value } write: { await disk.write($0) },
             remote: .snapshot { 7 }
-        )
+        ).tested(as: form)
         await disk.write(9)
         await bucket.load()
         let reset = Task { try await bucket.reset() }
@@ -444,8 +449,9 @@ struct OperationOrderingTests {
         #expect(bucket.value == .available(7))
     }
 
-    @Test("A forced refresh waits for an earlier mutation and reads its server result")
-    func forcedRefreshWaitsForMutation() async throws {
+    @Test("A forced refresh waits for an earlier mutation and reads its server result",
+          arguments: BucketForm.allCases)
+    func forcedRefreshWaitsForMutation(form: BucketForm) async throws {
         let gate = OperationGate<Int>()
         let disk = OrderedDisk()
         let (refreshRequested, requested) = AsyncStream<Void>.makeStream()
@@ -460,7 +466,7 @@ struct OperationOrderingTests {
                     return .updated(.available(response))
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         let mutation = Task {
             try await bucket.mutations.edit(4)
@@ -481,8 +487,9 @@ struct OperationOrderingTests {
         #expect(await disk.writes == [4, 2, 2])
     }
 
-    @Test("A rejected endpoint or skipped optimistic edit lets an active load publish", arguments: [false, true])
-    func nonEditingMutationKeepsActiveLoad(reject: Bool) async throws {
+    @Test("A rejected endpoint or skipped optimistic edit lets an active load publish",
+          arguments: BucketForm.allCases, [false, true])
+    func nonEditingMutationKeepsActiveLoad(form: BucketForm, reject: Bool) async throws {
         let source = OperationGate<[Int]>()
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
@@ -493,7 +500,7 @@ struct OperationOrderingTests {
                     return value
                 } remote: { _ in .updated(3) }
             )
-        )
+        ).tested(as: form)
         let composition = Composition { Input(bucket) } transform: { $0.count }
         let loading = Task { await composition.load() }
         await source.started()
@@ -516,8 +523,8 @@ struct OperationOrderingTests {
         }
     }
 
-    @Test("A successful endpoint always starts a new fetch", arguments: [false, true])
-    func remoteEditOverlapsLoad(loadFinishesFirst: Bool) async throws {
+    @Test("A successful endpoint always starts a new fetch", arguments: BucketForm.allCases, [false, true])
+    func remoteEditOverlapsLoad(form: BucketForm, loadFinishesFirst: Bool) async throws {
         let old = OperationGate<Int>()
         let source = SessionSource(old: old)
         let endpoint = OperationGate<Int>()
@@ -532,7 +539,7 @@ struct OperationOrderingTests {
                     return result
                 }
             )
-        )
+        ).tested(as: form)
         let load = Task { await bucket.load(using: .remote) }
         await old.started()
         let mutation = Task { try await bucket.mutations.edit() }
@@ -554,8 +561,8 @@ struct OperationOrderingTests {
         }
     }
 
-    @Test("A mutation refresh supersedes an active next page")
-    func remoteEditOverlapsPage() async throws {
+    @Test("A mutation refresh supersedes an active next page", arguments: BucketForm.allCases)
+    func remoteEditOverlapsPage(form: BucketForm) async throws {
         let page = OperationGate<Int>()
         let bucket = Bucket(
             [Int].self,
@@ -565,7 +572,7 @@ struct OperationOrderingTests {
                 Page(value: [await page.wait()], next: nil)
             },
             mutations: RemoteEdits<_, Void, Void>(edit: .remote { _ in })
-        )
+        ).tested(as: form)
         await bucket.load()
         let next = Task { try await bucket.loadNext() }
         await page.started()
@@ -577,8 +584,9 @@ struct OperationOrderingTests {
         #expect(bucket.pagination.hasNextPage)
     }
 
-    @Test("The next edit waits for the refresh and rolls back to its committed snapshot", arguments: [false, true])
-    func rollbackAfterMutationRefresh(cancelCaller: Bool) async throws {
+    @Test("The next edit waits for the refresh and rolls back to its committed snapshot",
+          arguments: BucketForm.allCases, [false, true])
+    func rollbackAfterMutationRefresh(form: BucketForm, cancelCaller: Bool) async throws {
         struct CounterEdits: RemoteMutationSet {
             typealias Snapshot = Int
             let wait: Mutation<Void, Void>
@@ -594,7 +602,7 @@ struct OperationOrderingTests {
                 wait: .remote { _ in },
                 increment: .update { value, _ in .available(value + 1) } remote: { _ in throw EditFailure.rejected }
             )
-        )
+        ).tested(as: form)
         let first = Task { try await bucket.mutations.wait() }
         await source.started()
         if cancelCaller { first.cancel() }
@@ -614,14 +622,14 @@ struct OperationOrderingTests {
     }
 
     @Test("An edit or reset ends the original load even if another refresh has finished",
-          arguments: [false, true])
-    func readReplacementBoundary(reset: Bool) async throws {
+          arguments: BucketForm.allCases, [false, true])
+    func readReplacementBoundary(form: BucketForm, reset: Bool) async throws {
         let oldSource = OperationGate<Int>()
         let source = SessionSource(old: oldSource)
         let bucket = Bucket(
             Int.self, local: .inMemory(initialValue: .available(9)), remote: .snapshot { await source.load() },
             mutations: Replacement<Int>()
-        )
+        ).tested(as: form)
         let old = Task { await bucket.load(using: .remote) }
         await oldSource.started()
 
@@ -640,8 +648,9 @@ struct OperationOrderingTests {
         #expect(bucket.value == .available(2))
     }
 
-    @Test("Reset prevents queued mutations from starting and lets an active endpoint finish")
-    func resetDiscardsQueuedMutations() async throws {
+    @Test("Reset prevents queued mutations from starting and lets an active endpoint finish",
+          arguments: BucketForm.allCases)
+    func resetDiscardsQueuedMutations(form: BucketForm) async throws {
         let endpoint = OperationGate<Void>()
         let (queued, requested) = AsyncStream<Void>.makeStream()
         var startedQueuedMutation = false
@@ -652,7 +661,7 @@ struct OperationOrderingTests {
             }
             await endpoint.wait()
             try Task.checkCancellation()
-        }))
+        })).tested(as: form)
 
         let running = Task { try await bucket.mutations.edit(false) }
         await endpoint.started()
@@ -670,8 +679,8 @@ struct OperationOrderingTests {
         #expect(!startedQueuedMutation)
     }
 
-    @Test("Cancellation rolls back memory and disk")
-    func cancellationRestoresState() async throws {
+    @Test("Cancellation rolls back memory and disk", arguments: BucketForm.allCases)
+    func cancellationRestoresState(form: BucketForm) async throws {
         let gate = OperationGate<Int>()
         let disk = OrderedDisk()
         let bucket = Bucket(
@@ -685,7 +694,7 @@ struct OperationOrderingTests {
                     return .updated(.available(2))
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         let mutation = Task {
             try await bucket.mutations.edit(4)
@@ -699,8 +708,8 @@ struct OperationOrderingTests {
         #expect(await disk.writes == [9, 4, 9])
     }
 
-    @Test("Pagination waits for store reconciliation before capturing its base")
-    func paginationWaitsForStore() async throws {
+    @Test("Pagination waits for store reconciliation before capturing its base", arguments: BucketForm.allCases)
+    func paginationWaitsForStore(form: BucketForm) async throws {
         let gate = OperationGate<Int>()
         let pageEntered = OperationGate<Void>()
         let bucket = Bucket(
@@ -720,7 +729,7 @@ struct OperationOrderingTests {
                     .updated(.available(.init(uniqueElements: [1, await gate.wait()], id: \Int.self)))
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         let mutation = Task {
             try await bucket.mutations.edit(2)
@@ -737,8 +746,8 @@ struct OperationOrderingTests {
         #expect(bucket.pagination.hasNextPage == false)
     }
 
-    @Test("A queued mutation waits for cancelled mutation cleanup")
-    func queuedMutationFollowsRollback() async throws {
+    @Test("A queued mutation waits for cancelled mutation cleanup", arguments: BucketForm.allCases)
+    func queuedMutationFollowsRollback(form: BucketForm) async throws {
         let gate = OperationGate<Void>()
         let disk = OrderedDisk()
         enum Edit: Sendable { case first, second }
@@ -762,7 +771,7 @@ struct OperationOrderingTests {
                     return .updated(.available(5))
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         let first = Task {
             try await bucket.mutations.edit(.first)
@@ -780,8 +789,9 @@ struct OperationOrderingTests {
         #expect(await disk.writes == [9, 4, 9, 5, 5])
     }
 
-    @Test("A superseding reset inherits the last committed snapshot, error and cursor")
-    func overlappingResets() async throws {
+    @Test("A superseding reset inherits the last committed snapshot, error and cursor",
+          arguments: BucketForm.allCases)
+    func overlappingResets(form: BucketForm) async throws {
         let rejectRefresh = OperationGate<Void>()
         let (started, reading) = AsyncStream<Void>.makeStream()
         let (blocked, release) = AsyncStream<Void>.makeStream()
@@ -808,7 +818,7 @@ struct OperationOrderingTests {
                 if await rejectRefresh.isFinished { throw EditFailure.rejected }
                 return Page(value: [1], next: 2)
             } next: { _ in throw EditFailure.rejected }
-        )
+        ).tested(as: form)
         await bucket.load(using: .remote)
         await rejectRefresh.finish(())
         await bucket.load(using: .remote)
@@ -825,8 +835,8 @@ struct OperationOrderingTests {
         #expect(bucket.pagination.hasNextPage)
     }
 
-    @Test("A cancelled reset restores persistence and the pagination checkpoint")
-    func cancelledResetRestoresPagination() async throws {
+    @Test("A cancelled reset restores persistence and the pagination checkpoint", arguments: BucketForm.allCases)
+    func cancelledResetRestoresPagination(form: BucketForm) async throws {
         let disk = PageDisk()
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
@@ -834,7 +844,7 @@ struct OperationOrderingTests {
             remote: .initial {
                 Page(value: indexedInts([1]), next: 1)
             } next: { (_: Int) in Page(value: indexedInts([2]), next: Optional<Int>.none) }
-        )
+        ).tested(as: form)
         await bucket.load()
         let reset = Task { try await bucket.reset() }
         await disk.resetGate.started()
@@ -849,8 +859,8 @@ struct OperationOrderingTests {
         #expect(try bucket.value.get().elements == [1, 2])
     }
 
-    @Test("A remote load waits for a pending mutation")
-    func refreshWaitsForMutation() async throws {
+    @Test("A remote load waits for a pending mutation", arguments: BucketForm.allCases)
+    func refreshWaitsForMutation(form: BucketForm) async throws {
         let gate = OperationGate<Int>()
         let bucket = Bucket(
             Int.self,
@@ -861,7 +871,7 @@ struct OperationOrderingTests {
                     .updated(.available(await gate.wait()))
                 }
             )
-        )
+        ).tested(as: form)
         await bucket.load()
         let mutation = Task {
             try await bucket.mutations.edit(4)
@@ -875,15 +885,16 @@ struct OperationOrderingTests {
         #expect(bucket.value == .available(9))
     }
 
-    @Test("A partition retry preserves its failure until it settles", arguments: [false, true])
-    func retryPreservesStreamFailure(retryFails: Bool) async throws {
+    @Test("A partition retry preserves its failure until it settles",
+          arguments: BucketForm.allCases, [false, true])
+    func retryPreservesStreamFailure(form: BucketForm, retryFails: Bool) async throws {
         enum Failure: Error { case initial, retry }
         let gate = OperationGate<Result<Int, Failure>>()
         let bucket = Partitioned { (_: String) in
             Bucket(
                 Int.self,
                 remote: .snapshot { try await gate.wait().get() }
-            )
+            ).tested(as: form)
         }
         let partition = bucket["selected"]
         let composition = Composition { Input(partition) } transform: { $0 }
@@ -939,15 +950,16 @@ struct OperationOrderingTests {
         #expect(composition.error == nil)
     }
 
-    @Test("A composition keeps the refresh error alongside its retained snapshot during a retry")
-    func retryPreservesRefreshError() async throws {
+    @Test("A composition keeps the refresh error alongside its retained snapshot during a retry",
+          arguments: BucketForm.allCases)
+    func retryPreservesRefreshError(form: BucketForm) async throws {
         enum Failure: Error { case refresh }
         let gate = OperationGate<Result<Int, Failure>>()
         let bucket = Bucket(
             Int.self,
             local: LocalSource.testStore { 1 },
             remote: .snapshot { try await gate.wait().get() }
-        )
+        ).tested(as: form)
         let query = Composition { Input(bucket) } transform: { $0 }
         await query.load()
 
