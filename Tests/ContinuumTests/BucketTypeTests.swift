@@ -662,8 +662,12 @@ extension BucketTypeTests {
           arguments: BucketForm.allCases)
     func boundMutations(form: BucketForm) async throws {
         typealias Feed = any Source<Posts> & Mutating<PostMutations> & RemoteLoading & Resetting
-        @MainActor final class FeedStore {
+        actor FeedStore {
             var posts = Posts()
+
+            func save(_ post: Post) {
+                posts.updateOrAppend(post)
+            }
         }
         let feeds = Partitioned<Int, Feed> { authorID in
             let store = FeedStore()
@@ -674,7 +678,7 @@ extension BucketTypeTests {
                 mutations: PostMutations(
                     create: .remote { title in
                         let post = Post(id: 42, authorID: authorID, title: title)
-                        store.posts.updateOrAppend(post)
+                        await store.save(post)
                         return post
                     },
                     delete: .update { posts, id in .available(posts.filter { $0.id != id }) }

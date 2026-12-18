@@ -24,8 +24,8 @@
 /// than actor isolation alone, keeps suspended source operations serialized.
 @MainActor
 final class LocalPersistenceCoordinator<Snapshot: Sendable> {
-    private let readStored: @Sendable () async throws -> Availability<Snapshot>
-    private let writeStored: @Sendable (PaginatedLocalWrite<Snapshot>) async throws -> Availability<Snapshot>
+    private let readStored: @Sendable @concurrent () async throws -> Availability<Snapshot>
+    private let writeStored: @Sendable @concurrent (PaginatedLocalWrite<Snapshot>) async throws -> Availability<Snapshot>
     private let logIdentity: BucketLogIdentity
     private var tail: Task<Void, Never>?
 

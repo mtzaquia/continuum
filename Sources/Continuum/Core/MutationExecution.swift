@@ -60,11 +60,12 @@ struct MutationExecution<Snapshot: Sendable> {
         return edit
     }
 
-    func confirm<Value, Output>(
+    func confirm<Value, Input: Sendable, Output>(
         _ edit: Edit<Value>?,
-        remote: @MainActor () async throws -> MutationConfirmation<Value, Output>
+        input: Input,
+        remote: @Sendable @concurrent (Input) async throws -> MutationConfirmation<Value, Output>
     ) async throws -> Output {
-        let outcome = try await runRemote(remote)
+        let outcome = try await runRemote(remote, input: input)
         // A missing entry or a reset can prevent publication without losing the endpoint's output.
         guard ownsState(), let edit else { return outcome.output }
         if let value = outcome.replacement {
@@ -75,10 +76,13 @@ struct MutationExecution<Snapshot: Sendable> {
         return outcome.output
     }
 
-    func runRemote<Response>(_ remote: @MainActor () async throws -> Response) async throws -> Response {
+    func runRemote<Input: Sendable, Response: Sendable>(
+        _ remote: @Sendable @concurrent (Input) async throws -> Response,
+        input: Input
+    ) async throws -> Response {
         try requireOwnership()
         remoteStarted()
-        return try await remote()
+        return try await remote(input)
     }
 
     private func requireOwnership() throws {

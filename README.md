@@ -69,7 +69,7 @@ Ask for the [capabilities](docs/loading.md#combine-capabilities) the caller uses
 | Submit an edit | `any Mutating<PostMutations>` |
 | Reset a bucket | `any Resetting` |
 
-All six capabilities are `Sendable`. You can [pass them to child tasks](docs/loading.md#refresh-sources-concurrently) while keeping bucket state on the main actor.
+All six capabilities are `Sendable`. You can [pass them to child tasks](docs/loading.md#refresh-sources-concurrently) while keeping bucket state on the main actor. In this checkout, [source callbacks and mutation endpoints](docs/loading.md#run-source-callbacks-off-the-main-actor) use `@concurrent` to run off the main actor.
 
 This checkout also lets you [bind a mutation outside the main actor](docs/remote-mutations.md#bind-a-call-outside-the-main-actor) with `let create = posts.create`. In 3.0.0-beta.8, bind on the main actor. Both versions use `try await create(draft)` to submit the edit.
 

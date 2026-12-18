@@ -54,6 +54,8 @@ public protocol MutationSet: Sendable {
 /// Supply this set only to buckets with a remote snapshot or remote page provider.
 /// Use `.remote` to refresh after success or `.update` with `remote:` to confirm
 /// an optimistic edit without a refresh.
+/// The endpoint runs off the main actor. The bucket keeps its place in the
+/// mutation queue until confirmation, rollback or refresh finishes.
 ///
 /// ```swift
 /// struct PostMutations: RemoteMutationSet {
@@ -116,13 +118,13 @@ public extension MutationDefinition where Operations: RemoteMutationSet {
     /// Reset can revoke the refresh without discarding the endpoint output.
     /// A cancelled caller waits for an ongoing refresh before receiving cancellation.
     ///
-    /// - Parameter operation: The endpoint to call with the mutation input, even
-    ///   when the bucket has no published snapshot.
+    /// - Parameter operation: Runs off the main actor with the mutation input,
+    ///   even when the bucket has no published snapshot.
     static func remote(
-        _ operation: @escaping @MainActor @Sendable (Input) async throws -> Output
+        _ operation: @escaping @Sendable @concurrent (Input) async throws -> Output
     ) -> Self {
         Self { execution, input in
-            let output = try await execution.runRemote { try await operation(input) }
+            let output = try await execution.runRemote(operation, input: input)
             await execution.reload()
             return output
         }
@@ -134,30 +136,31 @@ public extension MutationDefinition where Operations: RemoteMutationSet {
     /// its output. An endpoint error rolls back an unconfirmed edit the bucket owns.
     ///
     /// - Parameters:
-    ///   - edit: Transforms the current snapshot and input. Return `.unavailable` to clear it.
-    ///   - remote: Confirms the edit and supplies the output. Use `.updated(value, returning: output)`
-    ///     when the output differs from the replacement snapshot.
+    ///   - edit: Transforms the current snapshot on the main actor. Return `.unavailable` to clear it.
+    ///   - remote: Confirms the edit off the main actor and supplies the output.
+    ///     Use `.updated(value, returning: output)` when the output differs from the replacement snapshot.
     static func update(
         _ edit: @escaping @MainActor @Sendable (Snapshot, Input) throws -> Availability<Snapshot>,
-        remote: @escaping @MainActor @Sendable (Input) async throws -> MutationConfirmation<Availability<Snapshot>, Output>
+        remote: @escaping @Sendable @concurrent (Input) async throws -> MutationConfirmation<Availability<Snapshot>, Output>
     ) -> Self {
         Self { execution, input in
             let pending = try await execution.update { try edit($0, input) }
-            return try await execution.confirm(pending) { try await remote(input) }
+            return try await execution.confirm(pending, input: input, remote: remote)
         }
     }
 
     /// Edits an entry by an ID taken from the input. Use `\.self` when the input is the ID.
+    /// The edit runs on the main actor and the endpoint runs off it.
     /// A missing entry skips the local edit but still runs the endpoint and returns its output.
     @MainActor
     static func update<ID, Item>(
         id: KeyPath<Input, ID>,
         _ edit: @escaping @MainActor @Sendable (Item, Input) throws -> Item,
-        remote: @escaping @MainActor @Sendable (Input) async throws -> MutationConfirmation<Item, Output>
+        remote: @escaping @Sendable @concurrent (Input) async throws -> MutationConfirmation<Item, Output>
     ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
         Self { execution, input in
             let pending = try await execution.update(id: input[keyPath: id]) { try edit($0, input) }
-            return try await execution.confirm(pending) { try await remote(input) }
+            return try await execution.confirm(pending, input: input, remote: remote)
         }
     }
 }

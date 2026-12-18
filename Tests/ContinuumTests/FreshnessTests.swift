@@ -767,7 +767,6 @@ struct FreshnessTests {
           arguments: BucketForm.allCases, [false, true])
     func failedConfirmationValidation(form: BucketForm, clear: Bool) async throws {
         let service = Service(snapshot: 9)
-        var endpoints = 0
         let confirmation: Availability<Int> = clear ? .unavailable : .available(7)
         let bucket = Bucket(
             Int.self,
@@ -775,8 +774,10 @@ struct FreshnessTests {
             remote: .snapshot { try await service.load() },
             mutations: RemoteEdits<_, Void, String>(
                 edit: .update { _, _ in .available(8) } remote: { _ in
-                    endpoints += 1
-                    service.failWrites = true
+                    await MainActor.run {
+                        service.endpoints += 1
+                        service.failWrites = true
+                    }
                     return .updated(confirmation, returning: "receipt")
                 }
             )
@@ -804,20 +805,19 @@ struct FreshnessTests {
         #expect(service.snapshot == 2)
         await bucket.load()
         #expect(service.calls == 2)
-        #expect(endpoints == 1)
+        #expect(service.endpoints == 1)
     }
 
     @Test("A failed mutation refresh retries just the load", arguments: BucketForm.allCases, [false, true])
     func mutationRefreshRetry(form: BucketForm, writeFails: Bool) async throws {
         let service = Service(snapshot: 9)
-        var endpoints = 0
         let bucket = Bucket(
             Int.self,
             local: LocalSource.optionalFixture { await service.snapshot } write: { try await service.persist($0) },
             remote: .snapshot { try await service.load() },
             mutations: RemoteEdits<_, Bool, Int>(
                 edit: .remote { reject in
-                    endpoints += 1
+                    await MainActor.run { service.endpoints += 1 }
                     if reject { throw Failure.failed }
                     return 42
                 }
@@ -840,7 +840,7 @@ struct FreshnessTests {
         #expect(bucket.error == nil)
         await bucket.load()
         #expect(service.calls == 2)
-        #expect(endpoints == 2)
+        #expect(service.endpoints == 2)
     }
 
     private func makePartition(
@@ -874,6 +874,7 @@ private enum Failure: Error { case failed }
 
 private final class Service {
     var calls = 0
+    var endpoints = 0
     var failLoad = false
     var failWrites = false
     var writes: [Int?] = []

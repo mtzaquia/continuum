@@ -9,6 +9,8 @@ One source supplies pages. The bucket commits the snapshot and the next cursor t
 
 For example, the database might supply older messages itself, or it might save messages fetched from the server. In the first case it supplies a cursor. In the second it receives page payloads and returns the complete stored snapshot.
 
+In this checkout, both providers [run their page callbacks off the main actor](loading.md#run-source-callbacks-off-the-main-actor). The bucket publishes the committed snapshot and cursor on the main actor.
+
 ## Read pages from a database
 
 Suppose a query returns a `Page<Messages, Message.ID>` with up to 50 messages in descending ID order. Use the last ID as the next cursor when more rows exist and `nil` at the end.

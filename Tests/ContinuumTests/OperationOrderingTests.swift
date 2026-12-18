@@ -653,10 +653,9 @@ struct OperationOrderingTests {
     func resetDiscardsQueuedMutations(form: BucketForm) async throws {
         let endpoint = OperationGate<Void>()
         let (queued, requested) = AsyncStream<Void>.makeStream()
-        var startedQueuedMutation = false
         let bucket = Bucket(Int.self, remote: .snapshot { 1 }, mutations: RemoteEdits<Int, Bool, Void>(edit: .remote { queued in
             if queued {
-                startedQueuedMutation = true
+                Issue.record("Reset should discard the queued mutation before its endpoint starts")
                 return
             }
             await endpoint.wait()
@@ -676,7 +675,6 @@ struct OperationOrderingTests {
         await endpoint.finish(())
         _ = try await running.value
         await #expect(throws: CancellationError.self) { try await pending.value }
-        #expect(!startedQueuedMutation)
     }
 
     @Test("Cancellation rolls back memory and disk", arguments: BucketForm.allCases)
@@ -750,7 +748,7 @@ struct OperationOrderingTests {
     func queuedMutationFollowsRollback(form: BucketForm) async throws {
         let gate = OperationGate<Void>()
         let disk = OrderedDisk()
-        enum Edit: Sendable { case first, second }
+        nonisolated enum Edit: Sendable { case first, second }
         var planned: [Edit] = []
         let bucket = Bucket(
             Int.self,

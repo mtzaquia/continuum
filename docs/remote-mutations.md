@@ -63,7 +63,9 @@ let posts = Bucket(
 
 Call `try await posts.create(draft)` to submit the edit. You can also save `let create = posts.create` and call `try await create(draft)` later. The saved `BoundMutation<Draft, Post>` retains the bucket and joins its current queue when invoked. Each partition has its own queue and snapshot.
 
-Use [`mapInput` and `mapOutput`](mapping.md#adapt-a-mutation) to convert arguments and results for a domain model. The same adapters work on calls obtained from a mapped bucket.
+In this checkout, `.remote` and the `remote:` closure of either `.update` overload [run off the main actor](loading.md#run-source-callbacks-off-the-main-actor). The synchronous edit still runs on the main actor. While the endpoint is suspended, the next mutation on that bucket waits for confirmation, rollback or refresh to finish.
+
+Use [`mapInput` and `mapOutput`](mapping.md#adapt-a-mutation) to convert arguments and results for a domain model. The same adapters work on calls obtained from a mapped bucket. Both transforms run on the main actor.
 
 ### Bind a call outside the main actor
 

@@ -38,7 +38,7 @@ nonisolated public struct RemoteSource<Snapshot: Sendable, Kind: RemoteLoadingKi
         loader = SnapshotLoader(staleAfter: staleAfter, fetch: operation)
     }
 
-    /// Loads a complete snapshot.
+    /// Loads a complete snapshot off the main actor.
     ///
     /// - Parameters:
     ///   - staleAfter: How long a bucket may reuse a snapshot after a successful
@@ -47,14 +47,15 @@ nonisolated public struct RemoteSource<Snapshot: Sendable, Kind: RemoteLoadingKi
     ///   - load: The operation that returns the full snapshot.
     public static func snapshot(
         staleAfter: Duration? = nil,
-        _ load: @escaping @Sendable () async throws -> Snapshot
+        _ load: @escaping @Sendable @concurrent () async throws -> Snapshot
     ) -> Self where Kind == LoadingKind.Remote {
         Self(staleAfter: staleAfter) {
             LoadedSnapshot(snapshot: try await load(), next: nil)
         }
     }
 
-    /// Fetches forward pages. The local source decides how to store each payload.
+    /// Fetches the first and subsequent pages off the main actor.
+    /// The local source decides how to store each payload.
     ///
     /// - Parameters:
     ///   - staleAfter: A nonnegative interval measured from the last successful
@@ -64,8 +65,8 @@ nonisolated public struct RemoteSource<Snapshot: Sendable, Kind: RemoteLoadingKi
     ///   - next: Fetches a page using the last committed cursor.
     public static func initial<Cursor: Sendable>(
         staleAfter: Duration? = nil,
-        _ firstPage: @escaping @Sendable () async throws -> Page<Snapshot, Cursor>,
-        next: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
+        _ firstPage: @escaping @Sendable @concurrent () async throws -> Page<Snapshot, Cursor>,
+        next: @escaping @Sendable @concurrent (Cursor) async throws -> Page<Snapshot, Cursor>
     ) -> Self where Kind == LoadingKind.RemotePaginated {
         Self(staleAfter: staleAfter) {
             loadedPage(from: try await firstPage(), load: next)

@@ -6,7 +6,9 @@
 
 Check the app’s `Package.resolved` or local package path before suggesting code. This checkout supports [nonisolated mutation lookup](docs/remote-mutations.md#bind-a-call-outside-the-main-actor). Bind `let create = posts.create` synchronously from any task. Custom `Mutating` conformances forward a plain `KeyPath` through a `nonisolated` subscript. Invocation still enters the main actor.
 
-In [3.0.0-beta.8](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.8/docs/remote-mutations.md#forward-calls-from-a-custom-conformance), lookup is main-actor isolated and the key path requires `& Sendable`. For a 2.x app, use the [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) or [migrate from 2.1.0](docs/migrating-from-2.md).
+This checkout uses [`@Sendable @concurrent` callbacks](docs/loading.md#run-source-callbacks-off-the-main-actor) for remote snapshots, local and remote page queries, custom local reads and writes, and mutation endpoints. Preserve both attributes in forwarding signatures. Synchronous edits, publication and rollback stay on the main actor. Each bucket serializes mutations and orders its custom storage operations.
+
+In [3.0.0-beta.8](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.8/docs/remote-mutations.md#forward-calls-from-a-custom-conformance), lookup is main-actor isolated and the key path requires `& Sendable`. Mutation endpoints use `@MainActor` and source callbacks lack explicit `@concurrent`. For a 2.x app, use the [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) or [migrate from 2.1.0](docs/migrating-from-2.md).
 
 ## Build a feature
 

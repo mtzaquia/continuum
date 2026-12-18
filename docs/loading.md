@@ -57,7 +57,7 @@ A composition exposes `Source` and has its own [policies for loading inputs](com
 
 ## Refresh sources concurrently
 
-All six capabilities are `Sendable`. A child task can use an individual capability or a combination. Reads and loads stay on the main actor, and requests can overlap while waiting for I/O.
+All six capabilities are `Sendable`. A child task can use an individual capability or a combination. The main actor coordinates each load and publishes its result. Independent buckets can fetch at the same time.
 
 ```swift
 @MainActor
@@ -72,6 +72,30 @@ func refreshBoth(
 ```
 
 If a repository isn't sendable, read its properties before starting the child tasks. For example, `await refreshBoth(repo.posts, repo.profile)` passes the two capabilities into the function. Writing `async let … = repo.posts.load(…)` inside the caller would capture the repository too.
+
+## Run source callbacks off the main actor
+
+In this checkout, Continuum uses `@Sendable @concurrent` for the following callbacks. Their synchronous work, including encoding a request or decoding a response, runs off the main actor unless your code explicitly calls an actor-isolated API.
+
+| Callback | Work |
+| --- | --- |
+| Remote `.snapshot` | Load a complete snapshot. |
+| Local or remote `.initial` and `next:` | Fetch the first page or follow a cursor. |
+| Local `.read` and `write:` | Read or commit a snapshot, including remote pages and resets. |
+| Mutation `.remote` and the `remote:` part of `.update` | Call an endpoint and prepare its response. |
+
+Capture a sendable client or an actor. If a dependency lives on the main actor, use `await` to call it. If a wrapper forwards a callback, preserve its isolation in the parameter type.
+
+```swift
+@MainActor
+func makeFeed<Post: Sendable>(
+  fetch: @escaping @Sendable @concurrent () async throws -> [Post]
+) -> any Source<[Post]> & RemoteLoading {
+  Bucket([Post].self, remote: .snapshot(fetch))
+}
+```
+
+Each bucket still [orders mutations and storage operations](operation-ordering.md). The synchronous edit in `.update`, snapshot publication and rollback stay on the main actor.
 
 ## Choose the snapshot
 

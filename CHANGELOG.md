@@ -4,6 +4,7 @@
 
 ### Changed
 
+- [Source callbacks and mutation endpoints](docs/loading.md#run-source-callbacks-off-the-main-actor) now use `@Sendable @concurrent`. This covers local reads and writes, remote snapshots, local and remote page fetches, and both kinds of remote mutation. When upgrading from 3.0.0-beta.8, update forwarding signatures and use `await` for actor-isolated dependencies. Each bucket preserves mutation and storage ordering.
 - [Bind named mutations synchronously](docs/remote-mutations.md#bind-a-call-outside-the-main-actor) from any isolation context. Invoking the saved call still submits the edit on the main actor. [Custom `Mutating` conformances](docs/remote-mutations.md#forward-calls-from-a-custom-conformance) now implement a `nonisolated` subscript accepting a plain `KeyPath`.
 
 ## 3.0.0-beta.8

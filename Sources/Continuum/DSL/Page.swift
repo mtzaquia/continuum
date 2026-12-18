@@ -47,7 +47,7 @@ nonisolated public struct Page<
 }
 
 nonisolated struct LoadedSnapshot<Snapshot: Sendable>: Sendable {
-    typealias Fetch = @Sendable () async throws -> Self
+    typealias Fetch = @Sendable @concurrent () async throws -> Self
 
     let snapshot: Snapshot
     let next: Fetch?
@@ -62,7 +62,7 @@ nonisolated struct SnapshotLoader<Snapshot: Sendable>: Sendable {
 
 nonisolated func loadedPage<Snapshot: Sendable, Cursor: Sendable>(
     from page: Page<Snapshot, Cursor>,
-    load: @escaping @Sendable (Cursor) async throws -> Page<Snapshot, Cursor>
+    load: @escaping @Sendable @concurrent (Cursor) async throws -> Page<Snapshot, Cursor>
 ) -> LoadedSnapshot<Snapshot> {
     let next: LoadedSnapshot<Snapshot>.Fetch?
     if let cursor = page.next {
