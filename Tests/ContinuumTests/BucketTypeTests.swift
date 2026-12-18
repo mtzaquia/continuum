@@ -691,3 +691,59 @@ extension BucketTypeTests {
         #expect(posts.error as? Failure == .save)
     }
 }
+
+extension BucketTypeTests {
+    @Test("Mapped local buckets keep local loading, edits and reset")
+    func mappedLocalCapabilities() async throws {
+        let bucket = Bucket(Bool.self, local: .inMemory(initialValue: .available(false)), mutations: OptionMutations())
+        let mapped = Mapped(bucket) { $0 ? "On" : "Off" }
+        let options: any Source<String> & LocalLoading & Mutating<OptionMutations> & Resetting = mapped
+        #expect(!((mapped as Any) is any RemoteLoading))
+        await options.load(using: .local)
+        #expect(options.value == .available("Off"))
+        try await options.mutations.set(true)
+        #expect(bucket.value == .available(true))
+        #expect(options.value == .available("On"))
+        try await options.reset()
+        #expect(bucket.value == .unavailable)
+        #expect(options.value == .unavailable)
+    }
+
+    @Test("Mapped partitions retain one source per key and forward remote and paging policies")
+    func mappedPartitionCapabilities() async throws {
+        var created: [Int] = []
+        let feeds = Partitioned { (key: Int) in
+            created.append(key)
+            return Bucket(
+                [Int].self,
+                remote: .initial { Page(value: [key], next: key + 1) }
+                    next: { Page(value: [$0], next: nil) },
+                mutations: Replacement<[Int]>()
+            )
+        }
+        let mapped = Mapped(feeds) { ids in
+            IdentifiedArrayOf(uniqueElements: ids.map { Card(id: $0, code: String($0)) })
+        }
+        #expect(created.isEmpty)
+        typealias Feed = any Source<IdentifiedArrayOf<Card>> & RemoteLoading & Paginating & Mutating<Replacement<[Int]>>
+        let first: Feed = mapped[1]
+        #expect(first === mapped[1])
+        #expect(created == [1])
+        await first.load(using: .local)
+        #expect(!first.isLoaded)
+        await first.load(using: .remote)
+        #expect(first.pagination.hasNextPage)
+        try await first.loadNext()
+        #expect(first[2].map(\.code) == .available("2"))
+        #expect(feeds[1].value == .available([1, 2]))
+        #expect(!first.pagination.hasNextPage)
+        try await first.mutations.replace([3])
+        #expect(first[3].isAvailable)
+        first.markStale()
+        #expect(first[3].isAvailable)
+        await first.load()
+        #expect(try first.value.get().ids == [1])
+        #expect(!mapped[2].isLoaded)
+        #expect(created == [1, 2])
+    }
+}

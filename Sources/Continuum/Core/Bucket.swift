@@ -117,6 +117,10 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
     // also change just the value or error independently.
     @ObservationIgnored private var publication: Publication
 
+    // Mapped values must distinguish a read inside willSet from one after
+    // publication. Unlike inputRevision, this also advances on edits and pages.
+    @ObservationIgnored private(set) var snapshotVersion: UInt = 0
+
     private(set) var inputRevision = InputRevision()
     @ObservationIgnored private let subscribers = UpdateSubscribers<Snapshot>()
 
@@ -227,7 +231,10 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
             return publication.value
         }
         set {
-            withMutation(keyPath: \.value) { publication.value = newValue }
+            withMutation(keyPath: \.value) {
+                publication.value = newValue
+                snapshotVersion &+= 1
+            }
         }
     }
 
@@ -413,7 +420,10 @@ public extension Bucket where Loading: PaginatedLoadingKind {
 extension Bucket {
     private func publish(_ next: Publication) {
         localRead?.mayPublish = false
-        withMutation(keyPath: \.publication) { publication = next }
+        withMutation(keyPath: \.publication) {
+            publication = next
+            snapshotVersion &+= 1
+        }
     }
 
     private func setLoadFailure(_ failure: LoadFailure?) {

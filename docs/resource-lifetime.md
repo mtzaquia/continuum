@@ -6,9 +6,11 @@ A saved [mutation](remote-mutations.md#bind-the-operations-to-a-bucket) such as 
 
 A composition retains its inputs, including the lookup work coordinated by a relationship input. Avoid capturing a feature owner strongly from an input or transform closure if that owner also retains the composition. An external input owns the tasks or subscriptions it starts.
 
+A [mapped bucket](mapping.md) retains its original bucket, transform and most recent cached result. A mapped partition retains the original partition and the mapped buckets for accessed keys.
+
 ## Own iterators deliberately
 
-Buckets and compositions use Swift's `AsyncStream` iterator. Each iterator retains its source and owns an independent subscription. Cancel the consuming task or release the iterator to end it. Iteration uses unbounded buffering, so a slow consumer can retain every result already emitted. Swift Observation can coalesce changes before emission.
+Buckets, compositions and mapped buckets use Swift's `AsyncStream` iterator. Each iterator retains its source and owns an independent subscription. Cancel the consuming task or release the iterator to end it. Iteration uses unbounded buffering, so a slow consumer can retain every result already emitted. Swift Observation can coalesce changes before emission.
 
 A new iterator receives the current value or error, if present. An idle source stays silent. After a prior outcome, an active iterator receives a [reset](invalidation.md#understand-observable-resets) before a replacement even if Observation coalesces the changes.
 

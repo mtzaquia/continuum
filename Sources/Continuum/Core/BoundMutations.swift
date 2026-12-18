@@ -54,6 +54,25 @@ public struct BoundMutations<Operations: MutationSet>: Sendable {
 public struct BoundMutation<Input: Sendable, Output: Sendable>: Sendable {
     let run: @MainActor @Sendable (Input) async throws -> Output
 
+    /// Adapts each argument on the main actor before submitting the original operation.
+    /// The returned callable retains the same bucket and uses its current queue.
+    public func mapInput<NewInput: Sendable>(
+        _ transform: @escaping @MainActor @Sendable (NewInput) -> Input
+    ) -> BoundMutation<NewInput, Output> {
+        BoundMutation<NewInput, Output> { try await self(transform($0)) }
+    }
+
+    /// Converts the successful return value on the main actor after the operation finishes.
+    /// The transform leaves the stored snapshot unchanged and skips failed calls.
+    public func mapOutput<NewOutput: Sendable>(
+        _ transform: @escaping @MainActor @Sendable (Output) -> NewOutput
+    ) -> BoundMutation<Input, NewOutput> {
+        BoundMutation<Input, NewOutput> { input in
+            let output = try await self(input)
+            return transform(output)
+        }
+    }
+
     /// Runs the operation in submission order. Reset can revoke an in-flight
     /// edit while its endpoint still returns a result to the caller.
     ///

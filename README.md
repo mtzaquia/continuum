@@ -14,7 +14,7 @@ if let error = posts.error { showRefreshError(error) }
 
 ## Install
 
-Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. These examples target 3.0.0-beta.6. Until the tag is available, use a local checkout.
+Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. The quick start works with 3.0.0-beta.6. Use this checkout for [bucket mapping and mutation adapters](docs/mapping.md).
 
 | Version | Swift Package Manager dependency | Guide |
 | --- | --- | --- |
@@ -90,6 +90,7 @@ The guides assume `import Continuum` and main-actor access. Examples use app-spe
 
 - [Configure bucket sources and load data](docs/loading.md).
 - [Partition a bucket](docs/partitioning.md) by account, filter, or another identity.
+- [Map a shared bucket to a domain model](docs/mapping.md) and adapt individual mutation calls (unreleased).
 - [Compose live values](docs/composition.md), [resolve related entries](docs/composition.md#resolve-related-entries), or [observe an external source](docs/composition.md#observe-an-external-source).
 - Paginate a [database query](docs/pagination.md#read-pages-from-a-database) or [remote feed](docs/pagination.md#append-pages-to-a-list) and retry a failed page.
 - [Persist snapshots](docs/persistence.md), [choose remote or optimistic mutations](docs/remote-mutations.md), or [reset invalid data](docs/invalidation.md).

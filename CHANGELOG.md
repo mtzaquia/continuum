@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- [Map a bucket or partition](docs/mapping.md) with `Mapped(bucket, transform:)`. Each mapped bucket caches its transformed snapshot and forwards the original loading, paging, editing and reset capabilities.
+- Adapt a bound mutation with `mapInput(_:)` and `mapOutput(_:)`. The original bucket continues to queue and persist the edit.
+
 ## 3.0.0-beta.6
 
 Continuum 3.0 lets a screen keep showing cached data during a refresh, submit a named edit and use the server’s response directly.
