@@ -32,8 +32,6 @@ Keep the transform pure and nonthrowing. It runs synchronously on the main actor
 
 ## Adapt a mutation
 
-This example uses direct calls from this checkout. See the [beta.7 example](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/mapping.md#adapt-a-mutation) if you use the published package.
-
 Suppose the shared bucket declares `rename` as `Mutation<String, ProfileDTO>`. The mapped bucket forwards that exact operation. The app can keep the mapped source and the adapted call together, exposing only domain types to the editor.
 
 ```swift

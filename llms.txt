@@ -4,14 +4,7 @@
 
 ## Match the consumer's version
 
-Check the app’s `Package.resolved` or local package path before suggesting code.
-
-- This checkout uses direct mutation calls such as `try await posts.create(draft)`. [Migrate from beta.7](docs/migrating-from-beta-7.md) for custom conformances and name collisions. Keep the `mutations:` initializer argument.
-- [3.0.0-beta.7](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/llms.txt) adds `Mapped`, `mapInput` and `mapOutput`. Both beta.6 and beta.7 require `try await posts.mutations.create(draft)`.
-- [Beta.6](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.6/llms.txt) supports named mutations, direct outputs and `RemoteLoading.markStale()`. Mapping requires beta.7 or later.
-- For [3.0.0-beta.5](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.5/llms.txt), use its `mutate:` handler and `bucket.mutate(edit)`. [Migrate from beta.5](docs/migrating-from-beta-5.md) to replace `MutationPlan`, remove `MutationResult` handling and update test doubles.
-- [Beta.4](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/llms.txt) requires the concrete bucket for reset and does not guarantee sendable capability values. [Migrate from beta.4](docs/migrating-from-beta-4.md), including apps that still see `PaginatedSource`.
-- Bucket loads throw in [beta.3](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme). See [beta.3 to beta.4](docs/migrating-from-beta-3.md). For [2.1.0](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme), use the examples at that tag.
+These docs cover [3.0.0-beta.8](CHANGELOG.md#300-beta8). Check the app’s `Package.resolved` or local package path before suggesting code. For a 2.x app, use the [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) or [migrate from 2.1.0](docs/migrating-from-2.md).
 
 ## Build a feature
 
@@ -29,7 +22,7 @@ Check the app’s `Package.resolved` or local package path before suggesting cod
 - A `LocalSource` stores a whole snapshot. Use `.inMemory()` or `.read { … } write: { … }`. A `RemoteSource` supplies a snapshot or pages. Put `staleAfter` on the remote.
 - A `LocalPageSource` supplies database pages via `local: .initial { … } next: { … }`. The bucket accumulates rows in memory. Write to the database separately. An explicit `.local` restarts the query and reset leaves the database intact.
 - A `PaginatedLocalSource` stores pages supplied by `remote: .initial { … } next: { … }`. Return the entire committed snapshot after each write. Use `.inMemory(appending: \.posts)` for a nested collection. Choose one page provider.
-- Attach [`invalidationSignal:`](docs/invalidation.md#observe-application-events) to the local source. This checkout supports `.read(invalidationSignal: events) { … } write: { … }` for both snapshot and paginated stores. Beta.7 supports signals on `.inMemory` and local `.initial` only. Call `reset()` explicitly for custom stores on beta.7.
+- Attach [`invalidationSignal:`](docs/invalidation.md#observe-application-events) to `.inMemory`, local `.initial` or `.read(invalidationSignal: events) { … } write: { … }`. Custom snapshot and paginated stores receive `.reset` on each event.
 - Keep writes atomic. `.replace(.unavailable)` removes data. `.reset` permits retaining rows and must return `.unavailable`. Both `.initialPage` and `.nextPage` require an available result.
 
 ## Handle operations
@@ -39,7 +32,7 @@ Check the app’s `Package.resolved` or local package path before suggesting cod
 - Call [`markStale()`](docs/loading.md#mark-a-bucket-stale) on a remote-backed bucket to require validation on the next automatic load, even with `staleAfter: nil`. It starts no work and preserves the value, error and cursor. Only a successful full remote load started after the latest mark or a successful reset clears it. A caller arriving after the mark waits for an older snapshot fetch before sharing a new one.
 - `try await bucket.loadNext()` throws before the first page, does nothing at the end and preserves the cursor on page failure. Catch failures at the call site. They leave `bucket.error` unchanged. Use `isLoading` for full loads and `pagination.isLoadingNextPage` for later pages.
 - A cancelled load caller stops waiting. Shared work can still publish. Snapshot loads return normally. Page callers receive `CancellationError`. Check `Task.isCancelled` before follow-up work.
-- Pass `mutations: PostMutations(...)` to a bucket. Use `MutationSet` for local edits. Use `RemoteMutationSet` for any endpoint, including optimistic confirmations. Only buckets with a remote source accept it. Declare a matching `Snapshot` and stored `let` properties of type `Mutation<Input, Output>`. Avoid computed mutations in extensions. Lookup accepts matching key paths regardless of origin.
+- Pass `mutations: PostMutations(...)` to a bucket. Use `MutationSet` for local edits. Use `RemoteMutationSet` for any endpoint, including optimistic confirmations. Only buckets with a remote source accept it. Declare a matching `Snapshot` and stored `let` properties of type `Mutation<Input, Output>`. Avoid computed mutations in extensions. Call `posts.create(draft)` directly. Visible members take precedence over mutations. For a name collision, use `posts[dynamicMember: \.reset]()` to select the edit.
 - An optimistic `.update { … } remote: { … }` skips the local edit when the snapshot or entry is missing, still calls the endpoint and never reloads. Use `.acknowledged` for `Void` or `.updated(value)` to publish and return the confirmation. Declare `Void` to discard it. Indexed edits confirm an entry, whole snapshots confirm `Availability<Snapshot>`. Use `.updated(value, returning: output)` to return a different value such as the created ID. Every non-`Void` branch must supply an output.
 - `.remote { … }` throws on endpoint failure. On success it marks the bucket stale and waits for a new full remote load or first page, even when unloaded. A failed refresh or write keeps the prior snapshot and cursor, publishes `bucket.error` and still returns the endpoint output. The next automatic load retries the refresh without repeating the endpoint. Caller cancellation leaves the post-success refresh running in queue order. Reset revokes it.
 - `let post = try await posts.create(draft)` returns the declared output directly. Use `post.id` for the server-assigned ID. Edit, initial write and endpoint failures throw. A failed optimistic confirmation write keeps the confirmed state, preserves `bucket.error` and marks the bucket stale. The next automatic load validates remotely without repeating the mutation.

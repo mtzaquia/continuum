@@ -15,19 +15,15 @@ if let error = posts.error { showRefreshError(error) }
 
 ## Install
 
-Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. The examples below use this checkout.
+Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. These examples use [3.0.0-beta.8](CHANGELOG.md#300-beta8).
 
-| Version | Swift Package Manager dependency | Guide |
-| --- | --- | --- |
-| This checkout | `.package(path: "../Continuum")` for a sibling checkout | [Five-minute start](#five-minute-start) |
-| 3.0 prerelease | `.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.7")` | [Beta.7 guide](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.7#readme) |
-| Stable 2.x | `.package(url: "https://github.com/mtzaquia/continuum.git", from: "2.1.0")` | [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) |
+```swift
+.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.8")
+```
 
-In Xcode, add the local package or use the [repository URL](https://github.com/mtzaquia/continuum) with **Exact Version** for a [published beta](https://github.com/mtzaquia/continuum/releases) or **Up to Next Major Version** for 2.1.0.
+In Xcode, add the [repository URL](https://github.com/mtzaquia/continuum) and choose **Exact Version**. To use a sibling checkout, specify `.package(path: "../Continuum")`.
 
-This checkout lets you call `try await posts.create(draft)` directly. Published beta.6 and beta.7 use `try await posts.mutations.create(draft)`. See [Migrate from beta.7](docs/migrating-from-beta-7.md) for saved calls, custom conformances and name collisions.
-
-Still on [beta.5](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.5#readme)? The [beta.6 migration guide](docs/migrating-from-beta-5.md) covers named mutations, direct outputs and `markStale()`. For earlier betas, start with the guide for [beta.4](docs/migrating-from-beta-4.md), [beta.3](docs/migrating-from-beta-3.md) or [beta.2](docs/migrating-from-beta-2.md).
+Upgrading a 2.x app? [Migrate from 2.1.0 to 3.0.0-beta.8](docs/migrating-from-2.md) for the changes to buckets, loading, storage and mutations. For apps staying on 2.x, use the [2.1.0 documentation](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme).
 
 ## Five-minute start
 

@@ -2,8 +2,6 @@
 
 Give a bucket a set of named operations. Each operation takes one input, runs in the bucket's queue and returns its own output. For example, a create call can return the new post with its server-assigned ID even if another operation changes the list before the caller resumes.
 
-These examples use direct calls from this checkout. For published versions, see the [beta.7 guide](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/remote-mutations.md) or the [beta.6 guide](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.6/docs/remote-mutations.md). To upgrade, follow the [beta.7 migration guide](migrating-from-beta-7.md). If your bucket still uses a `mutate:` handler, start with the [beta.5 migration guide](migrating-from-beta-5.md).
-
 ## Declare the operations
 
 Choose the set by what the operations need. Swift checks the requirement when you construct the bucket.
@@ -32,7 +30,7 @@ struct PostMutations: RemoteMutationSet {
 
 Use stored `let` properties. Avoid adding computed mutation properties in extensions. Swift's dynamic member lookup accepts any accessible key path to a matching mutation, including one the bucket owner never supplied. Ordinary properties and declarations for a different set are excluded.
 
-Choose operation names distinct from bucket members such as `load`, `reset`, `value` and `loadNext`. Swift checks the members visible through the caller's type first. If a generated set already uses one of those names, [select the mutation explicitly](migrating-from-beta-7.md#resolve-name-collisions).
+Choose names distinct from bucket members such as `load`, `reset`, `value` and `loadNext`. See [Resolve name collisions](#resolve-name-collisions) for generated operations that share a name with a bucket member.
 
 ## Bind the operations to a bucket
 
@@ -189,4 +187,33 @@ protocol FeedRepository {
 
 Omitting `mutations:` infers `Never` for the second argument of `Bucket<Snapshot, Operations, Loading>` and removes the mutation capability. For a fake that exposes `PostMutations`, supply a remote loader too. For example, combine `create: .remote { _ in samplePost }` with `remote: .snapshot { [samplePost] }` to exercise both the return value and the refreshed list.
 
-See [operation ordering](operation-ordering.md) and [persistence](persistence.md#know-when-writes-happen).
+## Resolve name collisions
+
+Swift checks the members visible on the caller's static type before looking up a mutation. For example, suppose a generated set declares a `reset` edit. On a bucket that also exposes `Resetting`, these calls have different effects.
+
+```swift
+try await posts.reset()                       // Reset the bucket.
+try await posts[dynamicMember: \.reset]()     // Submit the declared edit.
+```
+
+Through `any Mutating<PostMutations>` alone, `reset()` selects the edit because that interface omits `Resetting`. Prefer specific names such as `resetDraft` to keep the meaning consistent. When generating declarations, check for conflicts with members of the bucket and its capabilities, including `value`, `load`, `loadNext` and `reset`.
+
+## Forward calls from a custom conformance
+
+A wrapper can expose the same operations by forwarding each key path to its backing bucket. The `Sendable` constraint lets callers use the lookup in child tasks.
+
+```swift
+@MainActor
+struct PostEditor: Mutating {
+  typealias Operations = PostMutations
+  let posts: any Mutating<PostMutations>
+
+  subscript<Input, Output>(
+    dynamicMember key: KeyPath<Operations, Operations.Mutation<Input, Output>> & Sendable
+  ) -> BoundMutation<Input, Output> {
+    posts[dynamicMember: key]
+  }
+}
+```
+
+The wrapper inherits dynamic member lookup from `Mutating`. A caller can use `try await editor.create(draft)` and the original bucket still runs the edit. See [mapping a shared bucket](mapping.md), [operation ordering](operation-ordering.md) and [persistence](persistence.md#know-when-writes-happen).
