@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- [Reset custom storage on application events](docs/invalidation.md#observe-application-events) with `.read(invalidationSignal: sessionChanges) { … } write: { … }`. Both snapshot and paginated stores receive `.reset` and decide whether to keep or delete their data.
+
 ### Changed
 
 - Call named mutations directly on a bucket, a mapped bucket or `any Mutating<PostMutations>`. Replace `posts.mutations.create(draft)` with `posts.create(draft)`. The `mutations:` initializer argument stays the same.

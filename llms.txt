@@ -29,6 +29,7 @@ Check the app’s `Package.resolved` or local package path before suggesting cod
 - A `LocalSource` stores a whole snapshot. Use `.inMemory()` or `.read { … } write: { … }`. A `RemoteSource` supplies a snapshot or pages. Put `staleAfter` on the remote.
 - A `LocalPageSource` supplies database pages via `local: .initial { … } next: { … }`. The bucket accumulates rows in memory. Write to the database separately. An explicit `.local` restarts the query and reset leaves the database intact.
 - A `PaginatedLocalSource` stores pages supplied by `remote: .initial { … } next: { … }`. Return the entire committed snapshot after each write. Use `.inMemory(appending: \.posts)` for a nested collection. Choose one page provider.
+- Attach [`invalidationSignal:`](docs/invalidation.md#observe-application-events) to the local source. This checkout supports `.read(invalidationSignal: events) { … } write: { … }` for both snapshot and paginated stores. Beta.7 supports signals on `.inMemory` and local `.initial` only. Call `reset()` explicitly for custom stores on beta.7.
 - Keep writes atomic. `.replace(.unavailable)` removes data. `.reset` permits retaining rows and must return `.unavailable`. Both `.initialPage` and `.nextPage` require an available result.
 
 ## Handle operations

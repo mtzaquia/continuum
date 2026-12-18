@@ -22,26 +22,49 @@ A reset alone cannot guarantee deletion from a custom store. An explicit `.repla
 
 ## Observe application events
 
-Pass a sendable event-sequence factory to `.inMemory(invalidationSignal:)`. Each event resets that bucket. A subsequent load can fetch a replacement. For a [local page query](pagination.md#read-pages-from-a-database), pass the same factory to `local: .initial(invalidationSignal:)`. Invalidation clears the loaded rows and cursor while leaving the database intact.
+Pass a sendable event-sequence factory to the local source. Each bucket calls the factory once and resets on each event. A subsequent load can fetch a replacement.
+
+| Local source | Where to pass the signal | Effect |
+| --- | --- | --- |
+| In-memory snapshot or feed | `.inMemory(invalidationSignal: sessionChanges)` | Clear the snapshot and any cursor. |
+| [Custom snapshot or page store](persistence.md) | `.read(invalidationSignal: sessionChanges) { … } write: { … }` | Clear the snapshot and any cursor, then send `.reset` to the store. |
+| [Local page query](pagination.md#read-pages-from-a-database) | `.initial(invalidationSignal: sessionChanges) { … } next: { … }` | Discard the loaded rows and cursor. The database stays intact. |
+
+For example, use the same event factory for a custom profile store and a local message query. Each subscription needs its own stream of events.
 
 ```swift
 import Continuum
 import Foundation
 
-let posts = Bucket(
-  IdentifiedArrayOf<Post>.self,
-  local: .inMemory(invalidationSignal: {
-    NotificationCenter.default.notifications(named: Notification.Name("accountDidChange"))
-  }),
-  remote: .snapshot { IdentifiedArrayOf(uniqueElements: try await client.posts()) }
+let sessionChanges = { @Sendable in
+  NotificationCenter.default.notifications(named: Notification.Name("accountDidChange"))
+}
+
+let profile = Bucket(
+  Profile.self,
+  local: .read(invalidationSignal: sessionChanges) {
+    try await store.read()
+  } write: { request in
+    try await store.write(request)
+  }
+)
+
+let messages = Bucket(
+  local: .initial(invalidationSignal: sessionChanges) {
+    try await database.messages(limit: 50)
+  } next: { cursor in
+    try await database.messages(before: cursor, limit: 50)
+  }
 )
 ```
 
-Each created bucket subscribes for its lifetime. A reset failure is logged and later events can retry. Sequence completion ends the subscription, and an iteration failure is logged and ends it. [Diagnostics](diagnostics.md)
+When the server supplies pages with `remote: .initial { … } next: { … }`, pass the signal to the [local page store](pagination.md#store-pages-yourself). Its `write:` closure decides whether to keep or delete rows on `.reset`. Return `.unavailable` in either case.
+
+Each bucket subscribes for its lifetime. A reset failure is logged and later events can retry. Sequence completion ends the subscription, and an iteration failure is logged and ends it. [Diagnostics](diagnostics.md)
 
 For a session change that reuses a bucket, stop submitting old-session work and await `reset()` before exposing the next session. Event delivery is asynchronous.
 
-For a custom source, call `reset()` explicitly to request a reset. Use `load(using: .local)` to read updated local data on any bucket. A plain `load()` reuses a fresh publication.
+Use `load(using: .local)` to read updated local data on any bucket. A plain `load()` reuses a fresh publication.
 
 ## Understand observable resets
 

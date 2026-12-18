@@ -103,6 +103,8 @@ Nested arrays and identified arrays follow the same rules as top-level collectio
 
 A custom store receives one `PaginatedLocalWrite` at a time. Both page cases carry the raw page payload. Return the complete snapshot that a subsequent read would produce. For example, a database can upsert each new page and return the resulting rows in display order.
 
+To clear the loaded feed on a session change, use [`.read(invalidationSignal: sessionChanges) { … } write: { … }`](invalidation.md#observe-application-events) on the local store. The remote still supplies the first and subsequent pages. Each event clears the cursor and requests `.reset` from the store.
+
 ```swift
 let local = PaginatedLocalSource<IdentifiedArrayOf<Post>>.read {
   guard let rows = try await database.posts() else { return .unavailable }

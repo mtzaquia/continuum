@@ -10,6 +10,8 @@ Omit `local:` to use each bucket’s published snapshot as its in-memory store. 
 
 Use `load(using: .local)` after another writer changes the store. A fresh `load()` reuses the publication without invoking your read closure. [Load policies](loading.md#select-a-load-policy)
 
+Both custom stores accept [`invalidationSignal:`](invalidation.md#observe-application-events) on `.read`. Each event requests the same `.reset` write as an explicit bucket reset.
+
 ## Return the stored snapshot
 
 Use these rules inside `write:`. The first two cases apply to both `LocalWrite` and `PaginatedLocalWrite`. Only a paginated remote sends the page cases.

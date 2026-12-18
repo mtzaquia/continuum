@@ -295,6 +295,84 @@ struct LocalSourceTests {
         #expect(!feed.pagination.hasNextPage)
     }
 
+    @Test("Custom storage receives another reset event after a failed reset", arguments: BucketForm.allCases)
+    func invalidateCustomStore(form: BucketForm) async {
+        let (events, signal) = AsyncStream<Void>.makeStream()
+        defer { signal.finish() }
+        let firstReset = OperationGate<Void>()
+        let bucket = Bucket(
+            Int.self,
+            local: .read(invalidationSignal: { events }) {
+                .available(7)
+            } write: { request in
+                guard case .reset = request else {
+                    Issue.record("Invalidation must send a reset request")
+                    return .unavailable
+                }
+                if await !firstReset.isFinished {
+                    await firstReset.wait()
+                    throw Failure.rejected
+                }
+                return .unavailable
+            }
+        ).tested(as: form)
+        await bucket.load()
+        var updates = bucket.makeAsyncIterator()
+        #expect(await updates.next()?.value == .available(7))
+
+        signal.yield(())
+        await firstReset.started()
+        #expect(await updates.next()?.value == .unavailable)
+        await firstReset.finish(())
+        #expect(await updates.next()?.value == .available(7))
+
+        signal.yield(())
+        #expect(await updates.next()?.value == .unavailable)
+        await bucket.load(using: .local)
+        #expect(bucket.value == .available(7))
+    }
+
+    @Test("Invalidating a custom page store clears its rows and the remote cursor", arguments: BucketForm.allCases)
+    func invalidateCustomPageStore(form: BucketForm) async throws {
+        let (events, signal) = AsyncStream<Void>.makeStream()
+        defer { signal.finish() }
+        let store = Store<[Int]>(nil)
+        let bucket = Bucket(
+            [Int].self,
+            local: .read(invalidationSignal: { events }) {
+                Availability(fixture: await store.value)
+            } write: { request in
+                let rows: [Int]?
+                switch request {
+                case .initialPage(let page): rows = page
+                case .nextPage(let page): rows = (await store.value ?? []) + page
+                case .reset: rows = nil
+                case .replace:
+                    Issue.record("Unexpected replacement")
+                    return .unavailable
+                }
+                await store.write(rows)
+                return Availability(fixture: rows)
+            },
+            remote: .initial { Page(value: [1], next: 2) } next: { Page(value: [$0], next: $0 + 1) }
+        ).tested(as: form)
+        await bucket.load()
+        try await bucket.loadNext()
+        var updates = bucket.makeAsyncIterator()
+        #expect(await updates.next()?.value == .available([1, 2]))
+        #expect(bucket.pagination.hasNextPage)
+
+        signal.yield(())
+        #expect(await updates.next()?.value == .unavailable)
+        #expect(!bucket.pagination.hasNextPage)
+        await bucket.load(using: .local)
+        #expect(await store.value == nil)
+        #expect(!bucket.isLoaded)
+        await bucket.load()
+        #expect(bucket.value == .available([1]))
+        #expect(bucket.pagination.hasNextPage)
+    }
+
     @Test("An in-memory signal clears the paginated snapshot and its cursor", arguments: BucketForm.allCases)
     func invalidatePagination(form: BucketForm) async throws {
         let (events, signal) = AsyncStream<Void>.makeStream()

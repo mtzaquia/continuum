@@ -20,7 +20,7 @@
 //  SOFTWARE.
 //
 
-/// Erases the event sequence used by an in-memory source.
+/// Erases the event sequence used by a local source.
 struct InvalidationSignal: Sendable {
     let observation:
         @Sendable @concurrent (

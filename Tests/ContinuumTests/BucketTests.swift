@@ -136,6 +136,9 @@ struct BucketTests {
         signal.yield(())
         #expect(await updates.next()?.value == .unavailable)
         #expect(!feed.pagination.hasNextPage)
+        await feed.load()
+        #expect(feed.value == .available(Feed(title: "first", rows: [1])))
+        #expect(feed.pagination.hasNextPage)
     }
 
     @Test("An explicit local restart supersedes a pending page", arguments: BucketForm.allCases)

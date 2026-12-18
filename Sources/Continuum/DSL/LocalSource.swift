@@ -42,10 +42,10 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
     let initialValue: Availability<Snapshot>
     let invalidationSignal: InvalidationSignal?
 
-    fileprivate init(access: Access) {
+    fileprivate init(access: Access, invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)?) {
         self.access = access
         initialValue = .unavailable
-        invalidationSignal = nil
+        self.invalidationSignal = invalidationSignal.map(InvalidationSignal.init)
         appendPage = nil
     }
 
@@ -69,20 +69,24 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
     /// saves the input unchanged, return the input after the write succeeds.
     ///
     /// - Parameters:
+    ///   - invalidationSignal: Creates a sequence for each bucket's lifetime.
+    ///     Each event resets the bucket and sends `.reset` to the store.
     ///   - operation: Reads the currently stored snapshot.
     ///   - write: Return the stored snapshot with the requested availability.
     ///     For `.reset`, choose whether to discard stored data and return `.unavailable`.
     public static func read(
+        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil,
         _ operation: @escaping @Sendable () async throws -> Availability<Snapshot>,
         write: @escaping @Sendable (LocalWrite<Snapshot>) async throws -> Availability<Snapshot>
     ) -> Self {
-        Self(access: Access(read: operation) { request in
+        let access = Access(read: operation) { request in
             switch request {
             case .reset: try await write(.reset)
             case .replace(let value): try await write(.replace(value))
             case .initialPage, .nextPage: preconditionFailure("A snapshot store cannot receive pages.")
             }
-        })
+        }
+        return Self(access: access, invalidationSignal: invalidationSignal)
     }
 
     /// Uses each bucket’s published snapshot as its local store.
@@ -143,17 +147,20 @@ public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
     /// Creates a store that receives each remote page before publication.
     ///
     /// - Parameters:
+    ///   - invalidationSignal: Creates a sequence for each bucket's lifetime.
+    ///     Each event resets the bucket and its cursor and sends `.reset` to the store.
     ///   - operation: Reads the complete stored snapshot.
     ///   - write: Applies a write and returns the complete committed snapshot.
     ///     Pages must return an available snapshot. Replacements preserve availability.
     ///     Return `.unavailable` for `.reset` even if the store keeps its data.
     ///     A thrown error must leave storage unchanged.
     public static func read(
+        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil,
         _ operation: @escaping @Sendable () async throws -> Availability<Snapshot>,
         write: @escaping @Sendable (PaginatedLocalWrite<Snapshot>) async throws -> Availability<Snapshot>
     ) -> Self {
         let access = LocalSource<Snapshot>.Access(read: operation, write: write)
-        return Self(base: LocalSource(access: access))
+        return Self(base: LocalSource(access: access, invalidationSignal: invalidationSignal))
     }
 
     /// Appends all elements, including duplicates.
