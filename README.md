@@ -4,6 +4,7 @@ Continuum is a Swift library for loading, observing and editing shared data. Kee
 
 - A **bucket** owns one snapshot, such as a profile or an ordered list of posts. Its sources decide how to read, fetch and store data.
 - **`Partitioned`** creates a bucket on first access to each key. Use it when each account, filter or shelf needs independent state.
+- **`Mapped`** lets an app read a shared bucket as a domain model. The app can adapt individual mutation calls while the shared library owns the endpoints.
 - A **composition** derives a live result from several inputs. It observes their values and errors and can load them together.
 
 ```swift
@@ -14,15 +15,17 @@ if let error = posts.error { showRefreshError(error) }
 
 ## Install
 
-Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. The quick start works with 3.0.0-beta.6. Use this checkout for [bucket mapping and mutation adapters](docs/mapping.md).
+Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. The examples below use 3.0.0-beta.7.
 
 | Version | Swift Package Manager dependency | Guide |
 | --- | --- | --- |
 | This checkout | `.package(path: "../Continuum")` for a sibling checkout | [Five-minute start](#five-minute-start) |
-| 3.0 prerelease | `.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.6")` | [Release notes](CHANGELOG.md#300-beta6) |
+| 3.0 prerelease | `.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.7")` | [Release notes](CHANGELOG.md#300-beta7) |
 | Stable 2.x | `.package(url: "https://github.com/mtzaquia/continuum.git", from: "2.1.0")` | [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) |
 
 In Xcode, add the local package or use the [repository URL](https://github.com/mtzaquia/continuum) with **Exact Version** for a [published beta](https://github.com/mtzaquia/continuum/releases) or **Up to Next Major Version** for 2.1.0.
+
+Upgrading from beta.6 requires only a version change. [Bucket mapping and mutation adapters](docs/mapping.md) are optional.
 
 Still on [beta.5](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.5#readme)? The [beta.6 migration guide](docs/migrating-from-beta-5.md) covers named mutations, direct outputs and `markStale()`. For earlier betas, start with the guide for [beta.4](docs/migrating-from-beta-4.md), [beta.3](docs/migrating-from-beta-3.md) or [beta.2](docs/migrating-from-beta-2.md).
 
@@ -63,7 +66,7 @@ Ask for the [capabilities](docs/loading.md#combine-capabilities) the caller uses
 
 | What the caller needs | Use |
 | --- | --- |
-| Display and load a bucket or composition | `any Source<Snapshot>` |
+| Display and load a bucket, mapped bucket or composition | `any Source<Snapshot>` |
 | Reread a local-only bucket | `any LocalLoading` |
 | Choose a local read, refresh remotely or mark a remote-backed bucket stale | `any RemoteLoading` |
 | Display and page through a collection | `any Source<Posts> & Paginating` |
@@ -90,7 +93,7 @@ The guides assume `import Continuum` and main-actor access. Examples use app-spe
 
 - [Configure bucket sources and load data](docs/loading.md).
 - [Partition a bucket](docs/partitioning.md) by account, filter, or another identity.
-- [Map a shared bucket to a domain model](docs/mapping.md) and adapt individual mutation calls (unreleased).
+- [Map a shared bucket to a domain model](docs/mapping.md) and adapt individual mutation calls.
 - [Compose live values](docs/composition.md), [resolve related entries](docs/composition.md#resolve-related-entries), or [observe an external source](docs/composition.md#observe-an-external-source).
 - Paginate a [database query](docs/pagination.md#read-pages-from-a-database) or [remote feed](docs/pagination.md#append-pages-to-a-list) and retry a failed page.
 - [Persist snapshots](docs/persistence.md), [choose remote or optimistic mutations](docs/remote-mutations.md), or [reset invalid data](docs/invalidation.md).

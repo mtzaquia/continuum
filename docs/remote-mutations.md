@@ -63,7 +63,7 @@ let posts = Bucket(
 
 Accessing `posts.mutations.create` binds the call to this bucket. You can save that callable and invoke it later. It retains the bucket and joins its current queue when invoked. Each partition has its own queue and snapshot.
 
-With the unreleased mapping API, use [`mapInput` and `mapOutput`](mapping.md#adapt-a-mutation) to convert arguments and results for a domain model. The same adapters work on calls obtained from a mapped bucket.
+Use [`mapInput` and `mapOutput`](mapping.md#adapt-a-mutation) to convert arguments and results for a domain model. The same adapters work on calls obtained from a mapped bucket.
 
 ## Handle mutation results
 

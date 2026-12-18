@@ -1,8 +1,6 @@
 # Map a shared bucket to a domain model
 
-Available in this checkout after 3.0.0-beta.6. Use a local package dependency to try it.
-
-Suppose a shared library owns a profile bucket and its endpoints. The library publishes a `ProfileDTO`. Your app defines `Profile` and wants to observe edits from every feature using that bucket. Create a mapped bucket once in the app and retain it alongside the repository.
+Starting in [3.0.0-beta.7](../CHANGELOG.md#300-beta7), a shared library can own the profile bucket and its endpoints while your app defines `Profile`. Use `Mapped` in the app to convert the library’s `ProfileDTO` into a `Profile`. Edits from either module reach the same bucket.
 
 ## Read the domain model
 
@@ -26,13 +24,15 @@ func showProfile(_ repository: Repository) async {
 }
 ```
 
-The result conforms to `Source<Profile>`. It forwards the original bucket’s loading state and error. The first read of an available snapshot runs the transform. Repeated reads and iterators share the cached result. A new publication invalidates it, even if the new value compares equal. An unavailable snapshot skips the transform. An available optional `nil` still reaches it.
+The result conforms to `Source<Profile>`. It forwards the original bucket’s loading state and error. The first read of an available snapshot runs the transform. Retain the mapped bucket so repeated reads and iterators share its cached result. An unavailable snapshot skips the transform. An available optional `nil` still reaches it.
+
+When the bucket replaces its snapshot, the next read converts the new value. This also applies if you read an optimistic edit and the store later returns a different instance that compares equal. The next read uses the stored instance without a second [observation notification](persistence.md).
 
 Keep the transform pure and nonthrowing. It runs synchronously on the main actor. Use a [composition](composition.md) for additional observable dependencies or a transform that can throw. You can pass a mapped bucket to `Input`. Including both the mapped bucket and its original in a composition shares the original load.
 
 ## Adapt a mutation
 
-Suppose the shared bucket declares `rename` as `Mutation<String, ProfileDTO>`. The mapped bucket forwards that exact operation. Adapt its argument and return value once for the editor.
+Suppose the shared bucket declares `rename` as `Mutation<String, ProfileDTO>`. The mapped bucket forwards that exact operation. The app can keep the mapped source and the adapted call together, exposing only domain types to the editor.
 
 ```swift
 nonisolated struct Rename: Sendable {
@@ -40,14 +40,21 @@ nonisolated struct Rename: Sendable {
 }
 
 @MainActor
-func renameProfile(_ repository: Repository) async throws -> Profile {
-  let profile = Mapped(repository.profile, transform: Profile.init)
-  let rename = profile.mutations.rename
-    .mapInput { (edit: Rename) in edit.name }
-    .mapOutput(Profile.init)
-  return try await rename(Rename(name: "Sam"))
+struct ProfileEditor {
+  let profile: any Source<Profile>
+  let rename: BoundMutation<Rename, Profile>
+
+  init(_ repository: Repository) {
+    let mapped = Mapped(repository.profile, transform: Profile.init)
+    profile = mapped
+    rename = mapped.mutations.rename
+      .mapInput { (edit: Rename) in edit.name }
+      .mapOutput(Profile.init)
+  }
 }
 ```
+
+Call `await editor.profile.load()` to load the profile and `let saved = try await editor.rename(Rename(name: "Sam"))` to submit the edit. The editor can live for the lifetime of the screen.
 
 Both adapters also work directly on a bucket’s bound mutation. Each call converts its input before submission. The original bucket queues the edit, handles [persistence and rollback](remote-mutations.md) and publishes changes for all observers. The mapped view follows optimistic edits and corrections without a reverse conversion.
 

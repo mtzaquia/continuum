@@ -20,7 +20,7 @@ Create a fresh bucket inside the factory for independent snapshots, errors, fres
 
 Keys must be hashable. The container retains every selected object for its lifetime. For unbounded keys such as search text, scope the container to a session. [Resource lifetime](resource-lifetime.md)
 
-To [map an existing partition](mapping.md#map-partitions-and-pages) with the unreleased mapping API, keep its concrete bucket type until you call `Mapped`. Each selected key gets an independent cache.
+To [map an existing partition](mapping.md#map-partitions-and-pages), keep its concrete bucket type until you call `Mapped`. Each selected key gets an independent cache.
 
 ## Annotate a partition
 

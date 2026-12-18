@@ -1,9 +1,46 @@
 # Changelog
 
-## Unreleased
+## 3.0.0-beta.7
 
-- [Map a bucket or partition](docs/mapping.md) with `Mapped(bucket, transform:)`. Each mapped bucket caches its transformed snapshot and forwards the original loading, paging, editing and reset capabilities.
-- Adapt a bound mutation with `mapInput(_:)` and `mapOutput(_:)`. The original bucket continues to queue and persist the edit.
+Continuum 3.0 lets a shared library own loading, storage and edits while each app reads the same data through its own domain models.
+
+### Added
+
+- [Map a bucket or partition](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/mapping.md) with `Mapped(repository.profile, transform: Profile.init)`. Reads and iterators share a lazy cache. Each partition key gets its own cache. Mapped buckets work as composition inputs, including [relationship lookups](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/composition.md#resolve-related-entries).
+- [Adapt a mutation](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/mapping.md#adapt-a-mutation) with `mapInput(_:)` and `mapOutput(_:)`. The original bucket queues and persists the edit. The caller can convert the endpoint response independently of the stored snapshot.
+- Follow a composition load through its buckets, relationship lookups and transform with correlated [diagnostics](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/diagnostics.md). Debug traces identify named mutations, skipped edits and local writes. Failed confirmation and rollback writes emit a unified-log error in every build, even with diagnostics off.
+- Give each operation its own input and output. With `let post = try await posts.mutations.create(draft)`, you can open the new post by ID even when it falls outside the loaded pages. [Named mutations](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/remote-mutations.md)
+- Call [`markStale()`](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/loading.md#mark-a-bucket-stale) when a change elsewhere affects a remote-backed bucket. The call preserves the value, error and page cursor. The next automatic load refreshes the bucket.
+- Use `any Source<Profile>` to observe and load a bucket, mapped bucket or composition. Add `LocalLoading` or `RemoteLoading` for explicit loads, `Paginating` for more pages, `Mutating<PostMutations>` for edits and `Resetting` for invalidation. All six capabilities are `Sendable` and can stand alone. [Combine capabilities](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/loading.md#combine-capabilities)
+- Create a bucket on first access to each account or filter with [`Partitioned`](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/partitioning.md#annotate-a-partition). Each key has its own snapshot, freshness and cursor.
+- Page through a database with `local: .initial { … } next: { … }`. The bucket collects rows in memory. An explicit local load restarts the query and a reset leaves the database intact. [Local pagination](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/pagination.md#read-pages-from-a-database)
+
+### Changed
+
+- Each bucket uses one snapshot type for storage, remote loads and edits. Use an array to preserve duplicates or an identified array for ordered lookup by ID.
+- Snapshot loads return without throwing. Read `value` and `error` separately. Each asynchronous update carries both, so a failed refresh can leave cached content on screen. [Load policies](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/loading.md#select-a-load-policy)
+- A paginated remote owns the cursor. The local store decides how to merge incoming pages and returns the full committed snapshot. On reset, a custom store can keep or delete its rows. [Persistence](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/persistence.md)
+- A successful `.remote` mutation waits for a fresh snapshot or first page. If the refresh fails, the caller still receives the endpoint output and the bucket reports the load error. An optimistic `.update` with `remote:` uses the confirmation directly and skips the reload. [Choose a mutation](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/remote-mutations.md#handle-mutation-results)
+- Cancelling a load ends that caller’s wait promptly. Shared work can still publish, even when every caller has cancelled. [Cancellation](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/operation-ordering.md#understand-cancellation)
+- Compositions rerun the transform on value or error changes when every required value is available. Each relationship input shares one lookup per distinct ID. [Composition](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/composition.md)
+
+### Fixed
+
+- If saving a server confirmation fails, the confirmed state stays visible and the call returns its output. The bucket logs the write failure, leaves the load error unchanged and marks itself stale. The next automatic load refreshes the data without resubmitting the edit. Paging retries the failed write before merging more rows.
+- A snapshot source throwing `CancellationError` leaves the current value and error intact. A cancelled cache read never triggers a remote fallback.
+- A failed reset restores the committed snapshot, error, freshness and cursor while it owns the bucket. If reset interrupts a persisted optimistic edit, Continuum restores the earlier stored value before asking the store to reset.
+
+### Migration notes
+
+- Pin `3.0.0-beta.7` in Swift Package Manager. Replace key-based builders with `Bucket(Profile.self, remote: .snapshot { … })` or `Bucket(IdentifiedArrayOf<Post>.self, …)`. Replace `PartitionedBucket` with `Partitioned { key in … }`. [Quick start](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/README.md#five-minute-start)
+- Combine local reads and writes in `.read { … } write: { … }`. Handle `.replace` and `.reset` in snapshot stores. Paginated stores also receive `.initialPage` and `.nextPage`. Return the committed availability after each write.
+- Replace `.cached` with `.automatic`. For `.cachedThenRemote`, set `staleAfter: .zero` on the remote to validate on every load. Use `.remote` to skip the cache read. Replace `latest` with `value` and `error` after `await bucket.load()`.
+- Use `Page(value:next:)` and `.initial { … } next: { cursor in … }`. Read `pagination.hasNextPage` and `pagination.isLoadingNextPage`. Catch `try await bucket.loadNext()` failures at the call site. Retry with the retained cursor. [Pagination](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/pagination.md#observe-and-retry)
+- Replace `Mutate` and direct edit closures with stored `Mutation<Input, Output>` declarations in a `MutationSet`. Use `RemoteMutationSet` for endpoints. Pass the set as `mutations:` and use the returned output directly in place of switching on `MutationResult`. Remove `apply:` and any refresh duplicated by `.remote`. [Optimistic outputs](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/remote-mutations.md#choose-an-optimistic-output)
+- Read a published entry with `posts[id]`. Move entry fetching into a service or `Input(posts).resolving(\.authorID) { id in … }`. [Relationships](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/composition.md#resolve-related-entries)
+- Adapt external `UpdateSource` implementations with `Input(id:update:load:)` to receive the requested policy. A custom `Source` passed directly to `Input` receives plain `load()` for every policy. [Policy forwarding](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.7/docs/composition.md#forward-a-policy-to-a-custom-source)
+
+[Full changelog](https://github.com/mtzaquia/continuum/compare/v2.1.0...v3.0.0-beta.7)
 
 ## 3.0.0-beta.6
 

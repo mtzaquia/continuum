@@ -6,7 +6,8 @@
 
 Check the app’s `Package.resolved` or local package path before suggesting code.
 
-- This checkout adds [bucket mapping](docs/mapping.md) after [3.0.0-beta.6](CHANGELOG.md#300-beta6). Only use `Mapped`, `mapInput` and `mapOutput` with a revision that includes them. Beta.6 supports named mutations, direct outputs and `RemoteLoading.markStale()`.
+- [3.0.0-beta.7](CHANGELOG.md#300-beta7) adds [bucket mapping](docs/mapping.md) with `Mapped`, `mapInput` and `mapOutput`. Existing beta.6 callers can upgrade without source changes.
+- [Beta.6](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.6/llms.txt) supports named mutations, direct outputs and `RemoteLoading.markStale()`. Mapping requires beta.7 or later.
 - For [3.0.0-beta.5](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.5/llms.txt), use its `mutate:` handler and `bucket.mutate(edit)`. [Migrate from beta.5](docs/migrating-from-beta-5.md) to replace `MutationPlan`, remove `MutationResult` handling and update test doubles.
 - [Beta.4](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.4/llms.txt) requires the concrete bucket for reset and does not guarantee sendable capability values. [Migrate from beta.4](docs/migrating-from-beta-4.md), including apps that still see `PaginatedSource`.
 - Bucket loads throw in [beta.3](https://github.com/mtzaquia/continuum/tree/v3.0.0-beta.3#readme). See [beta.3 to beta.4](docs/migrating-from-beta-3.md). For [2.1.0](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme), use the examples at that tag.

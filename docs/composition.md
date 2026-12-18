@@ -43,6 +43,8 @@ await overview.load(using: .remoteWhenAvailable)
 
 The policy travels through nested compositions to their bucket inputs, even when a bucket is passed as `any Source<Profile>`.
 
+A [mapped bucket](mapping.md) forwards the policy to its original bucket. If both appear in the same composition, they share one load. For a relationship input such as `Input(posts).resolving(\.authorID)`, the key path reads the mapped post. Refreshing or resetting the original bucket also updates the relationship input.
+
 **Custom sources receive `load()` for every policy.** If `Input(source)` wraps your own `Source` conformance, `.remoteWhenAvailable` can reuse cached data and `.local` can still make a network request. This also applies to custom sources that conform to `LocalLoading` or `RemoteLoading`. [Pass a load closure](#forward-a-policy-to-a-custom-source) to make the choice explicit.
 
 For a [local page query](pagination.md#read-pages-from-a-database), `.automatic` keeps the loaded rows. Both `.local` and `.remoteWhenAvailable` restart at page one.
