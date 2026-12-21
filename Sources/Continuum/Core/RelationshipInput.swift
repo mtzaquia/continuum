@@ -35,6 +35,7 @@ public struct ResolvedSnapshot<Root: Collection & Sendable, ID: Hashable & Senda
 @Observable
 private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable & Sendable, Related: Sendable> {
     typealias Snapshot = ResolvedSnapshot<Root, ID, Related>
+    typealias Resolver = @Sendable @concurrent (ID) async throws -> Related
 
     // A lookup belongs to one ID and one attempt. Dropping it cancels
     // pending work, including when a refresh reuses the same ID.
@@ -52,7 +53,7 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
         init(
             id: ID,
             retry: Bool,
-            resolve: @escaping @MainActor @Sendable (ID) async throws -> Related,
+            resolve: @escaping Resolver,
             completed: @escaping @MainActor (Lookup) -> Void
         ) {
             self.id = id
@@ -83,7 +84,7 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
 
     private let root: Input<Root>
     private let key: KeyPath<Root.Element, ID>
-    private let resolve: @MainActor @Sendable (ID) async throws -> Related
+    private let resolve: Resolver
     private let observation = ObservationSubscription()
     @ObservationIgnored private var rootRevision = InputRevision()
     @ObservationIgnored private var elements: Root?
@@ -94,7 +95,7 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
     init(
         root: Input<Root>,
         key: KeyPath<Root.Element, ID>,
-        resolve: @escaping @MainActor @Sendable (ID) async throws -> Related
+        resolve: @escaping Resolver
     ) {
         self.root = root
         self.key = key
@@ -210,10 +211,11 @@ public extension Input where Value: Collection {
     ///
     /// - Parameters:
     ///   - key: The related ID on each root element.
-    ///   - resolve: Returns a value for one ID. Distinct lookups can run concurrently.
+    ///   - resolve: Looks up one ID off the main actor. Distinct IDs can resolve
+    ///     concurrently. Use `await` to read another bucket's published value.
     func resolving<ID, Related>(
         _ key: KeyPath<Value.Element, ID>,
-        _ resolve: @escaping @MainActor @Sendable (ID) async throws -> Related
+        _ resolve: @escaping @Sendable @concurrent (ID) async throws -> Related
     ) -> Input<ResolvedSnapshot<Value, ID, Related>> {
         let relationship = RelationshipInput(root: self, key: key, resolve: resolve)
         return Input<ResolvedSnapshot<Value, ID, Related>>(

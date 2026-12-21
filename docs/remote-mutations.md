@@ -63,13 +63,13 @@ let posts = Bucket(
 
 Call `try await posts.create(draft)` to submit the edit. You can also save `let create = posts.create` and call `try await create(draft)` later. The saved `BoundMutation<Draft, Post>` retains the bucket and joins its current queue when invoked. Each partition has its own queue and snapshot.
 
-In this checkout, `.remote` and the `remote:` closure of either `.update` overload [run off the main actor](loading.md#run-source-callbacks-off-the-main-actor). The synchronous edit still runs on the main actor. While the endpoint is suspended, the next mutation on that bucket waits for confirmation, rollback or refresh to finish.
+The `.remote` endpoint and the `remote:` closure of either `.update` overload [run off the main actor](loading.md#run-source-callbacks-off-the-main-actor). The synchronous edit still runs on the main actor. While the endpoint is suspended, the next mutation on that bucket waits for confirmation, rollback or refresh to finish.
 
 Use [`mapInput` and `mapOutput`](mapping.md#adapt-a-mutation) to convert arguments and results for a domain model. The same adapters work on calls obtained from a mapped bucket. Both transforms run on the main actor.
 
 ### Bind a call outside the main actor
 
-In this checkout, a task holding a bucket, a mapped bucket or `any Mutating<PostMutations>` can save a call synchronously. Accessing `posts.create` reads the declaration without starting work. Invoking it enters the bucket's queue on the main actor.
+A task holding a bucket, a mapped bucket or `any Mutating<PostMutations>` can save a call synchronously. Accessing `posts.create` reads the declaration without starting work. Invoking it enters the bucket's queue on the main actor.
 
 ```swift
 nonisolated func bindCreate(_ posts: any Mutating<PostMutations>) -> BoundMutation<Draft, Post> {
@@ -77,7 +77,7 @@ nonisolated func bindCreate(_ posts: any Mutating<PostMutations>) -> BoundMutati
 }
 ```
 
-The returned call is `Sendable`. After `let create = bindCreate(posts)`, use `try await create(draft)` from any task. Reading the bucket's snapshot still requires the main actor. In [3.0.0-beta.8](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.8/docs/remote-mutations.md#bind-the-operations-to-a-bucket), bind on the main actor or use `await` to obtain the call from another actor.
+The returned call is `Sendable`. After `let create = bindCreate(posts)`, use `try await create(draft)` from any task. Reading the bucket's snapshot still requires the main actor.
 
 ## Handle mutation results
 
@@ -214,7 +214,7 @@ Through `any Mutating<PostMutations>` alone, `reset()` selects the edit because 
 
 ## Forward calls from a custom conformance
 
-A wrapper can expose the same operations by forwarding each key path to its backing bucket. When upgrading from [3.0.0-beta.8](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.8/docs/remote-mutations.md#forward-calls-from-a-custom-conformance), mark the subscript `nonisolated` and remove `& Sendable` from its key path. Keep the backing capability in a `let` so lookup can read it without accessing mutable main-actor state.
+A wrapper can expose the same operations by forwarding each key path to its backing bucket. Implement a `nonisolated` subscript that accepts a plain `KeyPath`. Keep the backing capability in a `let` so lookup can read it without accessing mutable main-actor state.
 
 ```swift
 @MainActor

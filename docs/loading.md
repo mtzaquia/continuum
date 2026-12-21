@@ -75,7 +75,7 @@ If a repository isn't sendable, read its properties before starting the child ta
 
 ## Run source callbacks off the main actor
 
-In this checkout, Continuum uses `@Sendable @concurrent` for the following callbacks. Their synchronous work, including encoding a request or decoding a response, runs off the main actor unless your code explicitly calls an actor-isolated API.
+Continuum uses `@Sendable @concurrent` for the following callbacks. Their synchronous work, including encoding a request or decoding a response, runs off the main actor unless your code explicitly calls an actor-isolated API.
 
 | Callback | Work |
 | --- | --- |
@@ -83,6 +83,7 @@ In this checkout, Continuum uses `@Sendable @concurrent` for the following callb
 | Local or remote `.initial` and `next:` | Fetch the first page or follow a cursor. |
 | Local `.read` and `write:` | Read or commit a snapshot, including remote pages and resets. |
 | Mutation `.remote` and the `remote:` part of `.update` | Call an endpoint and prepare its response. |
+| [`Input.resolving`](composition.md#resolve-related-entries) | Look up a related value for each distinct ID. |
 
 Capture a sendable client or an actor. If a dependency lives on the main actor, use `await` to call it. If a wrapper forwards a callback, preserve its isolation in the parameter type.
 

@@ -1,6 +1,6 @@
-# Migrate from 2.1.0 to 3.0.0-beta.8
+# Migrate from 2.1.0 to 3.0.0-beta.9
 
-Pin `3.0.0-beta.8` in [Swift Package Manager](../README.md#install). Keep `import Continuum` and the `Continuum` product. Swift tools 6.3, iOS 17 and macOS 14 remain the minimums. For the original examples, see the [2.1.0 guides](https://github.com/mtzaquia/continuum/tree/v2.1.0/docs).
+Pin `3.0.0-beta.9` in [Swift Package Manager](../README.md#install). Keep `import Continuum` and the `Continuum` product. Swift tools 6.3, iOS 17 and macOS 14 remain the minimums. For the original examples, see the [2.1.0 guides](https://github.com/mtzaquia/continuum/tree/v2.1.0/docs).
 
 Start with the bucket declaration, then update the screens that load it, the storage closures and the operations that change it.
 
@@ -30,8 +30,8 @@ struct PostEdits: RemoteMutationSet {
 
 @MainActor
 func renamePost(
-  fetch: @escaping @Sendable () async throws -> [Post],
-  save: @escaping @Sendable (Rename) async throws -> Post,
+  fetch: @escaping @Sendable @concurrent () async throws -> [Post],
+  save: @escaping @Sendable @concurrent (Rename) async throws -> Post,
   edit: Rename
 ) async throws -> Post {
   let posts = Bucket(
@@ -57,9 +57,11 @@ func renamePost(
 }
 ```
 
+Keep `@Sendable @concurrent` on [callbacks you forward](loading.md#run-source-callbacks-off-the-main-actor). Source I/O, mutation endpoints and relationship lookups run off the main actor. Use `await` when reading another bucket inside a resolver, for example `try await authors[id].get()`.
+
 The example keeps the bucket for one call. In an app, retain it in a repository so observers share its snapshot and queue. If the service can return duplicate IDs, choose a duplicate-handling policy before constructing `IdentifiedArrayOf`, or use an array when duplicates are meaningful.
 
-| In 2.1.0 | In 3.0.0-beta.8 |
+| In 2.1.0 | In 3.0.0-beta.9 |
 | --- | --- |
 | `Key<Profile>` | `Bucket(Profile.self, …)` |
 | `IndexedKey<Post.ID, Post>` | `Bucket(IdentifiedArrayOf<Post>.self, …)` for ID lookup or `Bucket([Post].self, …)` for an ordinary list |
@@ -73,7 +75,7 @@ If a shared module owns the bucket and the app owns the domain model, [map the b
 
 Replace `let posts = try await bucket.load()` with `await bucket.load()`. Read `bucket.value` for the snapshot and `bucket.error` for the load failure. The example above chooses to throw on a load error. A screen can instead keep showing cached data and offer a retry.
 
-| In 2.1.0 | In 3.0.0-beta.8 |
+| In 2.1.0 | In 3.0.0-beta.9 |
 | --- | --- |
 | `latest` and `loadError` | `value` and `error`. During iteration, read both from the same `Update`. |
 | `.cached` | `.automatic`, also the default for `load()` |

@@ -5,6 +5,26 @@ import Testing
 @Suite("Isolation")
 nonisolated struct IsolationTests {
     @MainActor
+    @Test("Relationship lookups run off the main actor and the composition transforms on it",
+          arguments: BucketForm.allCases)
+    func relationshipLookups(form: BucketForm) async {
+        let posts = Bucket([Int].self, local: .inMemory(initialValue: .available([2, 1, 2])))
+            .tested(as: form)
+        let rows = Composition {
+            Input(posts).resolving(\.self) { id in
+                expectOffMainThread()
+                return String(id)
+            }
+        } transform: { pair in
+            MainActor.preconditionIsolated()
+            return pair.root.compactMap { pair.related[$0] }
+        }
+
+        await rows.load()
+        #expect(rows.value == .available(["2", "1", "2"]))
+    }
+
+    @MainActor
     @Test("Local snapshot reads and writes run off the main actor", arguments: BucketForm.allCases)
     func localStorage(form: BucketForm) async throws {
         let bucket = Bucket(

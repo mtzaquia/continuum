@@ -12,7 +12,7 @@ Use `load(using: .local)` after another writer changes the store. A fresh `load(
 
 Both custom stores accept [`invalidationSignal:`](invalidation.md#observe-application-events) on `.read`. Each event requests the same `.reset` write as an explicit bucket reset.
 
-In this checkout, both stores declare [`@concurrent` read and write callbacks](loading.md#run-source-callbacks-off-the-main-actor). Each bucket still waits for one storage operation to finish before starting the next. If several buckets share a store, coordinate access in the store itself.
+Both stores declare [`@concurrent` read and write callbacks](loading.md#run-source-callbacks-off-the-main-actor). Each bucket still waits for one storage operation to finish before starting the next. If several buckets share a store, coordinate access in the store itself.
 
 ## Return the stored snapshot
 

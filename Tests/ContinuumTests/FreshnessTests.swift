@@ -107,7 +107,7 @@ struct FreshnessTests {
         await root.load()
         await related.load()
         let composition = Composition {
-            Input(root).resolving(\.self) { id in try related[id].get() }
+            Input(root).resolving(\.self) { id in try await related[id].get() }
         } transform: { $0.root }
 
         await composition.load()

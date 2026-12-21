@@ -7,13 +7,13 @@ struct RelationshipInputTests {
     @Test("Finishing lookups uses the observed root and keeps optional nil entries")
     func observedRoot() async throws {
         var reads = 0
-        var calls = 0
+        let calls = LookupLog()
         let rows = Composition {
             Input {
                 reads += 1
                 return [1, 1]
-            }.resolving(\.self) { _ -> String? in
-                calls += 1
+            }.resolving(\.self) { id -> String? in
+                await calls.record(id)
                 return nil
             }
         } transform: { $0 }
@@ -21,7 +21,7 @@ struct RelationshipInputTests {
         await rows.load()
         let pair = try rows.value.get()
         #expect(reads == 1)
-        #expect(calls == 1)
+        #expect(await calls.ids.count == 1)
         #expect(pair.root == [1, 1])
         #expect(pair.related.keys.contains(1))
         #expect(rows.error == nil)
@@ -31,11 +31,10 @@ struct RelationshipInputTests {
     func overlappingRetries() async {
         let gate = OperationGate<Void>()
         let posts = DelayedRoot(gate: gate)
-        var calls = 0
+        let calls = LookupLog()
         let rows = Composition {
             Input(update: { Update(value: posts.value) }, load: posts.load).resolving(\.self) { id -> Int in
-                calls += 1
-                if calls < 3 { throw LookupFailure.offline }
+                if await calls.record(id) < 3 { throw LookupFailure.offline }
                 return id
             }
         } transform: { $0.root }
@@ -44,13 +43,13 @@ struct RelationshipInputTests {
         let slow = Task { await rows.load(using: .local) }
         await gate.started()
         await rows.load()
-        #expect(calls == 2)
+        #expect(await calls.ids.count == 2)
         await gate.finish(())
         await slow.value
-        #expect(calls == 2)
+        #expect(await calls.ids.count == 2)
         #expect(rows.error != nil)
         await rows.load()
-        #expect(calls == 3)
+        #expect(await calls.ids.count == 3)
         #expect(rows.value == .available([1]))
         #expect(rows.error == nil)
     }
@@ -60,14 +59,13 @@ struct RelationshipInputTests {
         let first = OperationGate<String>()
         let replacement = OperationGate<String>()
         let (returned, didReturn) = AsyncStream<Void>.makeStream()
-        var calls = 0
+        let calls = LookupLog()
         let posts = Bucket(
             [Int].self, local: .inMemory(initialValue: .available([1])), remote: .snapshot { [1] }
         ).tested(as: form)
         let rows = Composition {
-            Input(posts).resolving(\.self) { _ in
-                calls += 1
-                if calls == 1 {
+            Input(posts).resolving(\.self) { id in
+                if await calls.record(id) == 1 {
                     let name = await first.wait()
                     #expect(Task.isCancelled)
                     didReturn.finish()
@@ -87,7 +85,7 @@ struct RelationshipInputTests {
         await replacement.finish("current")
         await refresh.value
         #expect(rows.value == .available("current"))
-        #expect(calls == 2)
+        #expect(await calls.ids.count == 2)
     }
 
     @Test("The first failure follows root order, including after reordering", arguments: BucketForm.allCases)
@@ -97,22 +95,25 @@ struct RelationshipInputTests {
             [Int].self, local: .inMemory(initialValue: .available([2, 1, 2])),
             mutations: Replacement<[Int]>()
         ).tested(as: form)
-        var calls = 0
-        let first = OperationGate<Void>()
+        let calls = LookupLog()
+        let (secondFailed, didFail) = AsyncStream<Void>.makeStream()
         let rows = Composition {
             Input(posts).resolving(\.self) { id -> Int in
-                calls += 1
-                if id == 2 { await first.wait() }
+                await calls.record(id)
+                // Make the second ID in root order fail before the first.
+                if id == 1 {
+                    defer { didFail.finish() }
+                    throw Missing(id: id)
+                }
+                for await _ in secondFailed {}
                 throw Missing(id: id)
             }
         } transform: { $0.root }
-        await first.started()
-        await first.finish(())
         await waitUntil { rows.error != nil }
         #expect((rows.error as? CompositionError)?.errors.first as? Missing == Missing(id: 2))
         try await posts.replace([1, 2])
         await waitUntil { ((rows.error as? CompositionError)?.errors.first as? Missing)?.id == 1 }
-        #expect(calls == 2)
+        #expect(await calls.ids.count == 2)
         try await posts.replace([])
         await waitUntil { rows.value == .available([]) }
         #expect(rows.error == nil)
@@ -149,11 +150,10 @@ struct RelationshipInputTests {
             remote: .initial { Page(value: [1], next: 1) }
                 next: { (_: Int) in Page(value: [1, 2], next: nil) }
         ).tested(as: form)
-        var calls: [Int] = []
+        let calls = LookupLog()
         let screen = Composition {
             Input(posts).resolving(\.self) { id in
-                calls.append(id)
-                return calls.count
+                await calls.record(id)
             }
         } transform: { pair in pair.root.compactMap { pair.related[$0] } }
 
@@ -162,13 +162,13 @@ struct RelationshipInputTests {
         try await posts.loadNext()
         await screen.load()
         #expect(screen.value == .available([1, 1, 2]))
-        #expect(calls == [1, 2])
+        #expect(await calls.ids == [1, 2])
 
         await screen.load(using: .remoteWhenAvailable)
         #expect(screen.value == .available([3]))
         await posts.load(using: .remote)
         await waitUntil { screen.value == .available([4]) }
-        #expect(calls == [1, 2, 1, 1])
+        #expect(await calls.ids == [1, 2, 1, 1])
     }
 
     @Test("A failed refresh lookup retains the previous pair and an explicit retry can recover",
@@ -176,12 +176,12 @@ struct RelationshipInputTests {
     func refreshFailure(form: BucketForm) async throws {
         let posts = Bucket([Int].self, remote: .snapshot { [1] }).tested(as: form)
         let derived = Composition { Input(posts) } transform: { $0 }
-        var attempts = 0
+        let calls = LookupLog()
         let screen = Composition {
-            Input(derived).resolving(\.self) { _ in
-                attempts += 1
-                if attempts == 2 { throw LookupFailure.offline }
-                return attempts
+            Input(derived).resolving(\.self) { id in
+                let attempt = await calls.record(id)
+                if attempt == 2 { throw LookupFailure.offline }
+                return attempt
             }
         } transform: { $0.related[1] }
 
@@ -201,10 +201,10 @@ struct RelationshipInputTests {
     func evictsRemovedIDs(form: BucketForm) async throws {
         let posts = Bucket([Int].self, local: .inMemory(initialValue: .available([1, 2])), mutations: Replacement<[Int]>())
             .tested(as: form)
-        var calls: [Int] = []
+        let calls = LookupLog()
         let screen = Composition {
             Input(posts, loads: false).resolving(\.self) { id in
-                calls.append(id)
+                await calls.record(id)
                 return id
             }
         } transform: { $0.related.keys.sorted() }
@@ -216,7 +216,7 @@ struct RelationshipInputTests {
         try await posts.replace([1, 2])
         await screen.load()
         #expect(screen.value == .available([1, 2]))
-        #expect(calls.sorted() == [1, 1, 2])
+        #expect(await calls.ids.sorted() == [1, 1, 2])
         try await posts.reset()
         await waitUntil { !screen.value.isAvailable }
         #expect(screen.error == nil)
@@ -249,11 +249,10 @@ struct RelationshipInputTests {
             await roots.record()
             return [1]
         }).tested(as: form)
-        var attempts = 0
+        let calls = LookupLog()
         let screen = Composition {
             Input(posts, loads: false).resolving(\.self) { id in
-                attempts += 1
-                if attempts == 1 { throw LookupFailure.offline }
+                if await calls.record(id) == 1 { throw LookupFailure.offline }
                 return id
             }.optional()
         } transform: { pair in pair?.related[1] ?? 0 }
@@ -312,7 +311,7 @@ struct RelationshipInputTests {
         ).tested(as: form)
         let child = Composition {
             Input(posts).resolving(\.authorID) { id in
-                if let author = try? authors[id].get() { return author }
+                if let author = try? await authors[id].get() { return author }
                 return try await lookups.load(id)
             }
         } transform: { $0 }
@@ -374,7 +373,7 @@ struct RelationshipInputTests {
         ).tested(as: form)
         let screen = Composition {
             Input(posts).resolving(\.authorID) { id in
-                if let author = try? authors[id].get() { return author }
+                if let author = try? await authors[id].get() { return author }
                 return try await lookups.load(id)
             }
         } transform: { $0 }
@@ -427,7 +426,7 @@ struct RelationshipInputTests {
         ).tested(as: form)
         let screen = Composition {
             Input(posts).resolving(\.authorID) { id in
-                if let author = try? authors[id].get() { return author }
+                if let author = try? await authors[id].get() { return author }
                 return try await lookups.load(id)
             }
         } transform: { $0.root.count }
@@ -522,6 +521,16 @@ private final class DelayedRoot {
 
     func load(_ policy: CompositionLoadPolicy) async {
         if policy == .local { await gate.wait() }
+    }
+}
+
+private actor LookupLog {
+    private(set) var ids: [Int] = []
+
+    @discardableResult
+    func record(_ id: Int) -> Int {
+        ids.append(id)
+        return ids.count
     }
 }
 

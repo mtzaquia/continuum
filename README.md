@@ -15,15 +15,15 @@ if let error = posts.error { showRefreshError(error) }
 
 ## Install
 
-Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. These examples use [3.0.0-beta.8](CHANGELOG.md#300-beta8).
+Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. These examples use [3.0.0-beta.9](CHANGELOG.md#300-beta9).
 
 ```swift
-.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.8")
+.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.9")
 ```
 
 In Xcode, add the [repository URL](https://github.com/mtzaquia/continuum) and choose **Exact Version**. To use a sibling checkout, specify `.package(path: "../Continuum")`.
 
-Upgrading a 2.x app? [Migrate from 2.1.0 to 3.0.0-beta.8](docs/migrating-from-2.md) for the changes to buckets, loading, storage and mutations. For apps staying on 2.x, use the [2.1.0 documentation](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme).
+Upgrading a 2.x app? [Migrate from 2.1.0 to 3.0.0-beta.9](docs/migrating-from-2.md) for the changes to buckets, loading, storage and mutations. For apps staying on 2.x, use the [2.1.0 documentation](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme).
 
 ## Five-minute start
 
@@ -69,9 +69,9 @@ Ask for the [capabilities](docs/loading.md#combine-capabilities) the caller uses
 | Submit an edit | `any Mutating<PostMutations>` |
 | Reset a bucket | `any Resetting` |
 
-All six capabilities are `Sendable`. You can [pass them to child tasks](docs/loading.md#refresh-sources-concurrently) while keeping bucket state on the main actor. In this checkout, [source callbacks and mutation endpoints](docs/loading.md#run-source-callbacks-off-the-main-actor) use `@concurrent` to run off the main actor.
+All six capabilities are `Sendable`. You can [pass them to child tasks](docs/loading.md#refresh-sources-concurrently) while keeping bucket state on the main actor. [Source callbacks, mutation endpoints and relationship lookups](docs/loading.md#run-source-callbacks-off-the-main-actor) use `@concurrent` to run off the main actor.
 
-This checkout also lets you [bind a mutation outside the main actor](docs/remote-mutations.md#bind-a-call-outside-the-main-actor) with `let create = posts.create`. In 3.0.0-beta.8, bind on the main actor. Both versions use `try await create(draft)` to submit the edit.
+You can [bind a mutation outside the main actor](docs/remote-mutations.md#bind-a-call-outside-the-main-actor) with `let create = posts.create`. Call `try await create(draft)` to submit the edit.
 
 Read `value` and `error` independently. An empty collection or an optional `nil` can be a loaded value. Use `.unavailable` for a missing snapshot.
 

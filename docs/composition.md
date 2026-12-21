@@ -87,12 +87,12 @@ When iterating, read the error from the same update as the value. A later update
 
 ## Resolve related entries
 
-When posts refer to authors by ID, use `resolving` to look up each distinct author. The closure can check a bucket's published items before calling a service.
+When posts refer to authors by ID, use `resolving` to look up each distinct author. The [resolver runs off the main actor](loading.md#run-source-callbacks-off-the-main-actor). Use `await` to check a bucket’s published items before calling a service. The composition still runs its transform on the main actor.
 
 ```swift
 let rows = Composition {
   Input(posts).resolving(\.authorID) { id in
-    if let author = try? authors[id].get() { return author }
+    if let author = try? await authors[id].get() { return author }
     return try await api.author(id)
   }
 } transform: { snapshot in
@@ -104,7 +104,7 @@ let rows = Composition {
 await rows.load()
 ```
 
-The input observes `posts` and owns one lookup per distinct author ID. Lookups can start as soon as the root has a value, even before `rows.load()`. Lookups run concurrently. Once all succeed, the input publishes one `ResolvedSnapshot` with the original collection as `root` and a dictionary keyed by author ID. An identified root retains ID lookup. An ordinary array retains duplicates. An empty root publishes an empty pair.
+The input observes `posts` and owns one lookup per distinct author ID. Lookups can start as soon as the root has a value, even before `rows.load()`. Distinct IDs can resolve concurrently and finish in any order. Once all succeed, the input publishes one `ResolvedSnapshot` with the original collection as `root` and a dictionary keyed by author ID. An identified root retains ID lookup. An ordinary array retains duplicates. An empty root publishes an empty pair.
 
 The resolver keeps results in this input. Reading `authors` inside the closure neither subscribes to changes nor writes fetched authors back. If edits to `authors` should update the rows immediately, declare `Input(authors)` separately and use its current values in the transform.
 
