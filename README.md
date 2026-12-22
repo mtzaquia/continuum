@@ -83,7 +83,7 @@ Each [named mutation](docs/remote-mutations.md) declares its own output. For exa
 | `try await feed.loadNext()` | Catch the error at the call site. Retry the same page explicitly. |
 | [Remote mutation](docs/remote-mutations.md#run-an-endpoint-and-refresh) with `.remote` | Catch endpoint failures. A successful endpoint triggers a fresh load. Observe `posts.error` if that load fails. |
 | [Optimistic edit](docs/remote-mutations.md#confirm-an-optimistic-edit) with `.update` and `remote:` | Catch edit, initial write and endpoint failures. If saving the confirmation fails, the call returns its output and the next automatic load refreshes the snapshot. |
-| `try await bucket.reset()` | Catch the error. A failed reset restores the prior committed state while it still owns the bucket. |
+| `try await bucket.reset()` | Catch the error. In this checkout, [reset](docs/invalidation.md) leaves memory empty on failure. A later load can read retained rows. Beta.9 can restore the prior snapshot. |
 
 ## Documentation
 

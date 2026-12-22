@@ -323,7 +323,7 @@ struct FreshnessTests {
         #expect(bucket.value == .available(3))
     }
 
-    @Test("Reset clears freshness and failed reset restores the original interval", arguments: BucketForm.allCases)
+    @Test("A failed reset discards the original freshness interval", arguments: BucketForm.allCases)
     func resetFreshness(form: BucketForm) async throws {
         let time = TestTime()
         let service = Service(snapshot: 7)
@@ -336,9 +336,10 @@ struct FreshnessTests {
         time.advance(by: .seconds(5))
         service.failWrites = true
         await #expect(throws: Failure.self) { try await bucket.reset() }
+        #expect(bucket.value == .unavailable)
         service.failWrites = false
         await bucket.load()
-        #expect(bucket.value == .available(1))
+        #expect(bucket.value == .available(2))
         time.advance(by: .seconds(5))
         await bucket.load()
         #expect(bucket.value == .available(2))

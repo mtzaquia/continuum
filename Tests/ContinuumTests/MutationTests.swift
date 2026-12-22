@@ -354,8 +354,9 @@ struct MutationTests {
         }
 
         await #expect(throws: Failure.persistence) { try await bucket.reset() }
+        #expect(bucket.value == .unavailable)
         await bucket.load(using: .local)
-        #expect(bucket.value == confirmed)
+        #expect(bucket.value == .available(1))
 
         await store.setRejectWrites(false)
         try await bucket.reset()

@@ -28,6 +28,7 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
     private let writeStored: @Sendable @concurrent (PaginatedLocalWrite<Snapshot>) async throws -> Availability<Snapshot>
     private let logIdentity: BucketLogIdentity
     private var tail: Task<Void, Never>?
+    private var pendingRead: Task<Availability<Snapshot>, any Error>?
 
     init(
         access: LocalSource<Snapshot>.Access,
@@ -56,24 +57,39 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
         while let commit { await commit.waitUntilFinished() }
     }
 
-    func restore(_ stored: Availability<Snapshot>, ignoringCancellation: Bool) async throws {
+    func cancelReads() {
+        // Includes the pre-edit read owned by a mutation, which runs
+        // outside the bucket's shared local load.
+        pendingRead?.cancel()
+        commit?.wakeWaiters()
+    }
+
+    func restore(_ stored: Availability<Snapshot>) async throws {
         do {
-            _ = try await write(.replace(stored), kind: .rollback, ignoringCancellation: ignoringCancellation)
+            _ = try await write(.replace(stored), kind: .rollback, ignoringCancellation: true)
         } catch {
             PersistenceFailure.rollback.report(logIdentity, error: error)
             throw error
         }
     }
 
+    // Reset cancels the shared load, but an already reserved write must
+    // finish in order. The load checks cancellation before publishing.
+    func persistLoad(_ proposal: PaginatedLocalWrite<Snapshot>) async throws -> Availability<Snapshot> {
+        try await persist(proposal, ignoringCancellation: true)
+    }
+
     @discardableResult
-    func persist(_ proposal: PaginatedLocalWrite<Snapshot>) async throws -> Availability<Snapshot> {
+    func persist(
+        _ proposal: PaginatedLocalWrite<Snapshot>, ignoringCancellation: Bool = false
+    ) async throws -> Availability<Snapshot> {
         let kind: StorageWrite = switch proposal {
         case .replace: .replace
         case .reset: .reset
         case .initialPage: .initialPage
         case .nextPage: .nextPage
         }
-        return try await write(proposal, kind: kind, ignoringCancellation: false)
+        return try await write(proposal, kind: kind, ignoringCancellation: ignoringCancellation)
     }
 
     private func write(
@@ -90,7 +106,7 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
         }
         let write = writeStored
         let logIdentity = logIdentity
-        return try await enqueue(ignoringCancellation: ignoringCancellation) {
+        return try await enqueue(ignoringCancellation ? .protectedWrite : .write) {
             continuumDebug(.persistenceStarted(logIdentity, kind))
             // A successful return means storage changed. Let the owner record
             // that commit before checking cancellation and deciding on rollback.
@@ -103,7 +119,7 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
     func read() async throws -> Availability<Snapshot> {
         let logIdentity = logIdentity
         let read = readStored
-        return try await enqueue {
+        return try await enqueue(.read) {
             continuumDebug(.localSourceStarted(logIdentity))
             let snapshot = try await read()
             try Task.checkCancellation()
@@ -116,10 +132,14 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
         }
     }
 
-    private func enqueue<Value: Sendable>(
-        ignoringCancellation: Bool = false,
-        operation: @escaping @Sendable () async throws -> Value
-    ) async throws -> Value {
+    private enum Operation {
+        case read, write, protectedWrite
+    }
+
+    private func enqueue(
+        _ kind: Operation,
+        operation: @escaping @Sendable () async throws -> Availability<Snapshot>
+    ) async throws -> Availability<Snapshot> {
         let predecessor = tail
         // Local I/O has no main-actor work. Queue registration above is atomic
         // with bucket publication; the source closures execute off this actor.
@@ -132,12 +152,13 @@ final class LocalPersistenceCoordinator<Snapshot: Sendable> {
             _ = await task.result
         }
         tail = completion
+        if kind == .read { pendingRead = task }
         defer {
+            if pendingRead == task { pendingRead = nil }
             if tail == completion { tail = nil }
         }
-        // Rollback must remain able to restore disk after caller cancellation.
-        // It is still ordered before every subsequently submitted operation.
-        if ignoringCancellation { return try await task.value }
+        // Rollbacks and reserved load writes outlive caller cancellation.
+        if kind == .protectedWrite { return try await task.value }
         return try await withTaskCancellationHandler {
             try await task.value
         } onCancel: {

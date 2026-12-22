@@ -251,7 +251,7 @@ final class DemoCatalog {
             record(
                 .failure,
                 title: "Reset failed",
-                detail: "The previous catalog snapshot was restored."
+                detail: "The cache may still contain products. Retry reset before loading again."
             )
         }
     }

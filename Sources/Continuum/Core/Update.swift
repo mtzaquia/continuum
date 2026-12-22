@@ -200,6 +200,9 @@ public protocol Mutating<Operations>: Sendable {
 public protocol Resetting: Sendable {
     /// Discards the snapshot, error, freshness and pagination while preserving subscriptions.
     ///
+    /// A bucket clears memory before waiting for storage. A failed reset leaves
+    /// memory cleared. Subsequent loads can read rows retained by the store.
+    ///
     /// - Throws: A storage error, cancellation or supersession by another reset.
     func reset() async throws
 }

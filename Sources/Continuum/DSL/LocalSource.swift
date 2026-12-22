@@ -72,7 +72,9 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
     ///
     /// - Parameters:
     ///   - invalidationSignal: Creates a sequence for each bucket's lifetime.
-    ///     Each event resets the bucket and sends `.reset` to the store.
+    ///     When the bucket handles an event on the main actor, it cancels
+    ///     loads and clears memory before sending `.reset` to the store.
+    ///     A failed reset leaves memory empty. The next load can read retained data.
     ///   - operation: Reads the currently stored snapshot.
     ///   - write: Return the stored snapshot with the requested availability.
     ///     For `.reset`, choose whether to discard stored data and return `.unavailable`.
@@ -152,7 +154,9 @@ public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
     ///
     /// - Parameters:
     ///   - invalidationSignal: Creates a sequence for each bucket's lifetime.
-    ///     Each event resets the bucket and its cursor and sends `.reset` to the store.
+    ///     When the bucket handles an event on the main actor, it cancels loads
+    ///     and clears the snapshot and cursor before sending `.reset` to the store.
+    ///     A failed reset leaves memory empty. The next load can read retained data.
     ///   - operation: Reads the complete stored snapshot.
     ///   - write: Applies a write and returns the complete committed snapshot.
     ///     Pages must return an available snapshot. Replacements preserve availability.

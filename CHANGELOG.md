@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- When a bucket handles an [invalidation event](docs/invalidation.md) on the main actor or starts an explicit reset, it immediately clears its snapshot, error and cursor and cancels outstanding loads. Reserved writes finish without publishing. New loads wait for storage cleanup.
+- A failed or cancelled reset no longer restores the previous publication. A subsequent load can still read retained rows. Reset no longer reads the store to save a rollback snapshot.
+
 ## 3.0.0-beta.9
 
 Continuum 3.0 lets screens share a snapshot, keep displaying it during a failed refresh and call typed edits directly on the bucket.

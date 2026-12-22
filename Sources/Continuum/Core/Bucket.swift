@@ -47,7 +47,7 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
         let next: Fetch?
     }
 
-    // Everything that must be restored together when an edit or reset fails.
+    // Everything that must be restored together when an edit fails.
     private struct Publication {
         var value: Availability<Snapshot> = .unavailable
         var loadFailure: LoadFailure?
@@ -55,10 +55,17 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
         var hasUnpersistedConfirmation = false
     }
 
-    private struct RollbackPoint {
+    // A reset can take ownership while an optimistic write is suspended.
+    // Share its checkpoint so the writer can record a successful commit.
+    @MainActor
+    private final class RollbackPoint {
         let publication: Publication
         // nil means no value captured. A stored absence is .some(.unavailable).
         var storedValue: Availability<Snapshot>?
+
+        init(publication: Publication) {
+            self.publication = publication
+        }
     }
 
     private enum LoadFailure {
@@ -197,7 +204,6 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
     isolated deinit {
         localRead?.task.cancel()
         activeFetch?.task.cancel()
-        mutationQueue.cancelReset()
         invalidationTask?.cancel()
     }
 
@@ -272,31 +278,31 @@ public final class Bucket<Snapshot: Sendable, Operations: Sendable, Loading: Buc
     /// A custom store receives `.reset` and can retain or delete its data.
     /// In-memory storage discards the snapshot, including any seed.
     ///
-    /// After reset, ``isLoaded`` is false. A loaded empty collection is an
-    /// available snapshot. Call ``load()`` to load again.
-    /// Reset waits for any local commit, then revokes ownership from earlier
-    /// work and clears the publication before asking the store to reset.
-    /// On failure or cancellation, reset restores the last
-    /// committed publication and load error and attempts to restore the prior
-    /// stored value. This excludes any interrupted optimistic edits.
+    /// On entry, reset clears the publication and cancels outstanding loads.
+    /// An invalidation event does the same when the bucket handles it on the
+    /// main actor. Reserved writes finish without republishing their results.
+    /// New loads wait for storage cleanup, then follow their normal policies.
     ///
-    /// - Throws: An error raised by a writable ``LocalSource``. Cancellation
-    ///   and a later reset prevent superseded work from publishing.
+    /// Failure or cancellation after clearing leaves the publication empty.
+    /// A later load can read data still present in the store.
+    ///
+    /// - Throws: A storage error, cancellation or supersession by another reset.
     public func reset() async throws {
-        await persistence?.waitForCommit()
         try Task.checkCancellation()
         try await ContinuumLogContext.withOperation {
-            supersedeSourceWork(replacement: BucketMutationKind.resetLocal.label)
+            // Revoke ownership and clear memory in the same main-actor turn.
+            // Only the storage work waits behind an already reserved write.
             let mark = staleMark
-            // A second reset inherits the first reset's checkpoint until the
-            // reset commits. Never capture the temporary empty publication.
-            let previous = mutationQueue.rollback ?? RollbackPoint(publication: publication)
-            mutationQueue.cancelReset()
-            mutationQueue = Mutations(rollback: previous)
-            publishMutation(.unavailable)
+            let previous = mutationQueue
+            mutationQueue = Mutations(rollback: previous.rollback)
+            previous.revoke()
+            persistence?.cancelReads()
+            supersedeSourceWork(replacement: BucketMutationKind.resetLocal.label)
+            inputRevision.reset &+= 1
+            publish(Publication())
 
             try await runMutation(.resetLocal) { [self] queue in
-                try await resetStorage(restoring: previous, in: queue)
+                try await resetStorage(in: queue)
                 if staleMark === mark { staleMark = nil }
             }
         }
@@ -387,7 +393,7 @@ public extension Bucket where Loading: PaginatedLoadingKind {
     /// Concurrent calls for the same cursor share one source operation. Page
     /// work waits for pending mutations and resets before capturing its base
     /// snapshot. A mutation, reset or refresh can supersede a page fetch.
-    /// Once the page is committing, they wait for its snapshot and cursor.
+    /// Reset discards a committing page. Other operations wait for its snapshot and cursor.
     /// At the end of the collection, the current snapshot stays published.
     ///
     /// Load the first page before calling this method. Reading cached rows
@@ -470,7 +476,7 @@ extension Bucket {
                 if policy == nil { continuumDebug(.operationCancelled(logIdentity, operation: "next-page wait")) }
                 throw CancellationError()
             }
-            if let pending = queue.tail {
+            if let pending = queue.idle {
                 try await pending.waitUnlessCancelled()
                 continue
             }
@@ -497,7 +503,7 @@ extension Bucket {
     ) async throws -> Value {
         try await ContinuumLogContext.withOperation {
             let queue = mutationQueue
-            continuumDebug(.mutationRequested(logIdentity, kind: kind, queued: queue.tail != nil))
+            continuumDebug(.mutationRequested(logIdentity, kind: kind, queued: queue.idle != nil))
             do {
                 let result = try await queue.run(kind) { [self] in
                     guard mutationQueue === queue else { throw CancellationError() }
@@ -514,36 +520,20 @@ extension Bucket {
         }
     }
 
-    private func resetStorage(restoring previous: RollbackPoint, in queue: Mutations) async throws {
-        var checkpoint = previous
-        do {
-            try Task.checkCancellation()
-            // A reset may retain data. Undo any interrupted optimistic write first.
-            let stored: Availability<Snapshot>?
-            if let original = checkpoint.storedValue {
-                try await persistence?.restore(original, ignoringCancellation: false)
-                checkpoint.storedValue = nil
-                stored = original
-                try Task.checkCancellation()
-            } else {
-                do {
-                    stored = try await persistence?.read()
-                } catch {
-                    logFailure(error, operation: "read-before-reset")
-                    stored = nil
-                }
-                try Task.checkCancellation()
-            }
-            try await persistence?.persist(.reset)
-            checkpoint.storedValue = stored
-            try Task.checkCancellation()
-            publication.hasUnpersistedConfirmation = false
-        } catch {
-            guard mutationQueue === queue else { throw CancellationError() }
-            let failure: any Error = Task.isCancelled ? CancellationError() : error
-            await rollback(to: checkpoint)
-            throw failure
+    private func resetStorage(in queue: Mutations) async throws {
+        await persistence?.waitForCommit()
+        guard mutationQueue === queue else { throw CancellationError() }
+        // A store may retain rows on reset. Undo an interrupted optimistic
+        // write even if the caller cancelled while waiting for it to finish.
+        if let original = queue.rollback?.storedValue {
+            try await persistence?.restore(original)
+            queue.rollback?.storedValue = nil
         }
+        try Task.checkCancellation()
+        guard mutationQueue === queue else { throw CancellationError() }
+        try await persistence?.persist(.reset)
+        try Task.checkCancellation()
+        guard mutationQueue === queue else { throw CancellationError() }
     }
 
     private func performMutation<Input, Output>(
@@ -585,6 +575,7 @@ extension Bucket {
         } catch {
             let failure: any Error = Task.isCancelled ? CancellationError() : error
             if mutationQueue === queue, let checkpoint = queue.rollback {
+                queue.rollback = nil
                 await rollback(to: checkpoint)
             }
             throw failure
@@ -636,8 +627,8 @@ extension Bucket {
                 staleMark = StaleMark()
                 return
             }
-            guard mutationQueue === queue else { return }
             queue.rollback?.storedValue = storedBeforeEdit
+            guard mutationQueue === queue else { return }
             adoptStoredEdit(committed, proposed: snapshot)
         }
         publication.hasUnpersistedConfirmation = false
@@ -656,7 +647,6 @@ extension Bucket {
 
     private func publishMutation(_ snapshot: Availability<Snapshot>, restoring previous: Publication? = nil) {
         if !snapshot.isAvailable {
-            // An explicit reset also invalidates dependent compositions when this bucket is empty.
             inputRevision.reset &+= 1
             publish(Publication(hasUnpersistedConfirmation: publication.hasUnpersistedConfirmation))
         } else if let previous, !value.isAvailable {
@@ -677,7 +667,7 @@ extension Bucket {
         continuumDebug(.mutationStep(logIdentity, .rollback))
         if let stored = previous.storedValue {
             // The store reports restoration failures. Preserve the original error.
-            try? await persistence?.restore(stored, ignoringCancellation: true)
+            try? await persistence?.restore(stored)
         }
     }
 
@@ -930,16 +920,17 @@ extension Bucket {
         guard let base else {
             let write: PaginatedLocalWrite<Snapshot> = Self.isPaginated
                 ? .initialPage(incoming) : .replace(.available(incoming))
-            return try await persistence.persist(write).get()
+            return try await persistence.persistLoad(write).get()
         }
         // A page is applied to storage. Bring it up to date first so merging
         // the page cannot undo a server-confirmed edit.
         if publication.hasUnpersistedConfirmation {
-            let committed = try await persistence.persist(.replace(.available(base)))
+            let committed = try await persistence.persistLoad(.replace(.available(base)))
+            try Task.checkCancellation()
             adoptStoredEdit(committed, proposed: .available(base))
             publication.hasUnpersistedConfirmation = false
         }
-        return try await persistence.persist(.nextPage(incoming)).get()
+        return try await persistence.persistLoad(.nextPage(incoming)).get()
     }
 
     private func logFailure(_ error: any Error, operation: String) {
@@ -953,7 +944,9 @@ extension Bucket {
 
 private extension Bucket where Loading: PaginatedLoadingKind {
     private func loadPage() async throws {
+        let queue = mutationQueue
         while true {
+            guard mutationQueue === queue else { throw CancellationError() }
             try await waitForLoadTurn()
             if let current = activeFetch, current.request == .snapshot {
                 continuumDebug(.paginationWaitingForLoad(logIdentity, activeOperationID: current.operationID))

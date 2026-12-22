@@ -1,6 +1,6 @@
 # Coordinate overlapping operations
 
-Each bucket, including each selected partition, lets one snapshot or page fetch own the result at a time. A superseded fetch can still be finishing in the background. A remote-backed bucket can also read its local cache during a fetch. Mutations run in order. Once a local write is reserved, competing operations wait for the write and its publication to finish.
+Each bucket, including each selected partition, lets one snapshot or page fetch own the result at a time. A superseded fetch can still be finishing in the background. A remote-backed bucket can also read its local cache during a fetch. Mutations run in order. Once a local write is reserved, competing operations wait for the write and its publication to finish. [Reset](invalidation.md#what-happens-during-reset) can clear the publication immediately while the write finishes.
 
 For a [local page query](pagination.md#read-pages-from-a-database), `.local` joins an initial read or supersedes an active next page and restarts the query. A superseded `loadNext()` throws `CancellationError`. The cache rules below apply to remote-backed buckets.
 
@@ -22,7 +22,7 @@ For overlapping loads outside the mutation queue, the local read can also start 
 | `loadNext()` | Waits for mutations, resets and initial loading. Concurrent requests share the same page through publication. |
 | `.update` mutation | Waits for prior mutations and active commits before reading its input. An edit supersedes active reads. A skipped edit leaves them running. |
 | `.remote` mutation | Waits for prior mutations. Reads can finish during the endpoint. On success, waits for any active commit, supersedes older reads and starts a fresh full load. The mutation keeps its place in the queue through publication. |
-| `reset()` | Waits for an active commit, then clears the publication, revokes ownership and cancels reads and queued mutations. An endpoint already running can return to its caller, while any late edit loses ownership of the snapshot. |
+| `reset()` | Clears the publication, cancels older loads and revokes queued mutations immediately. Storage cleanup follows any reserved write. An endpoint already running can still return to its caller. |
 
 A [stale mark](loading.md#mark-a-bucket-stale) changes which fetch can satisfy a load. Suppose a refresh starts, then a push notification calls `markStale()`. The refresh can publish its response but cannot clear the newer mark. A subsequent automatic or forced remote load waits for that fetch to finish and starts a new one. Concurrent callers can share the new fetch. Marking alone never queues more work.
 
@@ -43,10 +43,10 @@ The bucket owns the load. Each caller can stop waiting independently. When a cal
 
 For example, if two screens request the same page and one disappears, its task can handle cancellation immediately. The other screen still receives the page or its error. Cancelling a caller never changes `bucket.error` by itself.
 
-Resetting or editing the snapshot cancels both active reads. Superseded snapshot loads return silently and superseded page calls throw `CancellationError`. A late response cannot publish a value or error.
+Resetting or editing the snapshot cancels both active reads. Superseded snapshot loads return silently and superseded page calls throw `CancellationError`. A late response cannot publish a value or error. Cancellation is cooperative. A source may keep running after its callers return, and a slow local operation can delay the next storage request.
 
 Cancelling a mutation rolls back unconfirmed edits while the mutation owns the snapshot. Once a `.remote` endpoint returns successfully, the bucket finishes its refresh even if the caller cancels. The cancelled call then throws `CancellationError`. Reset can still prevent or supersede that refresh.
 
-A failed or cancelled reset that interrupts an optimistic edit restores the last committed publication and attempts to restore its corresponding stored value. If a second reset supersedes the first before its write starts, it inherits the original rollback point. Acknowledged and confirmed edits survive that rollback. An endpoint already in progress can still produce a server side effect. If the endpoint throws after changing server state, request a fresh load when appropriate for the current session.
+If reset interrupts an optimistic edit, it attempts to undo the unconfirmed write before asking the store to reset. A superseding reset takes over any pending cleanup. A failed or cancelled reset leaves cleared memory empty. Subsequent loads can read data still in storage. An endpoint already in progress can still produce a server side effect. If the endpoint throws after changing server state, request a fresh load when appropriate for the current session.
 
 [Loading snapshots](loading.md) · [Remote mutations](remote-mutations.md)

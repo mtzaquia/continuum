@@ -295,15 +295,134 @@ struct LocalSourceTests {
         #expect(!feed.pagination.hasNextPage)
     }
 
+    @Test("A signal clears a committing page immediately and holds new loads through storage reset",
+          arguments: BucketForm.allCases, [LoadPolicy.automatic, .local, .remote])
+    func signalDuringPageCommit(form: BucketForm, policy: LoadPolicy) async throws {
+        let (events, signal) = AsyncStream<Void>.makeStream()
+        defer { signal.finish() }
+        let pageWrite = OperationGate<Void>()
+        let resetWrite = OperationGate<Void>()
+        let store = Store<[Int]>(nil)
+        let bucket = Bucket(
+            [Int].self,
+            local: .read(invalidationSignal: { events }) {
+                #expect(await resetWrite.isFinished)
+                return Availability(fixture: await store.value)
+            } write: { request in
+                switch request {
+                case .initialPage(let rows):
+                    await store.write(rows)
+                    return .available(rows)
+                case .nextPage(let rows):
+                    await pageWrite.wait()
+                    try Task.checkCancellation()
+                    let merged = (await store.value ?? []) + rows
+                    await store.write(merged)
+                    return .available(merged)
+                case .reset:
+                    #expect(await store.value == [1, 2])
+                    await resetWrite.wait()
+                    await store.write([3])
+                    return .unavailable
+                case .replace:
+                    Issue.record("Unexpected replacement")
+                    return .unavailable
+                }
+            },
+            remote: .initial {
+                if await store.value == nil { return Page(value: [1], next: 2) }
+                #expect(await resetWrite.isFinished)
+                return Page(value: [4], next: nil)
+            } next: { Page(value: [$0], next: $0 + 1) }
+        ).tested(as: form)
+        await bucket.load(using: .remote)
+        var updates = bucket.makeAsyncIterator()
+        #expect(await updates.next()?.value == .available([1]))
+        let page = Task { try await bucket.loadNext() }
+        await pageWrite.started()
+        let (queued, requested) = AsyncStream<Void>.makeStream()
+        let earlier = Task {
+            requested.finish()
+            await bucket.load(using: .local)
+        }
+        for await _ in queued {}
+        signal.yield(())
+        #expect(await updates.next()?.value == .unavailable)
+        #expect(bucket.value == .unavailable)
+        #expect(!bucket.pagination.hasNextPage)
+        #expect(!bucket.pagination.isLoadingNextPage)
+        await #expect(throws: CancellationError.self) { try await page.value }
+        await earlier.value
+
+        let (loading, started) = AsyncStream<Void>.makeStream()
+        let later = Task {
+            started.finish()
+            await bucket.load(using: policy)
+        }
+        for await _ in loading {}
+        await pageWrite.finish(())
+        await resetWrite.started()
+        #expect(bucket.value == .unavailable)
+        #expect(!bucket.isLoading)
+        await resetWrite.finish(())
+        await later.value
+        let expected = [policy == .remote ? 4 : 3]
+        #expect(bucket.value == .available(expected))
+        #expect(await updates.next()?.value == .available(expected))
+    }
+
+    @Test("A signal cancels a read even when a reserved write is waiting for it",
+          arguments: BucketForm.allCases)
+    func signalDuringReadBeforeCommit(form: BucketForm) async {
+        let (events, signal) = AsyncStream<Void>.makeStream()
+        let (blocked, release) = AsyncStream<Void>.makeStream()
+        defer {
+            signal.finish()
+            release.finish()
+        }
+        let (reading, started) = AsyncStream<Void>.makeStream()
+        let reset = OperationGate<Void>()
+        let base = Bucket(
+            Int.self,
+            local: .read(invalidationSignal: { events }) {
+                started.finish()
+                for await _ in blocked {}
+                #expect(Task.isCancelled)
+                return .available(1)
+            } write: { request in
+                try Task.checkCancellation()
+                if case .reset = request { await reset.wait() }
+                return request.cacheValue
+            },
+            remote: .snapshot { 2 }
+        )
+        let bucket = base.tested(as: form)
+        let local = Task { await bucket.load(using: .local) }
+        for await _ in reading {}
+        let remote = Task { await bucket.load(using: .remote) }
+        while !base.isCommitting { await Task.yield() }
+        signal.yield(())
+        await reset.started()
+        await local.value
+        await remote.value
+        #expect(!bucket.isLoading)
+        #expect(bucket.value == .unavailable)
+        #expect(bucket.error == nil)
+        await reset.finish(())
+    }
+
     @Test("Custom storage receives another reset event after a failed reset", arguments: BucketForm.allCases)
     func invalidateCustomStore(form: BucketForm) async {
         let (events, signal) = AsyncStream<Void>.makeStream()
         defer { signal.finish() }
         let firstReset = OperationGate<Void>()
+        let secondReset = OperationGate<Void>()
+        let reload = OperationGate<Void>()
         let bucket = Bucket(
             Int.self,
             local: .read(invalidationSignal: { events }) {
-                .available(7)
+                if await firstReset.isFinished { await reload.wait() }
+                return .available(7)
             } write: { request in
                 guard case .reset = request else {
                     Issue.record("Invalidation must send a reset request")
@@ -313,6 +432,7 @@ struct LocalSourceTests {
                     await firstReset.wait()
                     throw Failure.rejected
                 }
+                await secondReset.wait()
                 return .unavailable
             }
         ).tested(as: form)
@@ -323,13 +443,19 @@ struct LocalSourceTests {
         signal.yield(())
         await firstReset.started()
         #expect(await updates.next()?.value == .unavailable)
+        let queued = Task { await bucket.load(using: .local) }
         await firstReset.finish(())
+        await reload.started()
+        #expect(bucket.value == .unavailable)
+        #expect(bucket.error == nil)
+        await reload.finish(())
+        await queued.value
         #expect(await updates.next()?.value == .available(7))
 
         signal.yield(())
+        await secondReset.started()
         #expect(await updates.next()?.value == .unavailable)
-        await bucket.load(using: .local)
-        #expect(bucket.value == .available(7))
+        await secondReset.finish(())
     }
 
     @Test("Invalidating a custom page store clears its rows and the remote cursor", arguments: BucketForm.allCases)
@@ -488,7 +614,7 @@ struct LocalSourceTests {
         #expect(await store.value?.map(\.name) == ["confirmed"])
     }
 
-    @Test("An inconsistent write result fails the load or reset and keeps the previous snapshot",
+    @Test("An inconsistent write keeps the prior snapshot for loads and clears it for resets",
           arguments: BucketForm.allCases, [false, true])
     func inconsistentWrite(form: BucketForm, clear: Bool) async throws {
         let bucket = Bucket(
@@ -508,7 +634,7 @@ struct LocalSourceTests {
             await bucket.load(using: .remote)
             #expect(bucket.error is ContinuumError)
         }
-        #expect(bucket.value == .available(1))
+        #expect(bucket.value == (clear ? .unavailable : .available(1)))
     }
 
     @Test("An omitted local source stores writes and clears on reset", arguments: BucketForm.allCases)

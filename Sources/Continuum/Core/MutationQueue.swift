@@ -26,34 +26,34 @@
 final class MutationQueue<Checkpoint> {
     // Only the operation at the head can own a rollback point.
     var rollback: Checkpoint?
-    private(set) var tail: OperationCompletion?
-    private var cancelResetTask: (() -> Void)?
+    private var tail: OperationCompletion?
+    private(set) var idle: OperationCompletion?
 
     init(rollback: Checkpoint? = nil) {
         self.rollback = rollback
     }
 
-    // Superseding a reset cancels its pending read. An endpoint already in
-    // progress can still deliver its result to its own caller.
-    func cancelReset() {
-        cancelResetTask?()
+    // Wake loads waiting on the old queue so they can check ownership
+    // without waiting for a running endpoint to return.
+    func revoke() {
+        idle?.finish()
     }
 
     func run<Value: Sendable>(
         _ kind: BucketMutationKind,
         operation: @escaping @MainActor () async throws -> Value
     ) async throws -> Value {
+        if tail == nil { idle = OperationCompletion() }
         let predecessor = tail
         let completion = OperationCompletion()
         tail = completion
         let task = Task { @MainActor in
             defer { finish(completion) }
             await predecessor?.waitUntilFinished()
-            // Reset has already cleared memory and must handle its own rollback.
+            // A cancelled reset may still need to undo an optimistic write.
             if kind != .resetLocal { try Task.checkCancellation() }
             return try await operation()
         }
-        if kind == .resetLocal { cancelResetTask = { task.cancel() } }
 
         return try await withTaskCancellationHandler {
             try await task.value
@@ -63,10 +63,12 @@ final class MutationQueue<Checkpoint> {
     }
 
     private func finish(_ completion: OperationCompletion) {
-        // A reset is always the first operation in its queue.
-        cancelResetTask = nil
         rollback = nil
-        if tail === completion { tail = nil }
+        if tail === completion {
+            tail = nil
+            idle?.finish()
+            idle = nil
+        }
         completion.finish()
     }
 }

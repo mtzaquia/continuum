@@ -25,12 +25,13 @@
 @MainActor
 final class OperationCompletion {
     private var finished = false
+    private var ordered: [CheckedContinuation<Void, Never>] = []
     private var nextID = 0
     private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
 
     func waitUntilFinished() async {
-        nextID += 1
-        await suspend(id: nextID, cancellable: false)
+        guard !finished else { return }
+        await withCheckedContinuation { ordered.append($0) }
     }
 
     func waitUnlessCancelled() async throws {
@@ -39,7 +40,13 @@ final class OperationCompletion {
         nextID += 1
         let id = nextID
         await withTaskCancellationHandler {
-            await suspend(id: id, cancellable: true)
+            await withCheckedContinuation { continuation in
+                if finished || Task.isCancelled {
+                    continuation.resume()
+                } else {
+                    waiters[id] = continuation
+                }
+            }
         } onCancel: {
             // Registration, removal and finish all run on the same actor.
             Task { @MainActor in self.waiters.removeValue(forKey: id)?.resume() }
@@ -47,19 +54,16 @@ final class OperationCompletion {
         try Task.checkCancellation()
     }
 
-    private func suspend(id: Int, cancellable: Bool) async {
-        // Check at registration in case cancellation preceded the handler.
-        await withCheckedContinuation { continuation in
-            if finished || (cancellable && Task.isCancelled) {
-                continuation.resume()
-            } else {
-                waiters[id] = continuation
-            }
-        }
-    }
-
     func finish() {
         finished = true
+        for waiter in ordered { waiter.resume() }
+        ordered.removeAll()
+        wakeWaiters()
+    }
+
+    // Reset lets load callers recheck ownership immediately. Ordered
+    // storage and mutation work still needs the actual completion.
+    func wakeWaiters() {
         for waiter in waiters.values { waiter.resume() }
         waiters.removeAll()
     }
@@ -80,6 +84,7 @@ final class SharedLoad {
 
     func wait() async throws {
         try await completion.waitUnlessCancelled()
+        if task.isCancelled { throw CancellationError() }
         let result = await task.result
         try Task.checkCancellation()
         try result.get()
@@ -91,5 +96,8 @@ final class SharedLoad {
         await completion.waitUntilFinished()
     }
 
-    func cancel() { task.cancel() }
+    func cancel() {
+        task.cancel()
+        completion.finish()
+    }
 }

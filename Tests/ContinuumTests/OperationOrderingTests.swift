@@ -300,7 +300,7 @@ struct OperationOrderingTests {
         #expect(await disk.writes == [9, 1, 2])
     }
 
-    @Test("Reset waits for the stored result of a confirmed mutation before taking its rollback point",
+    @Test("Reset clears a confirmation immediately and ignores its late stored result",
           arguments: BucketForm.allCases)
     func resetDuringConfirmedWrite(form: BucketForm) async throws {
         let disk = OrderedDisk()
@@ -326,11 +326,11 @@ struct OperationOrderingTests {
             try await bucket.reset()
         }
         for await _ in requests {}
-        #expect(bucket.value == .available(5))
+        #expect(bucket.value == .unavailable)
         await disk.writeGate.finish(())
         _ = try await mutation.value
         await #expect(throws: EditFailure.rejected) { try await reset.value }
-        #expect(bucket.value == .available(1))
+        #expect(bucket.value == .unavailable)
         #expect(await disk.value == 1)
     }
 
@@ -364,7 +364,7 @@ struct OperationOrderingTests {
         #expect(await disk.writes == [[1], [1, 2]])
     }
 
-    @Test("A failed reset during an optimistic edit restores publication and storage independently",
+    @Test("A failed reset undoes only the unconfirmed stored edit",
           arguments: BucketForm.allCases, [false, true])
     func failedResetDuringEdit(form: BucketForm, acknowledged: Bool) async throws {
         let disk = OrderedDisk()
@@ -394,15 +394,51 @@ struct OperationOrderingTests {
         await endpoint.started()
         #expect(bucket.value == .available(12))
         await #expect(throws: EditFailure.rejected) { try await bucket.reset() }
-        #expect(bucket.value == .available(acknowledged ? 10 : 9))
+        #expect(bucket.value == .unavailable)
         #expect(await disk.value == (acknowledged ? 10 : 8))
         await endpoint.finish(())
         await #expect(throws: EditFailure.rejected) { try await edit.value }
-        #expect(bucket.value == .available(acknowledged ? 10 : 9))
+        #expect(bucket.value == .unavailable)
         #expect(await disk.value == (acknowledged ? 10 : 8))
     }
 
-    @Test("Reset waits for publication before clearing the committed snapshot", arguments: BucketForm.allCases)
+    @Test("A reset during an optimistic write undoes the committed edit before retaining storage",
+          arguments: BucketForm.allCases)
+    func resetDuringOptimisticWrite(form: BucketForm) async throws {
+        let disk = OrderedDisk()
+        let bucket = Bucket(
+            Int.self,
+            local: .read { await Availability(fixture: disk.value) } write: { request in
+                if case .replace(let value) = request {
+                    await disk.write(try value.get())
+                    return value
+                }
+                #expect(await disk.value == 9)
+                return .unavailable
+            },
+            remote: .unexpectedRefresh,
+            mutations: RemoteEdits<_, Void, Void>(
+                edit: .update { _, _ in .available(1) } remote: { _ in
+                    Issue.record("The superseded edit must not start its endpoint")
+                    return .acknowledged
+                }
+            )
+        ).tested(as: form)
+        await disk.write(9)
+        await bucket.load()
+        let edit = Task { try await bucket.edit() }
+        await disk.writeGate.started()
+        #expect(bucket.value == .available(1))
+        let reset = Task { try await bucket.reset() }
+        while bucket.isLoaded { await Task.yield() }
+        await disk.writeGate.finish(())
+        await #expect(throws: CancellationError.self) { try await edit.value }
+        try await reset.value
+        #expect(bucket.value == .unavailable)
+        #expect(await disk.writes == [9, 1, 9])
+    }
+
+    @Test("Reset clears memory before the reserved write finishes", arguments: BucketForm.allCases)
     func resetFencesPersistence(form: BucketForm) async throws {
         let disk = OrderedDisk()
         let bucket = Bucket(
@@ -420,7 +456,8 @@ struct OperationOrderingTests {
             try await bucket.reset()
         }
         for await _ in requests {}
-        #expect(bucket.value == .available(9))
+        #expect(bucket.value == .unavailable)
+        #expect(!bucket.isLoading)
         #expect(await disk.writes == [9])
         await disk.writeGate.finish(())
         await load.value
@@ -664,14 +701,21 @@ struct OperationOrderingTests {
 
         let running = Task { try await bucket.edit(false) }
         await endpoint.started()
+        let load = Task {
+            requested.yield(())
+            await bucket.load()
+        }
+        var requests = queued.makeAsyncIterator()
+        _ = await requests.next()
         let pending = Task {
             requested.yield(())
             return try await bucket.edit(true)
         }
-        var requests = queued.makeAsyncIterator()
         _ = await requests.next()
 
         try await bucket.reset()
+        await load.value
+        #expect(bucket.value == .unavailable)
         await endpoint.finish(())
         _ = try await running.value
         await #expect(throws: CancellationError.self) { try await pending.value }
@@ -787,54 +831,41 @@ struct OperationOrderingTests {
         #expect(await disk.writes == [9, 4, 9, 5, 5])
     }
 
-    @Test("A superseding reset inherits the last committed snapshot, error and cursor",
+    @Test("Superseding a reset during a reserved write leaves the bucket cleared",
           arguments: BucketForm.allCases)
     func overlappingResets(form: BucketForm) async throws {
-        let rejectRefresh = OperationGate<Void>()
-        let (started, reading) = AsyncStream<Void>.makeStream()
-        let (blocked, release) = AsyncStream<Void>.makeStream()
-        defer { release.finish() }
+        let disk = OrderedDisk()
         let bucket = Bucket(
-            [Int].self,
-            local: .read {
-                reading.finish()
-                // The second reset cancels the first read before starting its own.
-                await withTaskCancellationHandler {
-                    for await _ in blocked {}
-                } onCancel: { release.finish() }
-                return .available([1])
-            } write: { change in
-                switch change {
-                case .initialPage(let page): return .available(page)
-                case .reset: throw EditFailure.rejected
-                case .nextPage, .replace:
-                    Issue.record("A rejected clear should leave storage unchanged")
-                    return .unavailable
-                }
+            Int.self,
+            local: .read { .available(9) } write: { request in
+                guard case .replace(let value) = request else { throw EditFailure.rejected }
+                await disk.write(try value.get())
+                return value
             },
-            remote: .initial {
-                if await rejectRefresh.isFinished { throw EditFailure.rejected }
-                return Page(value: [1], next: 2)
-            } next: { _ in throw EditFailure.rejected }
+            remote: .snapshot { 1 }
         ).tested(as: form)
-        await bucket.load(using: .remote)
-        await rejectRefresh.finish(())
-        await bucket.load(using: .remote)
-        #expect(bucket.error as? EditFailure == .rejected)
-
+        await bucket.load()
+        let load = Task { await bucket.load(using: .remote) }
+        await disk.writeGate.started()
         let first = Task { try await bucket.reset() }
-        for await _ in started {}
-        #expect(bucket.value == .unavailable)
-        await #expect(throws: EditFailure.rejected) { try await bucket.reset() }
+        while bucket.isLoaded { await Task.yield() }
+        let (requests, requested) = AsyncStream<Void>.makeStream()
+        let second = Task {
+            requested.finish()
+            try await bucket.reset()
+        }
+        for await _ in requests {}
+        await disk.writeGate.finish(())
+        await load.value
         await #expect(throws: CancellationError.self) { try await first.value }
-
-        #expect(bucket.value == .available([1]))
-        #expect(bucket.error as? EditFailure == .rejected)
-        #expect(bucket.pagination.hasNextPage)
+        await #expect(throws: EditFailure.rejected) { try await second.value }
+        #expect(bucket.value == .unavailable)
+        #expect(bucket.error == nil)
+        #expect(await disk.writes == [1])
     }
 
-    @Test("A cancelled reset restores persistence and the pagination checkpoint", arguments: BucketForm.allCases)
-    func cancelledResetRestoresPagination(form: BucketForm) async throws {
+    @Test("Cancelling reset leaves storage and pagination cleared after the write commits", arguments: BucketForm.allCases)
+    func cancelledResetClearsPagination(form: BucketForm) async throws {
         let disk = PageDisk()
         let bucket = Bucket(
             IdentifiedArray<Int, Int>.self,
@@ -849,12 +880,11 @@ struct OperationOrderingTests {
         reset.cancel()
         await disk.resetGate.finish(())
         await #expect(throws: CancellationError.self) { try await reset.value }
-        #expect(try bucket.value.get().elements == [1])
+        #expect(bucket.value == .unavailable)
         #expect(bucket.error == nil)
-        #expect(bucket.pagination.hasNextPage)
-        #expect(await disk.writes == [[1], nil, [1]])
-        try await bucket.loadNext()
-        #expect(try bucket.value.get().elements == [1, 2])
+        #expect(!bucket.pagination.hasNextPage)
+        #expect(await disk.writes == [[1], nil])
+        await #expect(throws: ContinuumError.self) { try await bucket.loadNext() }
     }
 
     @Test("A remote load waits for a pending mutation", arguments: BucketForm.allCases)

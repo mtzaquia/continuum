@@ -1928,8 +1928,8 @@ struct BucketTests {
         #expect(!bucket.pagination.hasNextPage)
     }
 
-    @Test("A failed optimistic reset restores its pagination checkpoint", arguments: BucketForm.allCases)
-    func resetFailureRestoresPagination(form: BucketForm) async throws {
+    @Test("A failed reset leaves pagination cleared", arguments: BucketForm.allCases)
+    func resetFailureClearsPagination(form: BucketForm) async throws {
         let existing = Label(id: 1, text: "existing")
         let writes = SnapshotRecorder<Labels>()
         let labels = Bucket(
@@ -1953,8 +1953,8 @@ struct BucketTests {
         }
 
         #expect(await writes.snapshots == [[existing]])
-        #expect(try labels.value.get().elements == [existing])
-        #expect(labels.pagination.hasNextPage)
+        #expect(labels.value == .unavailable)
+        #expect(!labels.pagination.hasNextPage)
         #expect(labels.error == nil)
     }
 
@@ -2320,7 +2320,7 @@ struct BucketTests {
         #expect(labels.error == nil)
     }
 
-    @Test("A failed reset restores the snapshot and its prior load error", arguments: BucketForm.allCases)
+    @Test("A failed reset leaves the snapshot and its prior load error cleared", arguments: BucketForm.allCases)
     func localInclusiveResetFailure(form: BucketForm) async throws {
         let existing = Label(id: 1, text: "existing")
         let labels = Bucket(
@@ -2343,16 +2343,14 @@ struct BucketTests {
             try await labels.reset()
         }
 
+        #expect(labels.value == .unavailable)
+        #expect(!labels.isLoaded)
+        #expect(labels.error == nil)
+        let update = await updates.next()
+        #expect(update?.value == .unavailable)
+        #expect(update?.error == nil)
+        await labels.load(using: .local)
         #expect(try labels.value.get().elements == [existing])
-        #expect(labels.isLoaded)
-        #expect(labels.error as? TestError == .refresh)
-        var update = await updates.next()
-        if case .unavailable? = update?.value, update?.error == nil { update = await updates.next() }
-        guard case .available(let snapshot)? = (update)?.value else {
-            Issue.record("Expected the snapshot restored after the failed reset")
-            return
-        }
-        #expect(snapshot == [existing])
     }
 
     @Test("An invalidation signal resets the published snapshot and its in-memory source",

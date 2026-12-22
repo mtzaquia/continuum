@@ -4,7 +4,7 @@
 
 ## Match the consumer's version
 
-These docs cover [3.0.0-beta.9](CHANGELOG.md#300-beta9). Check the app’s `Package.resolved` or local package path before suggesting code. For a 2.x app, use the [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) or [migrate from 2.1.0](docs/migrating-from-2.md).
+These docs cover [3.0.0-beta.9](CHANGELOG.md#300-beta9) plus [unreleased reset changes](CHANGELOG.md#unreleased). Check the app’s `Package.resolved` or local package path before suggesting code. For a 2.x app, use the [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) or [migrate from 2.1.0](docs/migrating-from-2.md).
 
 [Bind a mutation](docs/remote-mutations.md#bind-a-call-outside-the-main-actor) synchronously from any task with `let create = posts.create`. Custom `Mutating` conformances forward a plain `KeyPath` through a `nonisolated` subscript. Invocation enters the bucket’s queue on the main actor.
 
@@ -26,7 +26,7 @@ Continuum uses [`@Sendable @concurrent` callbacks](docs/loading.md#run-source-ca
 - A `LocalSource` stores a whole snapshot. Use `.inMemory()` or `.read { … } write: { … }`. A `RemoteSource` supplies a snapshot or pages. Put `staleAfter` on the remote.
 - A `LocalPageSource` supplies database pages via `local: .initial { … } next: { … }`. The bucket accumulates rows in memory. Write to the database separately. An explicit `.local` restarts the query and reset leaves the database intact.
 - A `PaginatedLocalSource` stores pages supplied by `remote: .initial { … } next: { … }`. Return the entire committed snapshot after each write. Use `.inMemory(appending: \.posts)` for a nested collection. Choose one page provider.
-- Attach [`invalidationSignal:`](docs/invalidation.md#observe-application-events) to `.inMemory`, local `.initial` or `.read(invalidationSignal: events) { … } write: { … }`. Custom snapshot and paginated stores receive `.reset` on each event.
+- Attach [`invalidationSignal:`](docs/invalidation.md#observe-application-events) to `.inMemory`, local `.initial` or `.read(invalidationSignal: events) { … } write: { … }`. Each bucket handles its own events asynchronously. See [reset timing and failures](#reset-timing-and-failures).
 - Keep writes atomic. `.replace(.unavailable)` removes data. `.reset` permits retaining rows and must return `.unavailable`. Both `.initialPage` and `.nextPage` require an available result.
 
 ## Handle operations
@@ -40,12 +40,20 @@ Continuum uses [`@Sendable @concurrent` callbacks](docs/loading.md#run-source-ca
 - An optimistic `.update { … } remote: { … }` skips the local edit when the snapshot or entry is missing, still calls the endpoint and never reloads. Use `.acknowledged` for `Void` or `.updated(value)` to publish and return the confirmation. Declare `Void` to discard it. Indexed edits confirm an entry, whole snapshots confirm `Availability<Snapshot>`. Use `.updated(value, returning: output)` to return a different value such as the created ID. Every non-`Void` branch must supply an output.
 - `.remote { … }` throws on endpoint failure. On success it marks the bucket stale and waits for a new full remote load or first page, even when unloaded. A failed refresh or write keeps the prior snapshot and cursor, publishes `bucket.error` and still returns the endpoint output. The next automatic load retries the refresh without repeating the endpoint. Caller cancellation leaves the post-success refresh running in queue order. Reset revokes it.
 - `let post = try await posts.create(draft)` returns the declared output directly. Use `post.id` for the server-assigned ID. Edit, initial write and endpoint failures throw. A failed optimistic confirmation write keeps the confirmed state, preserves `bucket.error` and marks the bucket stale. The next automatic load validates remotely without repeating the mutation.
-- `try await bucket.reset()` clears the snapshot, error, freshness and cursor. A custom store receives `.reset`. A failed reset can restore the prior snapshot. Event delivery is asynchronous. Await reset before reusing a bucket for a new session. Awaiting a queued operation on the same bucket inside its own source or mutation closure can deadlock.
+- Awaiting a queued operation on the same bucket inside its own source or mutation closure can deadlock.
 - Declare dependencies with `Input`. A composition runs its transform when all required values are available, including on error-only changes. Keep transforms pure. A direct custom `Source` input receives plain `load()` even for `.local` or `.remoteWhenAvailable`. [Use `Input(id:update:load:)`](docs/composition.md#forward-a-policy-to-a-custom-source) to forward the policy. [`Input(root).resolving`](docs/composition.md#resolve-related-entries) caches lookups per input. Use `try await authors[id].get()` to read another bucket inside the resolver. The root drives updates. A resolver can call the network even under `.local`.
+
+## Reset timing and failures
+
+- Check the resolved version. [3.0.0-beta.9](CHANGELOG.md#300-beta9) waits for commits before clearing and can restore the prior publication on failure. The following [reset rules](docs/invalidation.md#what-happens-during-reset) apply to this checkout.
+- Posting a notification or yielding an event can return while the old value is still visible. When the bucket handles the event on the main actor or starts `reset()`, it clears the snapshot, error, freshness and cursor and cancels older loads. Reserved writes finish without publishing. Superseded snapshot calls return normally and page calls throw `CancellationError`.
+- A failed reset never restores the old publication. Explicit `try await bucket.reset()` throws. If a signal-triggered reset fails, the subscription stays active for the next event. A sequence iteration failure ends the subscription. Neither path publishes a reset failure in `bucket.error`.
+- Loads submitted during reset wait for cleanup, then follow their normal policies even after failure. A custom store can return retained rows. For an account switch, [scope storage by account](docs/partitioning.md), stop old-session work and await a successful reset before reusing a bucket.
 
 ## Find the contract and implementation
 
 - [Quick start and failure handling](README.md#five-minute-start) · [Policies and identity](docs/loading.md) · [Public source protocols](Sources/Continuum/Core/Update.swift)
 - [Choose a page provider](docs/pagination.md) · [Permitted source combinations](Sources/Continuum/Core/Bucket+Construction.swift) · [Storage requests](Sources/Continuum/DSL/LocalSource.swift)
+- [Invalidation and reset](docs/invalidation.md) · [Signal delivery](Sources/Continuum/DSL/InvalidationSignal.swift) · [Bucket implementation](Sources/Continuum/Core/Bucket.swift) · [Signal tests](Tests/ContinuumTests/LocalSourceTests.swift)
 - [Atomic persistence](docs/persistence.md) · [Named mutations](docs/remote-mutations.md) · [Declarations](Sources/Continuum/DSL/MutationDefinition.swift) · [Bound calls](Sources/Continuum/Core/BoundMutation.swift) · [Ordering and cancellation](docs/operation-ordering.md) · [Ordering tests](Tests/ContinuumTests/OperationOrderingTests.swift)
 - [Composition and external inputs](docs/composition.md) · [Subscription lifetime](docs/resource-lifetime.md) · [Sample repository](SampleApp/SampleApp/DemoCatalog.swift)

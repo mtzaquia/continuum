@@ -14,15 +14,31 @@ Every bucket supports `Resetting`. A session owner can take `any Resetting` with
 | Local page query | Discard the loaded rows and cursor. The database is untouched. |
 | Custom `write:` closure | Handle `.reset` and return `.unavailable`. Retain the rows for the next read or delete them. |
 
-Reset waits for any active commit, cancels older reads and clears the value, error, freshness and cursor before asking storage to reset. If an interrupted optimistic edit reached storage, the bucket first attempts to restore the previous stored value. If reset fails, it throws and restores the prior committed state while it still owns the bucket. [Operation ordering](operation-ordering.md)
+## What happens during reset
 
-Reset also revokes pending mutations. An endpoint that was already running can still succeed and return its output. Its response cannot start a refresh or publish a confirmation into the new session. If a refresh has already started, reset supersedes it unless a local write has begun.
+These [unreleased changes](../CHANGELOG.md#unreleased) apply to this checkout. In 3.0.0-beta.9, reset waits for an active commit before clearing memory and can restore the previous publication on failure.
+
+1. When the bucket starts a reset on the main actor, it clears the value, error, freshness and cursor and cancels outstanding reads and fetches in the same turn. A direct or mapped read now sees `.unavailable`. Older requests lose permission to publish.
+2. Any reserved write finishes. If an interrupted optimistic edit reached storage, the bucket first attempts to undo that write so a store that retains rows can keep its committed data. The bucket then sends `.reset` to the store.
+3. New loads and mutations wait for cleanup to finish. They follow their normal policies even if cleanup failed. [Operation ordering](operation-ordering.md)
+
+An explicit `reset()` throws on failure. A signal-triggered reset has no caller to catch the error, and the subscription stays active for the next event. Neither path restores the old snapshot or puts the reset failure in `bucket.error`.
+
+For example, suppose a profile store fails to delete Alice’s rows. The bucket stays empty until another operation publishes a value. A `.local` load queued during reset can read Alice’s profile as soon as cleanup ends. An automatic load can read it too.
+
+A call cancelled before reset starts leaves the bucket untouched. Cancellation after clearing never restores the old publication or undoes a committed reset.
+
+Reset also revokes pending mutations. An endpoint that was already running can still succeed and return its output. Its response cannot start a refresh or publish a confirmation into the new session.
 
 A reset alone cannot guarantee deletion from a custom store. An explicit `.replace(.unavailable)` requests removal. [Write requests](persistence.md#return-the-stored-snapshot)
 
 ## Observe application events
 
-Pass a sendable event-sequence factory to the local source. Each bucket calls the factory once and resets on each event. A subsequent load can fetch a replacement.
+Delivery is asynchronous. Posting a notification or yielding an event can return while the old value is still visible. Each bucket [clears its state](#what-happens-during-reset) when it handles the event on the main actor.
+
+For an account switch, [scope storage by account](partitioning.md) and stop submitting old-session work. If you reuse a bucket, call `try await bucket.reset()` and wait for success before allowing new loads. If it throws, handle the storage failure first.
+
+Pass a sendable event-sequence factory to the local source. Each bucket calls the factory once and handles one event at a time.
 
 | Local source | Where to pass the signal | Effect |
 | --- | --- | --- |
@@ -60,12 +76,10 @@ let messages = Bucket(
 
 When the server supplies pages with `remote: .initial { … } next: { … }`, pass the signal to the [local page store](pagination.md#store-pages-yourself). Its `write:` closure decides whether to keep or delete rows on `.reset`. Return `.unavailable` in either case.
 
-Each bucket subscribes for its lifetime. A reset failure is logged and later events can retry. Sequence completion ends the subscription, and an iteration failure is logged and ends it. [Diagnostics](diagnostics.md)
-
-For a session change that reuses a bucket, stop submitting old-session work and await `reset()` before exposing the next session. Event delivery is asynchronous.
+Sequence completion or an iteration error ends the subscription. To see reset and iteration failures in a Debug build, enable [diagnostics](diagnostics.md) with `Continuum.debug = .normal` or `.trace`.
 
 Use `load(using: .local)` to read updated local data on any bucket. A plain `load()` reuses a fresh publication.
 
 ## Understand observable resets
 
-If an active iterator already received a value or error, it receives a clearing update before a replacement, even when Swift Observation coalesces the changes. The clearing update carries `.unavailable` and no error. A new iterator starts from current state. Required inputs propagate resets through compositions. Optional inputs supply `nil` while unavailable. [Composition outcomes](composition.md#observe-outcomes-and-resets)
+If an active iterator already received a value or error, it receives a clearing update before a replacement, even when Swift Observation coalesces the changes. The clearing update carries `.unavailable` and no error. Updates buffered before reset remain in an existing iterator. A new iterator starts from current state. Required inputs propagate resets through compositions. Optional inputs supply `nil` while unavailable. [Composition outcomes](composition.md#observe-outcomes-and-resets)
