@@ -15,15 +15,15 @@ if let error = posts.error { showRefreshError(error) }
 
 ## Install
 
-Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. The quick start uses [3.0.0-beta.9](CHANGELOG.md#300-beta9). The [invalidation key and revised reset behaviour](CHANGELOG.md#unreleased) require the unreleased checkout.
+Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. These examples use [3.0.0-beta.10](CHANGELOG.md#300-beta10).
 
 ```swift
-.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.9")
+.package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.10")
 ```
 
 In Xcode, add the [repository URL](https://github.com/mtzaquia/continuum) and choose **Exact Version**. To use a sibling checkout, specify `.package(path: "../Continuum")`.
 
-Upgrading a 2.x app? [Migrate from 2.1.0 to 3.0.0-beta.9](docs/migrating-from-2.md) for the changes to buckets, loading, storage and mutations. For apps staying on 2.x, use the [2.1.0 documentation](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme).
+Upgrading a 2.x app? [Migrate from 2.1.0 to 3.0.0-beta.10](docs/migrating-from-2.md) for the changes to buckets, loading, storage and mutations. For apps staying on 2.x, use the [2.1.0 documentation](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme).
 
 ## Five-minute start
 
@@ -83,9 +83,9 @@ Each [named mutation](docs/remote-mutations.md) declares its own output. For exa
 | `try await feed.loadNext()` | Catch the error at the call site. Retry the same page explicitly. |
 | [Remote mutation](docs/remote-mutations.md#run-an-endpoint-and-refresh) with `.remote` | Catch endpoint failures. A successful endpoint triggers a fresh load. Observe `posts.error` if that load fails. |
 | [Optimistic edit](docs/remote-mutations.md#confirm-an-optimistic-edit) with `.update` and `remote:` | Catch edit, initial write and endpoint failures. If saving the confirmation fails, the call returns its output and the next automatic load refreshes the snapshot. |
-| `try await bucket.reset()` | Catch the error. In this checkout, [reset](docs/invalidation.md) leaves memory empty on failure. A later load can read retained rows. Beta.9 can restore the prior snapshot. |
+| `try await bucket.reset()` | Catch the error. A failed [reset](docs/invalidation.md) leaves memory empty. A later load can read retained rows. |
 
-In the [unreleased checkout](CHANGELOG.md#unreleased), pass `invalidationKey: { session.generation }` to `Bucket` to discard the snapshot when the key changes. Observable changes schedule a check even while idle. Reads also check synchronously. A key change clears memory without reloading. A later load can still read retained rows. [Choosing a key and migrating from beta.9](docs/invalidation.md#choose-an-invalidation-key)
+Pass `invalidationKey: { session.generation }` to `Bucket` to discard the snapshot when the key changes. Observable changes schedule a check even while idle. Reads also check synchronously. A key change clears memory without reloading. A later load can still read retained rows. [Choosing a key and migrating from beta.9](docs/invalidation.md#choose-an-invalidation-key)
 
 ## Documentation
 

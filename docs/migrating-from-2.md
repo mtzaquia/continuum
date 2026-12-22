@@ -1,6 +1,6 @@
-# Migrate from 2.1.0 to 3.0.0-beta.9
+# Migrate from 2.1.0 to 3.0.0-beta.10
 
-Pin `3.0.0-beta.9` in [Swift Package Manager](../README.md#install). Keep `import Continuum` and the `Continuum` product. Swift tools 6.3, iOS 17 and macOS 14 remain the minimums. For the original examples, see the [2.1.0 guides](https://github.com/mtzaquia/continuum/tree/v2.1.0/docs).
+Pin `3.0.0-beta.10` in [Swift Package Manager](../README.md#install). Keep `import Continuum` and the `Continuum` product. Swift tools 6.3, iOS 17 and macOS 14 remain the minimums. For the original examples, see the [2.1.0 guides](https://github.com/mtzaquia/continuum/tree/v2.1.0/docs).
 
 Start with the bucket declaration, then update the screens that load it, the storage closures and the operations that change it.
 
@@ -61,7 +61,7 @@ Keep `@Sendable @concurrent` on [callbacks you forward](loading.md#run-source-ca
 
 The example keeps the bucket for one call. In an app, retain it in a repository so observers share its snapshot and queue. If the service can return duplicate IDs, choose a duplicate-handling policy before constructing `IdentifiedArrayOf`, or use an array when duplicates are meaningful.
 
-| In 2.1.0 | In 3.0.0-beta.9 |
+| In 2.1.0 | In 3.0.0-beta.10 |
 | --- | --- |
 | `Key<Profile>` | `Bucket(Profile.self, …)` |
 | `IndexedKey<Post.ID, Post>` | `Bucket(IdentifiedArrayOf<Post>.self, …)` for ID lookup or `Bucket([Post].self, …)` for an ordinary list |
@@ -75,7 +75,7 @@ If a shared module owns the bucket and the app owns the domain model, [map the b
 
 Replace `let posts = try await bucket.load()` with `await bucket.load()`. Read `bucket.value` for the snapshot and `bucket.error` for the load failure. The example above chooses to throw on a load error. A screen can instead keep showing cached data and offer a retry.
 
-| In 2.1.0 | In 3.0.0-beta.9 |
+| In 2.1.0 | In 3.0.0-beta.10 |
 | --- | --- |
 | `latest` and `loadError` | `value` and `error`. During iteration, read both from the same `Update`. |
 | `.cached` | `.automatic`, also the default for `load()` |
@@ -87,12 +87,11 @@ An empty list and an available optional `nil` are loaded values. Only `.unavaila
 
 ## Adapt storage and invalidation
 
-The signal API below applies to beta.9. For the unreleased checkout, [use a bucket key](invalidation.md#choose-an-invalidation-key).
-
 Combine ordered local reads into one `local: .read { … } write: { … }` source. Put fallback decisions inside the read closure. Return `.unavailable` on a miss and `.available(snapshot)` on a hit. Replace `persist:` with an atomic write that returns the complete committed result. A thrown write must leave storage unchanged.
 
 - Handle `.replace(.unavailable)` as removal. For `.reset`, choose whether to retain or delete rows and return `.unavailable` either way.
-- Move the builder’s `InvalidationSignal { … }` factory to [`invalidationSignal:`](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.9/docs/invalidation.md#observe-application-events) on the local source. Use `.inMemory`, `.read` or local `.initial`. For a session handoff that must wait for completion, call `try await bucket.reset()`.
+- Replace the builder’s `InvalidationSignal { … }` with [`invalidationKey: { session.generation }`](invalidation.md#choose-an-invalidation-key) on `Bucket`. If you receive events, advance an observable generation in the event handler. A changed key clears the bucket without reloading.
+- Call `try await bucket.reset()` to wait for cleanup or handle a storage error. A failed reset leaves memory empty. A subsequent load can read retained rows. [Scope storage by account](partitioning.md) and pause loads during a session handoff if deletion must succeed first.
 - If the server supplies pages, also handle `.initialPage` and `.nextPage`. The store merges incoming pages and returns the full collection. See [storage requests](persistence.md#return-the-stored-snapshot).
 
 ## Update pagination and relationships

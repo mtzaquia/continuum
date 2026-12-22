@@ -2,7 +2,7 @@
 
 Use `invalidationKey:` when a change in app state makes a bucket’s data invalid. Call `try await bucket.reset()` when you need to wait for cleanup or handle a storage error. To keep the current value visible until a later refresh, [mark a remote-backed bucket stale](loading.md#mark-a-bucket-stale).
 
-The key API is [unreleased](../CHANGELOG.md#unreleased). For 3.0.0-beta.9, see the [event-based API](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.9/docs/invalidation.md).
+Bucket keys are available in [3.0.0-beta.10](../CHANGELOG.md#300-beta10). For 3.0.0-beta.9, see the [event-based API](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.9/docs/invalidation.md).
 
 ## Choose an invalidation key
 

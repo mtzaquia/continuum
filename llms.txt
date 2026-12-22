@@ -4,7 +4,7 @@
 
 ## Match the consumer's version
 
-These docs cover [3.0.0-beta.9](CHANGELOG.md#300-beta9) plus [unreleased invalidation key and reset changes](CHANGELOG.md#unreleased). Check the app’s `Package.resolved` or local package path before suggesting code. For a 2.x app, use the [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) or [migrate from 2.1.0](docs/migrating-from-2.md).
+These docs cover [3.0.0-beta.10](CHANGELOG.md#300-beta10). Check the app’s `Package.resolved` or local package path before suggesting code. For a 2.x app, use the [2.1.0 guide](https://github.com/mtzaquia/continuum/tree/v2.1.0#readme) or [migrate from 2.1.0](docs/migrating-from-2.md).
 
 [Bind a mutation](docs/remote-mutations.md#bind-a-call-outside-the-main-actor) synchronously from any task with `let create = posts.create`. Custom `Mutating` conformances forward a plain `KeyPath` through a `nonisolated` subscript. Invocation enters the bucket’s queue on the main actor.
 
@@ -26,7 +26,7 @@ Continuum uses [`@Sendable @concurrent` callbacks](docs/loading.md#run-source-ca
 - A `LocalSource` stores a whole snapshot. Use `.inMemory()` or `.read { … } write: { … }`. A `RemoteSource` supplies a snapshot or pages. Put `staleAfter` on the remote.
 - A `LocalPageSource` supplies database pages via `local: .initial { … } next: { … }`. The bucket accumulates rows in memory. Write to the database separately. An explicit `.local` restarts the query and reset leaves the database intact.
 - A `PaginatedLocalSource` stores pages supplied by `remote: .initial { … } next: { … }`. Return the entire committed snapshot after each write. Use `.inMemory(appending: \.posts)` for a nested collection. Choose one page provider.
-- In this checkout, put [`invalidationKey: { session.generation }`](docs/invalidation.md#choose-an-invalidation-key) on `Bucket` after `name:` and before the sources. The closure is `@MainActor @Sendable () -> any Equatable`. Use a cheap, pure expression and a stable value. Share a closure across buckets if appropriate. Each bucket tracks its own key.
+- Put [`invalidationKey: { session.generation }`](docs/invalidation.md#choose-an-invalidation-key) on `Bucket` after `name:` and before the sources. The closure is `@MainActor @Sendable () -> any Equatable`. Use a cheap, pure expression and a stable value. Share a closure across buckets if appropriate. Each bucket tracks its own key.
 - Keep writes atomic. `.replace(.unavailable)` removes data. `.reset` permits retaining rows and must return `.unavailable`. Both `.initialPage` and `.nextPage` require an available result.
 
 ## Handle operations
@@ -45,7 +45,7 @@ Continuum uses [`@Sendable @concurrent` callbacks](docs/loading.md#run-source-ca
 
 ## Reset timing and failures
 
-- [Beta.9](CHANGELOG.md#300-beta9) uses local source `invalidationSignal:`, waits for commits before clearing and can restore the prior publication on failure. In this checkout the signal API is removed. Use the bucket key or an explicit `try await bucket.reset()`.
+- [Beta.9](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.9/docs/invalidation.md) uses local source `invalidationSignal:`, waits for commits before clearing and can restore the prior publication on failure. Beta.10 removes the signal API. Use the bucket key or an explicit `try await bucket.reset()`.
 - Make every key dependency observable for checks while idle. Return a value snapshot such as a stored UUID or generation, and avoid returning the mutable session object itself. Direct and mapped reads, built-in composition inputs, queued operations and returning results check synchronously. A plain property only works on the next check. A key reads the state available at that instant. A session’s own `willSet` can still see the previous value. Use a generation for A → B → A changes that could coalesce. Never generate a fresh UUID on every read.
 - A changed key clears the snapshot, error, freshness and cursor, cancels older loads and revokes queued mutations. Equal keys preserve state. Reserved writes finish without publishing. A key change never starts a bucket load. Superseded snapshot calls return normally. Superseded page calls and queued edits throw `CancellationError` without waiting for a running endpoint.
 - An active endpoint can still change server state and return its output. It loses the right to confirm or reload. Saved mutations use the current queue when invoked. Check the generation after awaiting session-sensitive work. Supersession does not cancel the caller’s task.
