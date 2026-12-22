@@ -54,11 +54,12 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
             id: ID,
             retry: Bool,
             resolve: @escaping Resolver,
+            canStart: @escaping @MainActor () -> Bool,
             completed: @escaping @MainActor (Lookup) -> Void
         ) {
             self.id = id
             task = Task { [weak self] in
-                guard !Task.isCancelled else { return }
+                guard canStart(), !Task.isCancelled else { return }
                 let logID = ContinuumLogContext.makeIdentifier()
                 continuumDebug(.lookupStarted(logID, retry: retry))
                 let outcome: Result<Related, any Error>
@@ -86,6 +87,7 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
     private let key: KeyPath<Root.Element, ID>
     private let resolve: Resolver
     private let observation = ObservationSubscription()
+    @ObservationIgnored private var checkpoint: InvalidationCheckpoint
     @ObservationIgnored private var rootRevision = InputRevision()
     @ObservationIgnored private var elements: Root?
     @ObservationIgnored private var lookups: IdentifiedArrayOf<Lookup> = []
@@ -98,6 +100,7 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
         resolve: @escaping Resolver
     ) {
         self.root = root
+        checkpoint = InvalidationCheckpoint(root.invalidationKeys)
         self.key = key
         self.resolve = resolve
         observeRoot()
@@ -106,6 +109,7 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
     private var rootErrors: [any Error] = []
 
     func read() -> Input<Snapshot>.State {
+        if !checkpoint.isCurrent { observeRoot() }
         var errors = rootErrors
         if let error = latest.error { errors.append(error) }
         return (latest.value, revision, errors)
@@ -117,7 +121,7 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
         let failures = latest.error == nil ? [] : lookups.elements.filter(\.failed)
         if let source = root.loadSource { await context.load(source) }
         guard !Task.isCancelled else { return }
-        if !observation.change.isCurrent { observeRoot() }
+        if !observation.change.isCurrent || !checkpoint.isCurrent { observeRoot() }
         for failed in failures where lookups[id: failed.id] === failed {
             lookups[id: failed.id] = startLookup(failed.id, retry: true)
             pendingCount += 1
@@ -134,8 +138,12 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
         let state = observation.track(root.read) { [weak self] in
             self?.observeRoot()
         }
+        // An optional input can absorb a reset and immediately produce the
+        // same IDs. Results still belong to the previous key in that case.
+        let invalidated = !checkpoint.isCurrent
+        checkpoint.record()
         if !rootErrors.isEmpty || !state.errors.isEmpty { rootErrors = state.errors }
-        let reset = rootRevision.reset != state.revision.reset || !state.value.isAvailable
+        let reset = invalidated || rootRevision.reset != state.revision.reset || !state.value.isAvailable
         if state.revision != rootRevision || reset { lookups.removeAll() }
         rootRevision = state.revision
         pendingCount = 0
@@ -164,8 +172,22 @@ private final class RelationshipInput<Root: Collection & Sendable, ID: Hashable 
 
     private func startLookup(_ id: ID, retry: Bool = false) -> Lookup {
         ContinuumLogContext.withOperation {
-            Lookup(id: id, retry: retry, resolve: resolve) { [weak self] lookup in
-                guard let self, lookups[id: id] === lookup else { return }
+            Lookup(id: id, retry: retry, resolve: resolve) { [weak self] in
+                // The root may have changed between scheduling and dispatch.
+                guard let self else { return false }
+                guard checkpoint.isCurrent else {
+                    observeRoot()
+                    return false
+                }
+                return true
+            } completed: { [weak self] lookup in
+                guard let self else { return }
+                if !checkpoint.isCurrent {
+                    // Rebuilding already counts every remaining lookup.
+                    observeRoot()
+                    return
+                }
+                guard lookups[id: id] === lookup else { return }
                 pendingCount -= 1
                 publishIfReady()
             }
@@ -203,6 +225,8 @@ public extension Input where Value: Collection {
     /// Pages and local or optimistic edits reuse results for IDs still present.
     /// A successful full refresh, including one triggered by a `.remote` mutation,
     /// or a local page restart resolves all IDs again. Resetting the root discards the pair.
+    /// A changed root key also invalidates pending and cached lookups, even
+    /// if an optional input immediately supplies the same IDs.
     ///
     /// A failed lookup preserves the last complete pair. The first failure in
     /// root order contributes to the composition's errors. Loading the composition
@@ -220,7 +244,8 @@ public extension Input where Value: Collection {
         let relationship = RelationshipInput(root: self, key: key, resolve: resolve)
         return Input<ResolvedSnapshot<Value, ID, Related>>(
             read: relationship.read,
-            loadSource: SourceLoad(relationship, perform: relationship.load)
+            loadSource: SourceLoad(relationship, perform: relationship.load),
+            invalidationKeys: invalidationKeys
         )
     }
 }

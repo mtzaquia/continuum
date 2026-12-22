@@ -15,7 +15,7 @@ if let error = posts.error { showRefreshError(error) }
 
 ## Install
 
-Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. These examples use [3.0.0-beta.9](CHANGELOG.md#300-beta9).
+Continuum requires Swift tools 6.3 and supports iOS 17+ and macOS 14+. Link the `Continuum` product to your target. The quick start uses [3.0.0-beta.9](CHANGELOG.md#300-beta9). The [invalidation key and revised reset behaviour](CHANGELOG.md#unreleased) require the unreleased checkout.
 
 ```swift
 .package(url: "https://github.com/mtzaquia/continuum.git", exact: "3.0.0-beta.9")
@@ -84,6 +84,8 @@ Each [named mutation](docs/remote-mutations.md) declares its own output. For exa
 | [Remote mutation](docs/remote-mutations.md#run-an-endpoint-and-refresh) with `.remote` | Catch endpoint failures. A successful endpoint triggers a fresh load. Observe `posts.error` if that load fails. |
 | [Optimistic edit](docs/remote-mutations.md#confirm-an-optimistic-edit) with `.update` and `remote:` | Catch edit, initial write and endpoint failures. If saving the confirmation fails, the call returns its output and the next automatic load refreshes the snapshot. |
 | `try await bucket.reset()` | Catch the error. In this checkout, [reset](docs/invalidation.md) leaves memory empty on failure. A later load can read retained rows. Beta.9 can restore the prior snapshot. |
+
+In the [unreleased checkout](CHANGELOG.md#unreleased), pass `invalidationKey: { session.generation }` to `Bucket` to discard the snapshot when the key changes. Observable changes schedule a check even while idle. Reads also check synchronously. A key change clears memory without reloading. A later load can still read retained rows. [Choosing a key and migrating from beta.9](docs/invalidation.md#choose-an-invalidation-key)
 
 ## Documentation
 

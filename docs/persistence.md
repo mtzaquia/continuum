@@ -10,7 +10,7 @@ Omit `local:` to use each bucket’s published snapshot as its in-memory store. 
 
 Use `load(using: .local)` after another writer changes the store. A fresh `load()` reuses the publication without invoking your read closure. [Load policies](loading.md#select-a-load-policy)
 
-Both custom stores accept [`invalidationSignal:`](invalidation.md#observe-application-events) on `.read`. Each event requests the same `.reset` write as an explicit bucket reset.
+For either store, set [`invalidationKey:`](invalidation.md#choose-an-invalidation-key) on `Bucket`. A key change requests the same `.reset` write as an explicit reset. A later load can read retained rows, so include the account in the storage address for account-specific data.
 
 Both stores declare [`@concurrent` read and write callbacks](loading.md#run-source-callbacks-off-the-main-actor). Each bucket still waits for one storage operation to finish before starting the next. If several buckets share a store, coordinate access in the store itself.
 
@@ -81,7 +81,7 @@ In memory, publishing a snapshot completes the write. The following order applie
 | Optimistic edit | Read the previous stored value for rollback, publish the edit, then adopt the write result before calling the endpoint. A failed write throws before the endpoint starts. |
 | Mutation acknowledgment | Keep the stored result of the optimistic edit. |
 | Confirmation of an optimistic edit | Show the server confirmation while writing it, then adopt the stored result. If the write fails, keep the confirmation visible, mark the bucket stale and return the declared output. |
-| `reset()` | Clear the publication and pagination, restore any persisted unconfirmed edit to its previous value, then send `.reset`. |
+| `reset()` or changed invalidation key | Clear the publication and pagination. Restore any persisted unconfirmed edit before sending `.reset`. A failed restoration stops cleanup and leaves memory clear. |
 
 If an optimistic write fails, the store must still contain the previous value. Continuum restores the prior publication. A previously successful write may still need undoing. For example, if the endpoint rejects a persisted optimistic edit, Continuum attempts to restore the earlier stored snapshot. If that rollback write fails, the caller receives the endpoint error and the store may still contain the rejected edit.
 

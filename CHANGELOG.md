@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- When a bucket handles an [invalidation event](docs/invalidation.md) on the main actor or starts an explicit reset, it immediately clears its snapshot, error and cursor and cancels outstanding loads. Reserved writes finish without publishing. New loads wait for storage cleanup.
+- **Breaking change.** Replace the local source’s `invalidationSignal:` with [`Bucket(invalidationKey: { session.generation }, …)`](docs/invalidation.md#choose-an-invalidation-key). Each bucket observes its key and checks it synchronously before reads, operations and publication. A changed key resets the bucket without reloading. Mapped buckets and built-in composition inputs check the same key before returning cached results.
+- Detecting a key change or starting an explicit reset immediately clears the snapshot, error and cursor and cancels outstanding loads. Reserved writes finish without publishing. Queued edits throw `CancellationError` without waiting for an active endpoint. A running endpoint can still return its output, but it cannot refresh or confirm the old snapshot. New loads and edits wait for storage cleanup.
+- Relationship inputs discard pending and cached lookups when the root key changes, even if an optional input supplies the same IDs in the next session.
 - A failed or cancelled reset no longer restores the previous publication. A subsequent load can still read retained rows. Reset no longer reads the store to save a rollback snapshot.
 
 ## 3.0.0-beta.9

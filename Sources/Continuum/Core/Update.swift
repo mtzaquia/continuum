@@ -202,6 +202,8 @@ public protocol Resetting: Sendable {
     ///
     /// A bucket clears memory before waiting for storage. A failed reset leaves
     /// memory cleared. Subsequent loads can read rows retained by the store.
+    /// A bucket's invalidation key requests the same cleanup automatically.
+    /// Call this method when the caller must await cleanup or handle failure.
     ///
     /// - Throws: A storage error, cancellation or supersession by another reset.
     func reset() async throws
@@ -218,6 +220,7 @@ struct InputRevision: Equatable, Sendable {
 protocol CompositionSource: AnyObject {
     func load(in context: SourceLoadContext) async
     var inputRevision: InputRevision { get }
+    var invalidationKeys: [InvalidationKey] { get }
 }
 
 @MainActor
@@ -229,15 +232,17 @@ final class UpdateSubscribers<Snapshot: Sendable> {
     private var wasIdle = true
 
     nonisolated func makeIterator<S: Source<Snapshot> & CompositionSource>(
-        for source: S, observing: Bool = false
+        for source: S, track: (@MainActor @Sendable (S) -> Void)? = nil
     ) -> AsyncStream<Update<Snapshot>>.Iterator {
         let id = UUID()
         let (stream, continuation) = AsyncStream<Update<Snapshot>>.makeStream()
         let registration = Task { @MainActor in
             guard !Task.isCancelled else { return }
             // Flush pending changes to existing subscribers before joining.
-            if observing, observation?.change.isCurrent != true { observe(source) }
             let current = Update(value: source.value, error: source.error)
+            if let track, observation?.change.isCurrent != true {
+                observe(source, track: track, current: current)
+            }
             if subscribers.isEmpty {
                 lastReset = source.inputRevision.reset
                 wasIdle = current.isIdle
@@ -259,16 +264,16 @@ final class UpdateSubscribers<Snapshot: Sendable> {
 
     // Buckets expose their state through Observation. Compositions already
     // evaluate on change and publish directly so no evaluated result is lost.
-    private func observe<S: Source<Snapshot> & CompositionSource>(_ source: S) {
+    private func observe<S: Source<Snapshot> & CompositionSource>(
+        _ source: S, track: @escaping @MainActor @Sendable (S) -> Void, current: Update<Snapshot>
+    ) {
         let observation = self.observation ?? ObservationSubscription()
         self.observation = observation
-        let (update, reset) = observation.track {
-            (Update(value: source.value, error: source.error), source.inputRevision.reset)
-        } onChange: { [weak self, weak source] in
+        observation.track { track(source) } onChange: { [weak self, weak source] in
             guard let source else { return }
-            self?.observe(source)
+            self?.observe(source, track: track, current: Update(value: source.value, error: source.error))
         }
-        publish(update, reset: reset)
+        publish(current, reset: source.inputRevision.reset)
     }
 
     func publish(_ update: Update<Snapshot>, reset: UInt) {

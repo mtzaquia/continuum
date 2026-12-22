@@ -143,6 +143,34 @@ struct BucketTypeTests {
         #expect(pages.pagination.hasNextPage)
     }
 
+    @Test("One key closure works with local storage and remote partitions", arguments: BucketForm.allCases)
+    func sharedInvalidationKey(form: BucketForm) async {
+        nonisolated struct Key: Equatable { let generation: Int }
+        let session = TestSession()
+        let key = { @MainActor in Key(generation: session.generation) }
+        let local = Bucket(
+            Int.self, invalidationKey: key, local: .inMemory(initialValue: .available(9))
+        ).tested(as: form)
+        let feeds = Partitioned<Int, any Source<[Int]> & RemoteLoading & Paginating> { id in
+            Bucket(
+                name: "posts", invalidationKey: key,
+                remote: .initial { Page(value: [id], next: 2) } next: { Page(value: [$0], next: nil) }
+            ).tested(as: form)
+        }
+        #expect(!(local is any RemoteLoading))
+        await local.load(using: .local)
+        await feeds[1].load(using: .remote)
+        await feeds[2].load()
+        #expect(feeds[1].pagination.hasNextPage)
+        session.generation += 1
+        #expect(!feeds[1].pagination.hasNextPage)
+        #expect(feeds[2].value == .unavailable)
+        #expect(local.value == .unavailable)
+        await feeds[1].load()
+        #expect(feeds[1].value == .available([1]))
+        #expect(feeds[2].value == .unavailable)
+    }
+
     @Test("Partitions expose only the requested capabilities and share one bucket per key",
           arguments: BucketForm.allCases)
     func partitionCapabilities(form: BucketForm) async throws {

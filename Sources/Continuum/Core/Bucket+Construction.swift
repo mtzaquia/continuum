@@ -52,41 +52,51 @@ public extension Bucket {
     convenience init(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
+        invalidationKey: (@MainActor @Sendable () -> any Equatable)? = nil,
         local: LocalSource<Snapshot> = .inMemory()
     ) where Loading == LoadingKind.Local, Operations == Never {
-        self.init(name: name, storage: local, mutations: nil)
+        self.init(name: name, invalidationKey: invalidationKey, storage: local, mutations: nil)
     }
 
     /// Creates a local bucket with named mutations.
     convenience init(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
+        invalidationKey: (@MainActor @Sendable () -> any Equatable)? = nil,
         local: LocalSource<Snapshot> = .inMemory(),
         mutations: Operations
     ) where Operations: MutationSet, Operations.Snapshot == Snapshot,
         Operations.Requirement == LoadingKind.Local, Loading == LoadingKind.Local {
-        self.init(name: name, storage: local, mutations: mutations)
+        self.init(name: name, invalidationKey: invalidationKey, storage: local, mutations: mutations)
     }
 
     /// Creates a bucket with a whole-snapshot remote source.
     convenience init(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
+        invalidationKey: (@MainActor @Sendable () -> any Equatable)? = nil,
         local: LocalSource<Snapshot> = .inMemory(),
         remote: RemoteSource<Snapshot, Loading>
     ) where Loading == LoadingKind.Remote, Operations == Never {
-        self.init(name: name, storage: local, loader: remote.loader, mutations: nil)
+        self.init(
+            name: name, invalidationKey: invalidationKey,
+            storage: local, loader: remote.loader, mutations: nil
+        )
     }
 
     /// Creates a bucket with a whole-snapshot remote and named mutations.
     convenience init(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
+        invalidationKey: (@MainActor @Sendable () -> any Equatable)? = nil,
         local: LocalSource<Snapshot> = .inMemory(),
         remote: RemoteSource<Snapshot, Loading>,
         mutations: Operations
     ) where Operations: MutationSet, Operations.Snapshot == Snapshot, Loading == LoadingKind.Remote {
-        self.init(name: name, storage: local, loader: remote.loader, mutations: mutations)
+        self.init(
+            name: name, invalidationKey: invalidationKey,
+            storage: local, loader: remote.loader, mutations: mutations
+        )
     }
 }
 
@@ -95,9 +105,13 @@ public extension Bucket where Loading == LoadingKind.LocalPaginated {
     convenience init(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
+        invalidationKey: (@MainActor @Sendable () -> any Equatable)? = nil,
         local: LocalPageSource<Snapshot>
     ) where Operations == Never {
-        self.init(name: name, storage: local.storage, loader: local.loader, mutations: nil)
+        self.init(
+            name: name, invalidationKey: invalidationKey,
+            storage: local.storage, loader: local.loader, mutations: nil
+        )
     }
 
     /// Reads local pages with typed edits to the in-memory snapshot.
@@ -106,10 +120,14 @@ public extension Bucket where Loading == LoadingKind.LocalPaginated {
     convenience init(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
+        invalidationKey: (@MainActor @Sendable () -> any Equatable)? = nil,
         local: LocalPageSource<Snapshot>,
         mutations: Operations
     ) where Operations: MutationSet, Operations.Snapshot == Snapshot, Operations.Requirement == LoadingKind.Local {
-        self.init(name: name, storage: local.storage, loader: local.loader, mutations: mutations)
+        self.init(
+            name: name, invalidationKey: invalidationKey,
+            storage: local.storage, loader: local.loader, mutations: mutations
+        )
     }
 }
 
@@ -118,10 +136,14 @@ public extension Bucket where Loading == LoadingKind.RemotePaginated {
     convenience init(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
+        invalidationKey: (@MainActor @Sendable () -> any Equatable)? = nil,
         local: PaginatedLocalSource<Snapshot>,
         remote: RemoteSource<Snapshot, Loading>
     ) where Operations == Never {
-        self.init(name: name, storage: local.base, loader: remote.loader, mutations: nil)
+        self.init(
+            name: name, invalidationKey: invalidationKey,
+            storage: local.base, loader: remote.loader, mutations: nil
+        )
     }
 
     /// Creates a paginated bucket with named mutations.
@@ -131,48 +153,62 @@ public extension Bucket where Loading == LoadingKind.RemotePaginated {
     convenience init(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
+        invalidationKey: (@MainActor @Sendable () -> any Equatable)? = nil,
         local: PaginatedLocalSource<Snapshot>,
         remote: RemoteSource<Snapshot, Loading>,
         mutations: Operations
     ) where Operations: MutationSet, Operations.Snapshot == Snapshot {
-        self.init(name: name, storage: local.base, loader: remote.loader, mutations: mutations)
+        self.init(
+            name: name, invalidationKey: invalidationKey,
+            storage: local.base, loader: remote.loader, mutations: mutations
+        )
     }
 
     /// Creates a paginated array bucket that appends every element in memory.
     convenience init<Element>(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
+        invalidationKey: (@MainActor @Sendable () -> any Equatable)? = nil,
         remote: RemoteSource<Snapshot, Loading>
     ) where Snapshot == [Element], Operations == Never {
-        self.init(type, name: name, local: .inMemory(), remote: remote)
+        self.init(type, name: name, invalidationKey: invalidationKey, local: .inMemory(), remote: remote)
     }
 
     /// Creates a paginated array bucket with named mutations.
     convenience init<Element>(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
+        invalidationKey: (@MainActor @Sendable () -> any Equatable)? = nil,
         remote: RemoteSource<Snapshot, Loading>,
         mutations: Operations
     ) where Operations: MutationSet, Operations.Snapshot == Snapshot, Snapshot == [Element] {
-        self.init(type, name: name, local: .inMemory(), remote: remote, mutations: mutations)
+        self.init(
+            type, name: name, invalidationKey: invalidationKey,
+            local: .inMemory(), remote: remote, mutations: mutations
+        )
     }
 
     /// Creates a paginated indexed bucket that merges pages by ID in memory.
     convenience init<ID: SendableMetatype, Item>(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
+        invalidationKey: (@MainActor @Sendable () -> any Equatable)? = nil,
         remote: RemoteSource<Snapshot, Loading>
     ) where Snapshot == IdentifiedArray<ID, Item>, Operations == Never {
-        self.init(type, name: name, local: .inMemory(), remote: remote)
+        self.init(type, name: name, invalidationKey: invalidationKey, local: .inMemory(), remote: remote)
     }
 
     /// Creates a paginated indexed bucket with named mutations.
     convenience init<ID: SendableMetatype, Item>(
         _ type: Snapshot.Type = Snapshot.self,
         name: String? = nil,
+        invalidationKey: (@MainActor @Sendable () -> any Equatable)? = nil,
         remote: RemoteSource<Snapshot, Loading>,
         mutations: Operations
     ) where Operations: MutationSet, Operations.Snapshot == Snapshot, Snapshot == IdentifiedArray<ID, Item> {
-        self.init(type, name: name, local: .inMemory(), remote: remote, mutations: mutations)
+        self.init(
+            type, name: name, invalidationKey: invalidationKey,
+            local: .inMemory(), remote: remote, mutations: mutations
+        )
     }
 }

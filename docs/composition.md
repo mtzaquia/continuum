@@ -59,6 +59,8 @@ Call reset, pagination, and mutations on the source that owns the data. [Bucket 
 
 ## Observe outcomes and resets
 
+When `Input(source)` refers to a bucket with an [invalidation key](invalidation.md#choose-an-invalidation-key), reading the composition’s value or error checks that key before returning a cached result. This also applies through mappings, nested compositions, optional inputs and resolved relationships. A custom `Input(update:)` or expression manages its own dependencies.
+
 Read `value` and `error` under Swift Observation. When you iterate a bucket or composition with `for await`, each `Update` contains both fields.
 
 ```swift
@@ -113,7 +115,7 @@ The resolver keeps results in this input. Reading `authors` inside the closure n
 - **Refresh.** A successful full remote load or local page restart resolves every ID again, even if the same posts return. This includes the refresh after a [remote mutation](remote-mutations.md#run-an-endpoint-and-refresh). The mutation waits for the root load. Related lookups can still be running when it returns. A local cache hit reuses existing results. A complete cached pair can appear while a refresh runs.
 - **Failure.** While lookups are pending or if one fails, the last complete pair stays visible. If several authors fail, the input reports the first failure in post order, regardless of which request finished first.
 - **Retry.** Call `rows.load()` to retry failed lookups. The root applies its own freshness policy first. Only attempts that had already failed when the call began and are still current get retried. Overlapping calls share a retry. Retry a failed page request on `posts`.
-- **Reset.** Resetting `posts` clears the pair and cancels outstanding lookups. Resetting `authors` alone leaves the pair intact.
+- **Reset.** Resetting `posts` clears the pair and cancels outstanding lookups. The input checks the root’s invalidation key before starting a lookup and before accepting its result. A new key discards cached results even if an optional input immediately supplies the same IDs. Resetting `authors` alone leaves the pair intact.
 
 ## Observe an external source
 

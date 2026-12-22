@@ -26,6 +26,8 @@ func showProfile(_ repository: Repository) async {
 
 The result conforms to `Source<Profile>`. It forwards the original bucket’s loading state and error. The first read of an available snapshot runs the transform. Retain the mapped bucket so repeated reads and iterators share its cached result. An unavailable snapshot skips the transform. An available optional `nil` still reaches it.
 
+A mapped read checks the original bucket’s [invalidation key](invalidation.md) before reusing a cached result. A changed key makes the mapped value unavailable in the same turn. Equal keys preserve the cached conversion.
+
 When the bucket replaces its snapshot, the next read converts the new value. This also applies if you read an optimistic edit and the store later returns a different instance that compares equal. The next read uses the stored instance without a second [observation notification](persistence.md).
 
 Keep the transform pure and nonthrowing. It runs synchronously on the main actor. Use a [composition](composition.md) for additional observable dependencies or a transform that can throw. You can pass a mapped bucket to `Input`. Including both the mapped bucket and its original in a composition shares the original load.

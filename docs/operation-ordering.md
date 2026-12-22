@@ -22,7 +22,9 @@ For overlapping loads outside the mutation queue, the local read can also start 
 | `loadNext()` | Waits for mutations, resets and initial loading. Concurrent requests share the same page through publication. |
 | `.update` mutation | Waits for prior mutations and active commits before reading its input. An edit supersedes active reads. A skipped edit leaves them running. |
 | `.remote` mutation | Waits for prior mutations. Reads can finish during the endpoint. On success, waits for any active commit, supersedes older reads and starts a fresh full load. The mutation keeps its place in the queue through publication. |
-| `reset()` | Clears the publication, cancels older loads and revokes queued mutations immediately. Storage cleanup follows any reserved write. An endpoint already running can still return to its caller. |
+| `reset()` or a change to [`invalidationKey:`](invalidation.md#choose-an-invalidation-key) | Clears the publication, cancels older loads and revokes queued mutations immediately. Storage cleanup follows any reserved write. An endpoint already running can still return to its caller. |
+
+An operation belongs to the queue in effect when the main actor accepts it. A load or edit that detects a changed key joins the new queue. A second reset revokes work waiting behind the first. A [saved mutation](resource-lifetime.md) uses the current queue when invoked, even if you saved it before reset.
 
 A [stale mark](loading.md#mark-a-bucket-stale) changes which fetch can satisfy a load. Suppose a refresh starts, then a push notification calls `markStale()`. The refresh can publish its response but cannot clear the newer mark. A subsequent automatic or forced remote load waits for that fetch to finish and starts a new one. Concurrent callers can share the new fetch. Marking alone never queues more work.
 
@@ -43,7 +45,7 @@ The bucket owns the load. Each caller can stop waiting independently. When a cal
 
 For example, if two screens request the same page and one disappears, its task can handle cancellation immediately. The other screen still receives the page or its error. Cancelling a caller never changes `bucket.error` by itself.
 
-Resetting or editing the snapshot cancels both active reads. Superseded snapshot loads return silently and superseded page calls throw `CancellationError`. A late response cannot publish a value or error. Cancellation is cooperative. A source may keep running after its callers return, and a slow local operation can delay the next storage request.
+Resetting or editing the snapshot cancels active local reads and fetches. Supersession leaves the caller’s own task running. For session-specific follow-up work, check the session generation again after awaiting a load. Superseded snapshot loads return silently and superseded page calls throw `CancellationError`. A late response cannot publish a value or error. Cancellation is cooperative. A source may keep running after its callers return, and a slow local operation can delay the next storage request.
 
 Cancelling a mutation rolls back unconfirmed edits while the mutation owns the snapshot. Once a `.remote` endpoint returns successfully, the bucket finishes its refresh even if the caller cancels. The cancelled call then throws `CancellationError`. Reset can still prevent or supersede that refresh.
 

@@ -121,9 +121,8 @@ struct BucketTests {
             var title: String
             var rows: [Int]
         }
-        let (events, signal) = AsyncStream<Void>.makeStream()
-        defer { signal.finish() }
-        let feed = Bucket(Feed.self, local: .initial(appending: \.rows, invalidationSignal: { events }) {
+        let session = TestSession()
+        let feed = Bucket(Feed.self, invalidationKey: { session.generation }, local: .initial(appending: \.rows) {
             Page(value: Feed(title: "first", rows: [1]), next: 2)
         } next: { cursor in
             Page(value: Feed(title: "later", rows: [cursor]), next: 3)
@@ -133,7 +132,7 @@ struct BucketTests {
         var updates = feed.makeAsyncIterator()
         #expect(await updates.next()?.value == .available(Feed(title: "first", rows: [1, 2])))
         #expect(feed.pagination.hasNextPage)
-        signal.yield(())
+        session.generation += 1
         #expect(await updates.next()?.value == .unavailable)
         #expect(!feed.pagination.hasNextPage)
         await feed.load()
@@ -2353,41 +2352,19 @@ struct BucketTests {
         #expect(try labels.value.get().elements == [existing])
     }
 
-    @Test("An invalidation signal resets the published snapshot and its in-memory source",
-          arguments: BucketForm.allCases)
-    func invalidationSignal(form: BucketForm) async throws {
-        let (events, continuation) = AsyncStream<Void>.makeStream()
-        let labels = Bucket(Labels.self, local: .inMemory(initialValue: .available([])) { events }, mutations: ItemEdits())
-            .tested(as: form)
-        await labels.load()
-        try await labels.put(Label(id: 1, text: "one"))
-
-        continuation.yield()
-        while labels.isLoaded {
-            await Task.yield()
-        }
-        continuation.finish()
-
-        await labels.load()
-        #expect(labels.value == .unavailable)
-    }
-
-    @Test("NotificationCenter can provide invalidation events", arguments: BucketForm.allCases)
-    func notificationInvalidation(form: BucketForm) async throws {
-        let name = Notification.Name("ContinuumTests.notificationInvalidation")
+    @Test("An immediate read after a key change clears cached and indexed values", arguments: BucketForm.allCases)
+    func invalidationKey(form: BucketForm) async throws {
+        let session = TestSession()
         let labels = Bucket(
             Labels.self,
-            local: .inMemory(initialValue: .available([Label(id: 1, text: "one")])) {
-                NotificationCenter.default.notifications(named: name)
-            }
+            invalidationKey: { session.generation },
+            local: .inMemory(initialValue: .available([])),
+            mutations: ItemEdits()
         ).tested(as: form)
-        await labels.load()
-
-        for _ in 0..<100 where labels.isLoaded {
-            NotificationCenter.default.post(name: name, object: nil)
-            try await Task.sleep(for: .milliseconds(10))
-        }
-
+        try await labels.put(Label(id: 1, text: "one"))
+        #expect(labels[1].isAvailable)
+        session.generation += 1
+        #expect(labels[1] == .unavailable)
         #expect(!labels.isLoaded)
         await labels.load()
         #expect(labels.value == .unavailable)

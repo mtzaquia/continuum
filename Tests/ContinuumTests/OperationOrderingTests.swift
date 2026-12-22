@@ -716,9 +716,9 @@ struct OperationOrderingTests {
         try await bucket.reset()
         await load.value
         #expect(bucket.value == .unavailable)
+        await #expect(throws: CancellationError.self) { try await pending.value }
         await endpoint.finish(())
         _ = try await running.value
-        await #expect(throws: CancellationError.self) { try await pending.value }
     }
 
     @Test("Cancellation rolls back memory and disk", arguments: BucketForm.allCases)

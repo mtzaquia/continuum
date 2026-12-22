@@ -76,19 +76,18 @@ public final class MappedBucket<Original: Sendable, Operations: Sendable, Loadin
     }
 
     /// The transformed snapshot, computed on first read after the bucket publishes a value.
-    /// An unavailable bucket skips the transform.
+    /// The original bucket checks its invalidation key before a cached result
+    /// can be reused. An unavailable bucket skips the transform.
     public var value: Availability<Value> {
-        let version = bucket.snapshotVersion
-        if let cached, cached.version == version {
-            // Callers must observe the bucket even on cache hits.
-            _ = bucket.value
-            return cached.value
-        }
-        // Release unused results after a change, even if nobody reads again.
-        // A new tracking pass supersedes any pending eviction.
-        let snapshot = observation.track { bucket.value } onChange: { [weak self] in
+        // A read can clear the bucket, so validate before comparing versions.
+        let snapshot = bucket.value
+        if let cached, cached.version == bucket.snapshotVersion { return cached.value }
+        observation.track {
+            bucket.trackPublication(includingError: false)
+        } onChange: { [weak self] in
             self?.cached = nil
         }
+        let version = bucket.snapshotVersion
         let result = snapshot.map(transform)
         cached = (version, result)
         return result
@@ -105,10 +104,11 @@ public final class MappedBucket<Original: Sendable, Operations: Sendable, Loadin
 
     /// Observes mapped values and load errors without starting a load.
     public nonisolated func makeAsyncIterator() -> AsyncStream<Update<Value>>.Iterator {
-        subscribers.makeIterator(for: self, observing: true)
+        subscribers.makeIterator(for: self) { $0.bucket.trackPublication(includingError: true) }
     }
 
     var inputRevision: InputRevision { bucket.inputRevision }
+    var invalidationKeys: [InvalidationKey] { bucket.invalidationKeys }
 
     func load(in context: SourceLoadContext) async {
         // Use the original identity so sibling inputs share a single load.

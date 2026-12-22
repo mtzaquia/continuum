@@ -1,6 +1,6 @@
 # Manage source and observation lifetime
 
-Retain buckets in a repository or feature owner. A `Partitioned` container keeps each selected bucket until the container is released. A separately retained bucket can outlive that container. Reset clears a bucket's data while keeping its identity and invalidation subscriptions.
+Retain buckets in a repository or feature owner. A `Partitioned` container keeps each selected bucket until the container is released. A separately retained bucket can outlive that container. Reset preserves the bucket’s identity and [key observation](invalidation.md#choose-an-invalidation-key). The bucket retains its key closure. Capture a session object directly if capturing its owner would create a cycle.
 
 A saved [mutation](remote-mutations.md#bind-the-operations-to-a-bucket) such as `let create = posts.create` retains its bucket. Each invocation uses the current queue, including after a reset. Avoid capturing the bucket or its owner strongly in a mutation closure that the bucket stores.
 
@@ -11,6 +11,8 @@ A [mapped bucket](mapping.md) retains its original bucket, transform and most re
 ## Own iterators deliberately
 
 Buckets, compositions and mapped buckets use Swift's `AsyncStream` iterator. Each iterator retains its source and owns an independent subscription. Cancel the consuming task or release the iterator to end it. Iteration uses unbounded buffering, so a slow consumer can retain every result already emitted. Swift Observation can coalesce changes before emission.
+
+An [invalidation key](invalidation.md) protects fresh reads. A clearing update follows any older results already buffered. If a session change makes those results unsafe to display, cancel the old consumer and create a new iterator for the new session.
 
 A new iterator receives the current value or error, if present. An idle source stays silent. After a prior outcome, an active iterator receives a [reset](invalidation.md#understand-observable-resets) before a replacement even if Observation coalesces the changes.
 

@@ -45,13 +45,13 @@ The completion refers to the mutation. The persistence error explains why the ne
 
 - **Loads and pages.** Filter by `load`, `pagination` and `operation`. Joined requests identify the active operation. Supersession identifies its replacement. A caller can stop waiting while the shared work continues. Calling `loadNext()` too early reports a missing initial load.
 - **Freshness.** The `lifecycle` event shows storage and `staleAfter` in seconds, or `unlimited`. A load can report `freshness=stale reason=explicit` after `markStale()`, a successful remote mutation or a failed confirmation write. [Freshness rules](loading.md#mark-a-bucket-stale)
-- **Edits and resets.** Check `mutation`, `persistence` and `invalidation`. Trace shows skipped edits, acknowledgments, confirmations, rollbacks and refreshes. Stored mutation properties use their Swift names when available. The fallback is `mutate`.
+- **Edits and resets.** Check `mutation`, `persistence` and `invalidation`. At `.normal`, `invalidation key changed` records detection. Follow the same operation ID to see whether cleanup completed or failed. A [key-triggered reset failure](invalidation.md#what-happens-during-reset) leaves `bucket.error` empty. Trace shows skipped edits, acknowledgments, confirmations, rollbacks and refreshes. Stored mutation properties use their Swift names when available. The fallback is `mutate`.
 - **Derived values.** A `composition` load shares its operation ID with the work it starts. Check `available` and `errors` together. A transform failure includes its error type. Each `relationship` lookup gets a generated attempt ID. A retry gets a new ID and `retry=true`. Observation can trigger new work outside an explicit load.
 
 ## Know what is logged
 
 Optional diagnostics use `Logger.debug` and compile out of Release. They include bucket names, generated identifiers, counts, policies and error types. Use stable labels such as `name: "posts"`. Keep personal data out of bucket names.
 
-Always-on errors omit bucket names. In Debug they include generated identifiers for correlation. In Release they report only the failed write and error type. Neither path logs snapshot contents, mutation arguments or results, partition keys, related IDs, cursors or free-form error descriptions.
+Always-on errors omit bucket names. In Debug they include generated identifiers for correlation. In Release they report only the failed write and error type. Neither path logs snapshot contents, mutation arguments or results, partition or invalidation keys, related IDs, cursors or free-form error descriptions.
 
 [Persistence](persistence.md) · [Operation ordering](operation-ordering.md) · [Composition](composition.md)

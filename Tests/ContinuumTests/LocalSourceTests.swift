@@ -270,12 +270,12 @@ struct LocalSourceTests {
         nonisolated struct Feed: Equatable, Sendable {
             var posts: [Int]
         }
-        let (events, signal) = AsyncStream<Void>.makeStream()
-        defer { signal.finish() }
+        let session = TestSession()
         let seed = Feed(posts: [0])
         let feed = Bucket(
             Feed.self,
-            local: .inMemory(initialValue: .available(seed), appending: \.posts, invalidationSignal: { events }),
+            invalidationKey: { session.generation },
+            local: .inMemory(initialValue: .available(seed), appending: \.posts),
             remote: .initial(staleAfter: .seconds(60)) {
                 Page(value: Feed(posts: [1]), next: 2)
             } next: { cursor in
@@ -290,22 +290,22 @@ struct LocalSourceTests {
         await feed.load()
         var updates = feed.makeAsyncIterator()
         #expect(await updates.next()?.value == .available(Feed(posts: [1, 2])))
-        signal.yield(())
+        session.generation += 1
         #expect(await updates.next()?.value == .unavailable)
         #expect(!feed.pagination.hasNextPage)
     }
 
-    @Test("A signal clears a committing page immediately and holds new loads through storage reset",
+    @Test("A key change clears a committing page immediately and holds new loads through storage reset",
           arguments: BucketForm.allCases, [LoadPolicy.automatic, .local, .remote])
-    func signalDuringPageCommit(form: BucketForm, policy: LoadPolicy) async throws {
-        let (events, signal) = AsyncStream<Void>.makeStream()
-        defer { signal.finish() }
+    func keyChangeDuringPageCommit(form: BucketForm, policy: LoadPolicy) async throws {
+        let session = TestSession()
         let pageWrite = OperationGate<Void>()
         let resetWrite = OperationGate<Void>()
         let store = Store<[Int]>(nil)
         let bucket = Bucket(
             [Int].self,
-            local: .read(invalidationSignal: { events }) {
+            invalidationKey: { session.generation },
+            local: .read {
                 #expect(await resetWrite.isFinished)
                 return Availability(fixture: await store.value)
             } write: { request in
@@ -346,7 +346,7 @@ struct LocalSourceTests {
             await bucket.load(using: .local)
         }
         for await _ in queued {}
-        signal.yield(())
+        session.generation += 1
         #expect(await updates.next()?.value == .unavailable)
         #expect(bucket.value == .unavailable)
         #expect(!bucket.pagination.hasNextPage)
@@ -371,20 +371,18 @@ struct LocalSourceTests {
         #expect(await updates.next()?.value == .available(expected))
     }
 
-    @Test("A signal cancels a read even when a reserved write is waiting for it",
+    @Test("A key change cancels a read even when a reserved write is waiting for it",
           arguments: BucketForm.allCases)
-    func signalDuringReadBeforeCommit(form: BucketForm) async {
-        let (events, signal) = AsyncStream<Void>.makeStream()
+    func keyChangeDuringReadBeforeCommit(form: BucketForm) async {
+        let session = TestSession()
         let (blocked, release) = AsyncStream<Void>.makeStream()
-        defer {
-            signal.finish()
-            release.finish()
-        }
+        defer { release.finish() }
         let (reading, started) = AsyncStream<Void>.makeStream()
         let reset = OperationGate<Void>()
         let base = Bucket(
             Int.self,
-            local: .read(invalidationSignal: { events }) {
+            invalidationKey: { session.generation },
+            local: .read {
                 started.finish()
                 for await _ in blocked {}
                 #expect(Task.isCancelled)
@@ -401,7 +399,7 @@ struct LocalSourceTests {
         for await _ in reading {}
         let remote = Task { await bucket.load(using: .remote) }
         while !base.isCommitting { await Task.yield() }
-        signal.yield(())
+        session.generation += 1
         await reset.started()
         await local.value
         await remote.value
@@ -411,16 +409,16 @@ struct LocalSourceTests {
         await reset.finish(())
     }
 
-    @Test("Custom storage receives another reset event after a failed reset", arguments: BucketForm.allCases)
+    @Test("Custom storage receives another key change after a failed reset", arguments: BucketForm.allCases)
     func invalidateCustomStore(form: BucketForm) async {
-        let (events, signal) = AsyncStream<Void>.makeStream()
-        defer { signal.finish() }
+        let session = TestSession()
         let firstReset = OperationGate<Void>()
         let secondReset = OperationGate<Void>()
         let reload = OperationGate<Void>()
         let bucket = Bucket(
             Int.self,
-            local: .read(invalidationSignal: { events }) {
+            invalidationKey: { session.generation },
+            local: .read {
                 if await firstReset.isFinished { await reload.wait() }
                 return .available(7)
             } write: { request in
@@ -440,7 +438,7 @@ struct LocalSourceTests {
         var updates = bucket.makeAsyncIterator()
         #expect(await updates.next()?.value == .available(7))
 
-        signal.yield(())
+        session.generation += 1
         await firstReset.started()
         #expect(await updates.next()?.value == .unavailable)
         let queued = Task { await bucket.load(using: .local) }
@@ -452,7 +450,7 @@ struct LocalSourceTests {
         await queued.value
         #expect(await updates.next()?.value == .available(7))
 
-        signal.yield(())
+        session.generation += 1
         await secondReset.started()
         #expect(await updates.next()?.value == .unavailable)
         await secondReset.finish(())
@@ -460,12 +458,12 @@ struct LocalSourceTests {
 
     @Test("Invalidating a custom page store clears its rows and the remote cursor", arguments: BucketForm.allCases)
     func invalidateCustomPageStore(form: BucketForm) async throws {
-        let (events, signal) = AsyncStream<Void>.makeStream()
-        defer { signal.finish() }
+        let session = TestSession()
         let store = Store<[Int]>(nil)
         let bucket = Bucket(
             [Int].self,
-            local: .read(invalidationSignal: { events }) {
+            invalidationKey: { session.generation },
+            local: .read {
                 Availability(fixture: await store.value)
             } write: { request in
                 let rows: [Int]?
@@ -488,7 +486,7 @@ struct LocalSourceTests {
         #expect(await updates.next()?.value == .available([1, 2]))
         #expect(bucket.pagination.hasNextPage)
 
-        signal.yield(())
+        session.generation += 1
         #expect(await updates.next()?.value == .unavailable)
         #expect(!bucket.pagination.hasNextPage)
         await bucket.load(using: .local)
@@ -499,25 +497,24 @@ struct LocalSourceTests {
         #expect(bucket.pagination.hasNextPage)
     }
 
-    @Test("An in-memory signal clears the paginated snapshot and its cursor", arguments: BucketForm.allCases)
+    @Test("A key change clears the paginated snapshot and its cursor", arguments: BucketForm.allCases)
     func invalidatePagination(form: BucketForm) async throws {
-        let (events, signal) = AsyncStream<Void>.makeStream()
+        let session = TestSession()
         let bucket = Bucket(
-            local: .inMemory(invalidationSignal: { events }),
+            invalidationKey: { session.generation },
             remote: .initial { Page(value: [1], next: 2) } next: { Page(value: [$0], next: nil) }
         ).tested(as: form)
         await bucket.load()
         var updates = bucket.makeAsyncIterator()
         #expect(await updates.next()?.value == .available([1]))
         #expect(bucket.pagination.hasNextPage)
-        signal.yield(())
+        session.generation += 1
         #expect(await updates.next()?.value == .unavailable)
         #expect(!bucket.pagination.hasNextPage)
         await #expect(throws: ContinuumError.self) { try await bucket.loadNext() }
         await bucket.load()
         #expect(bucket.value == .available([1]))
         #expect(bucket.pagination.hasNextPage)
-        signal.finish()
     }
 
     @Test("Optimistic, acknowledged and confirmed edits use the stored value", arguments: BucketForm.allCases)
@@ -783,15 +780,16 @@ struct LocalSourceTests {
         #expect(buckets["second"].value == .available(1))
     }
 
-    @Test("An in-memory signal clears the snapshot and fences an active remote fetch",
+    @Test("A key change clears the snapshot and fences an active remote fetch",
           arguments: BucketForm.allCases)
     func invalidateInMemory(form: BucketForm) async {
-        let (events, signal) = AsyncStream<Void>.makeStream()
+        let session = TestSession()
         let (started, request) = AsyncStream<Void>.makeStream()
         let (response, deliver) = AsyncStream<Int>.makeStream()
         let bucket = Bucket(
             Int.self,
-            local: .inMemory(initialValue: .available(1), invalidationSignal: { events }),
+            invalidationKey: { session.generation },
+            local: .inMemory(initialValue: .available(1)),
             remote: .snapshot {
                 request.yield(())
                 request.finish()
@@ -806,7 +804,7 @@ struct LocalSourceTests {
         }
         let refresh = Task { await bucket.load(using: .remote) }
         for await _ in started {}
-        signal.yield(())
+        session.generation += 1
         if let update = await updates.next(), case .unavailable = update.value, update.error == nil {} else { Issue.record("Expected an observable reset") }
         deliver.yield(2)
         deliver.finish()
@@ -814,7 +812,6 @@ struct LocalSourceTests {
         await bucket.load(using: .local)
         #expect(bucket.value == .unavailable)
         #expect(bucket.error == nil)
-        signal.finish()
     }
 
     @Test("A typed update waits for a published snapshot", arguments: BucketForm.allCases)

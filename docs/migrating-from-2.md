@@ -87,10 +87,12 @@ An empty list and an available optional `nil` are loaded values. Only `.unavaila
 
 ## Adapt storage and invalidation
 
+The signal API below applies to beta.9. For the unreleased checkout, [use a bucket key](invalidation.md#choose-an-invalidation-key).
+
 Combine ordered local reads into one `local: .read { … } write: { … }` source. Put fallback decisions inside the read closure. Return `.unavailable` on a miss and `.available(snapshot)` on a hit. Replace `persist:` with an atomic write that returns the complete committed result. A thrown write must leave storage unchanged.
 
 - Handle `.replace(.unavailable)` as removal. For `.reset`, choose whether to retain or delete rows and return `.unavailable` either way.
-- Move the builder’s `InvalidationSignal { … }` factory to [`invalidationSignal:`](invalidation.md#observe-application-events) on the local source. Use `.inMemory`, `.read` or local `.initial`. For a session handoff that must wait for completion, call `try await bucket.reset()`.
+- Move the builder’s `InvalidationSignal { … }` factory to [`invalidationSignal:`](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.9/docs/invalidation.md#observe-application-events) on the local source. Use `.inMemory`, `.read` or local `.initial`. For a session handoff that must wait for completion, call `try await bucket.reset()`.
 - If the server supplies pages, also handle `.initialPage` and `.nextPage`. The store merges incoming pages and returns the full collection. See [storage requests](persistence.md#return-the-stored-snapshot).
 
 ## Update pagination and relationships

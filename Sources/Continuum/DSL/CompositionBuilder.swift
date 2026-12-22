@@ -26,6 +26,7 @@ public struct Input<Value: Sendable> {
     typealias State = (value: Availability<Value>, revision: InputRevision, errors: [any Error])
     let read: @MainActor () -> State
     let loadSource: SourceLoad?
+    let invalidationKeys: [InvalidationKey]
 
     /// Observes a bucket, composition or other loadable source.
     ///
@@ -36,9 +37,12 @@ public struct Input<Value: Sendable> {
     public init(_ source: any Source<Value>, loads: Bool = true) {
         let builtIn = source as? any CompositionSource
         let child = source as? Composition<Value>
+        invalidationKeys = builtIn?.invalidationKeys ?? []
         read = {
+            // Reading a keyed child can synchronously replace its errors.
+            let value = source.value
             let errors = child?.underlyingErrors ?? source.error.map { [$0] } ?? []
-            return (source.value, builtIn?.inputRevision ?? .init(), errors)
+            return (value, builtIn?.inputRevision ?? .init(), errors)
         }
         loadSource = loads ? SourceLoad(source) { context in
             if let builtIn { await builtIn.load(in: context) }
@@ -63,6 +67,7 @@ public struct Input<Value: Sendable> {
             let result = update()
             return (result.value, .init(), result.error.map { [$0] } ?? [])
         }
+        invalidationKeys = []
         loadSource = load.map { perform in SourceLoad(id) { await perform($0.policy) } }
     }
 
@@ -71,7 +76,12 @@ public struct Input<Value: Sendable> {
         self.init(read: { (.available(read()), .init(), []) })
     }
 
-    init(read: @escaping @MainActor () -> State, loadSource: SourceLoad? = nil) {
+    init(
+        read: @escaping @MainActor () -> State,
+        loadSource: SourceLoad? = nil,
+        invalidationKeys: [InvalidationKey] = []
+    ) {
+        self.invalidationKeys = invalidationKeys
         self.read = read
         self.loadSource = loadSource
     }
@@ -97,7 +107,7 @@ public struct Input<Value: Sendable> {
             case .unavailable: nil
             }
             return (.available(value), .init(), state.errors)
-        }, loadSource: loadSource)
+        }, loadSource: loadSource, invalidationKeys: invalidationKeys)
     }
 }
 

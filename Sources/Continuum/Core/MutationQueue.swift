@@ -26,6 +26,8 @@
 final class MutationQueue<Checkpoint> {
     // Only the operation at the head can own a rollback point.
     var rollback: Checkpoint?
+    private var revoked = false
+    private var running: OperationCompletion?
     private var tail: OperationCompletion?
     private(set) var idle: OperationCompletion?
 
@@ -33,36 +35,37 @@ final class MutationQueue<Checkpoint> {
         self.rollback = rollback
     }
 
-    // Wake loads waiting on the old queue so they can check ownership
-    // without waiting for a running endpoint to return.
+    // Release loads and queued edits without waiting for an endpoint.
+    // The running operation still owns its rollback point until it returns.
     func revoke() {
+        revoked = true
+        running?.finish()
         idle?.finish()
     }
 
-    func run<Value: Sendable>(
-        _ kind: BucketMutationKind,
-        operation: @escaping @MainActor () async throws -> Value
-    ) async throws -> Value {
+    // Reserve the slot synchronously, including when a key change is
+    // detected inside a synchronous snapshot getter.
+    func enqueue<Value: Sendable>(
+        _ operation: @escaping @MainActor () async throws -> Value
+    ) -> Task<Value, any Error> {
         if tail == nil { idle = OperationCompletion() }
         let predecessor = tail
         let completion = OperationCompletion()
         tail = completion
-        let task = Task { @MainActor in
-            defer { finish(completion) }
+        return Task { @MainActor in
             await predecessor?.waitUntilFinished()
-            // A cancelled reset may still need to undo an optimistic write.
-            if kind != .resetLocal { try Task.checkCancellation() }
+            guard !revoked else {
+                completion.finish()
+                throw CancellationError()
+            }
+            running = completion
+            defer { finish(completion) }
             return try await operation()
-        }
-
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
         }
     }
 
     private func finish(_ completion: OperationCompletion) {
+        running = nil
         rollback = nil
         if tail === completion {
             tail = nil

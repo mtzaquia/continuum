@@ -256,8 +256,7 @@ nonisolated enum ContinuumLogEvent {
         count: Int,
         hasNextPage: Bool
     )
-    case invalidationReceived(BucketLogIdentity)
-    case invalidationStreamFailed(BucketLogIdentity, error: any Error)
+    case invalidationKeyChanged(BucketLogIdentity)
 
     var minimumLevel: Continuum.DebugLogLevel {
         switch self {
@@ -297,8 +296,7 @@ nonisolated enum ContinuumLogEvent {
              .paginationJoined,
              .paginationExhausted,
              .paginationCompleted,
-             .invalidationReceived,
-             .invalidationStreamFailed:
+             .invalidationKeyChanged:
             .normal
         }
     }
@@ -339,8 +337,7 @@ nonisolated enum ContinuumLogEvent {
              .paginationExhausted,
              .paginationCompleted:
             "pagination"
-        case .invalidationReceived,
-             .invalidationStreamFailed:
+        case .invalidationKeyChanged:
             "invalidation"
         }
     }
@@ -367,7 +364,7 @@ nonisolated enum ContinuumLogEvent {
              .remoteMutationStarted,
              .persistenceStarted,
              .paginationRequested,
-             .invalidationReceived:
+             .invalidationKeyChanged:
             "⇢"
         case .loadReturnedMemory,
              .localSourceHit,
@@ -388,8 +385,7 @@ nonisolated enum ContinuumLogEvent {
             "↻"
         case .operationCancelled:
             "•"
-        case .operationFailed,
-             .invalidationStreamFailed:
+        case .operationFailed:
             "✗"
         }
     }
@@ -546,13 +542,8 @@ nonisolated enum ContinuumLogEvent {
             loaded next page \(bucket.rendered) count=\(count) \
             next-page=\(hasNextPage)
             """
-        case .invalidationReceived(let bucket):
-            "received invalidation \(bucket.rendered)"
-        case .invalidationStreamFailed(let bucket, let error):
-            """
-            invalidation stream failed \(bucket.rendered) \
-            error=\(continuumErrorName(error))
-            """
+        case .invalidationKeyChanged(let bucket):
+            "invalidation key changed \(bucket.rendered)"
         }
     }
 }

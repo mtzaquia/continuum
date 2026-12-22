@@ -85,6 +85,8 @@ Continuum uses `@Sendable @concurrent` for the following callbacks. Their synchr
 | Mutation `.remote` and the `remote:` part of `.update` | Call an endpoint and prepare its response. |
 | [`Input.resolving`](composition.md#resolve-related-entries) | Look up a related value for each distinct ID. |
 
+The [invalidation key](invalidation.md#choose-an-invalidation-key) is a synchronous main-actor read. Keep network calls and database queries in the source callbacks.
+
 Capture a sendable client or an actor. If a dependency lives on the main actor, use `await` to call it. If a wrapper forwards a callback, preserve its isolation in the parameter type.
 
 ```swift
@@ -227,6 +229,8 @@ To fetch a missing author for a post, use a [relationship resolver](composition.
 | `isLoading` | Track full snapshot loading, including refreshes. |
 | `error` | Observe snapshot load failures, including a failed write of a fetched snapshot. |
 | `pagination` | Read `isLoadingNextPage` for progress and `hasNextPage` for cursor availability. |
+
+Every property in the table and indexed reads check the bucket’s [invalidation key](invalidation.md). A reset immediately clears the loading flags. Use `try await bucket.reset()` when you need to wait for storage cleanup. The flags only describe current loads.
 
 Use `try bucket[id].get()` when the caller requires an available entry. `get()` returns the payload as-is, so `.available(nil)` returns `nil` and `.unavailable` throws `AvailabilityError.unavailable`. Read `bucket.error` for the bucket's load failure.
 

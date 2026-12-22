@@ -39,7 +39,7 @@ await messages.load(using: .local)   // Starts again at the first page
 
 Reset and invalidation discard the rows and cursor in memory. The database stays intact. Typed edits also affect only the loaded snapshot. Write to the database separately and call `await messages.load(using: .local)` to read the new first page. A local feed accepts a [local mutation set](remote-mutations.md#declare-the-operations) only.
 
-Use `local: .initial(appending: \.posts)` for a nested collection. To discard the loaded pages on an event, pass [`invalidationSignal:`](invalidation.md#observe-application-events) to `.initial`. A local query owns the cursor, so its bucket accepts no `remote:` argument. When the server owns the cursor and the database caches its pages, use a [paginated store](#store-pages-yourself) instead.
+Use `local: .initial(appending: \.posts)` for a nested collection. To discard the loaded pages when the session changes, pass [`invalidationKey: { session.generation }`](invalidation.md#choose-an-invalidation-key) to `Bucket` before `local:`. A local query owns the cursor, so its bucket accepts no `remote:` argument. When the server owns the cursor and the database caches its pages, use a [paginated store](#store-pages-yourself) instead.
 
 ## Append pages to a list
 
@@ -105,7 +105,7 @@ Nested arrays and identified arrays follow the same rules as top-level collectio
 
 A custom store receives one `PaginatedLocalWrite` at a time. Both page cases carry the raw page payload. Return the complete snapshot that a subsequent read would produce. For example, a database can upsert each new page and return the resulting rows in display order.
 
-To clear the loaded feed on a session change, use [`.read(invalidationSignal: sessionChanges) { … } write: { … }`](invalidation.md#observe-application-events) on the local store. The remote still supplies the first and subsequent pages. Each event clears the cursor and requests `.reset` from the store.
+Set [`invalidationKey:`](invalidation.md#choose-an-invalidation-key) on the bucket to clear the feed and cursor on a session change. The bucket requests `.reset` from the local store. Call `load(using: .remote)` when you want a new first page.
 
 ```swift
 let local = PaginatedLocalSource<IdentifiedArrayOf<Post>>.read {

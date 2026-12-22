@@ -32,6 +32,9 @@
 /// them across suspension points.
 /// Make each write atomic. If it throws, including on cancellation, the
 /// stored snapshot must be unchanged. After committing, return the result.
+///
+/// Configure `invalidationKey:` on the owning ``Bucket``. The store receives
+/// `.reset` for both key changes and explicit resets and can retain rows.
 public struct LocalSource<Snapshot: Sendable>: Sendable {
     struct Access: Sendable {
         let read: @Sendable @concurrent () async throws -> Availability<Snapshot>
@@ -41,22 +44,18 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
     let access: Access?
     let appendPage: (@Sendable (Snapshot, Snapshot) -> Snapshot)?
     let initialValue: Availability<Snapshot>
-    let invalidationSignal: InvalidationSignal?
 
-    fileprivate init(access: Access, invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)?) {
+    fileprivate init(access: Access) {
         self.access = access
         initialValue = .unavailable
-        self.invalidationSignal = invalidationSignal.map(InvalidationSignal.init)
         appendPage = nil
     }
 
     fileprivate init(
         initialValue: Availability<Snapshot>,
-        invalidationSignal: InvalidationSignal?,
         appendPage: (@Sendable (Snapshot, Snapshot) -> Snapshot)? = nil
     ) {
         self.initialValue = initialValue
-        self.invalidationSignal = invalidationSignal
         self.appendPage = appendPage
         access = nil
     }
@@ -71,15 +70,10 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
     /// saves the input unchanged, return the input after the write succeeds.
     ///
     /// - Parameters:
-    ///   - invalidationSignal: Creates a sequence for each bucket's lifetime.
-    ///     When the bucket handles an event on the main actor, it cancels
-    ///     loads and clears memory before sending `.reset` to the store.
-    ///     A failed reset leaves memory empty. The next load can read retained data.
     ///   - operation: Reads the currently stored snapshot.
     ///   - write: Return the stored snapshot with the requested availability.
     ///     For `.reset`, choose whether to discard stored data and return `.unavailable`.
     public static func read(
-        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil,
         _ operation: @escaping @Sendable @concurrent () async throws -> Availability<Snapshot>,
         write: @escaping @Sendable @concurrent (LocalWrite<Snapshot>) async throws -> Availability<Snapshot>
     ) -> Self {
@@ -90,22 +84,18 @@ public struct LocalSource<Snapshot: Sendable>: Sendable {
             case .initialPage, .nextPage: preconditionFailure("A snapshot store cannot receive pages.")
             }
         }
-        return Self(access: access, invalidationSignal: invalidationSignal)
+        return Self(access: access)
     }
 
     /// Uses each bucket’s published snapshot as its local store.
     ///
     /// Reset clears the value without reapplying the seed.
     ///
-    /// - Parameters:
-    ///   - initialValue: The snapshot to publish at construction.
-    ///   - invalidationSignal: Creates a sequence for each bucket's lifetime.
-    ///     Each event resets the bucket.
+    /// - Parameter initialValue: The snapshot to publish at construction.
     public static func inMemory(
-        initialValue: Availability<Snapshot> = .unavailable,
-        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil
+        initialValue: Availability<Snapshot> = .unavailable
     ) -> Self {
-        Self(initialValue: initialValue, invalidationSignal: invalidationSignal.map(InvalidationSignal.init))
+        Self(initialValue: initialValue)
     }
 }
 
@@ -145,6 +135,7 @@ nonisolated public enum PaginatedLocalWrite<Snapshot: Sendable>: Sendable {
 ///
 /// Use `.read { … } write: { … }` for custom storage. In memory, the initial
 /// page replaces the snapshot. Later pages append to the selected collection.
+/// The owning ``Bucket`` checks its invalidation key for all pages.
 public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
     let base: LocalSource<Snapshot>
 
@@ -153,47 +144,39 @@ public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
     /// Both callbacks run off the main actor, one at a time per bucket.
     ///
     /// - Parameters:
-    ///   - invalidationSignal: Creates a sequence for each bucket's lifetime.
-    ///     When the bucket handles an event on the main actor, it cancels loads
-    ///     and clears the snapshot and cursor before sending `.reset` to the store.
-    ///     A failed reset leaves memory empty. The next load can read retained data.
     ///   - operation: Reads the complete stored snapshot.
     ///   - write: Applies a write and returns the complete committed snapshot.
     ///     Pages must return an available snapshot. Replacements preserve availability.
     ///     Return `.unavailable` for `.reset` even if the store keeps its data.
     ///     A thrown error must leave storage unchanged.
     public static func read(
-        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil,
         _ operation: @escaping @Sendable @concurrent () async throws -> Availability<Snapshot>,
         write: @escaping @Sendable @concurrent (PaginatedLocalWrite<Snapshot>) async throws -> Availability<Snapshot>
     ) -> Self {
         let access = LocalSource<Snapshot>.Access(read: operation, write: write)
-        return Self(base: LocalSource(access: access, invalidationSignal: invalidationSignal))
+        return Self(base: LocalSource(access: access))
     }
 
     /// Appends all elements, including duplicates.
     public static func inMemory<Element>(
-        initialValue: Availability<Snapshot> = .unavailable,
-        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil
+        initialValue: Availability<Snapshot> = .unavailable
     ) -> Self where Snapshot == [Element] {
-        inMemory(initialValue: initialValue, appending: \.self, invalidationSignal: invalidationSignal)
+        inMemory(initialValue: initialValue, appending: \.self)
     }
 
     /// Appends new IDs and updates existing IDs in place.
     public static func inMemory<ID: SendableMetatype, Item>(
-        initialValue: Availability<Snapshot> = .unavailable,
-        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil
+        initialValue: Availability<Snapshot> = .unavailable
     ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
-        inMemory(initialValue: initialValue, appending: \.self, invalidationSignal: invalidationSignal)
+        inMemory(initialValue: initialValue, appending: \.self)
     }
 
     /// Appends all elements of a nested array and preserves its sibling fields.
     public static func inMemory<Element: Sendable>(
         initialValue: Availability<Snapshot> = .unavailable,
-        appending collection: WritableKeyPath<Snapshot, [Element]> & Sendable,
-        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil
+        appending collection: WritableKeyPath<Snapshot, [Element]> & Sendable
     ) -> Self {
-        inMemory(initialValue, appending: collection, invalidationSignal: invalidationSignal) { items, page in
+        inMemory(initialValue, appending: collection) { items, page in
             items.append(contentsOf: page)
         }
     }
@@ -202,10 +185,9 @@ public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
     /// place. Fields outside the collection retain their current values.
     public static func inMemory<ID: SendableMetatype, Item>(
         initialValue: Availability<Snapshot> = .unavailable,
-        appending collection: WritableKeyPath<Snapshot, IdentifiedArray<ID, Item>> & Sendable,
-        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil
+        appending collection: WritableKeyPath<Snapshot, IdentifiedArray<ID, Item>> & Sendable
     ) -> Self {
-        inMemory(initialValue, appending: collection, invalidationSignal: invalidationSignal) { items, page in
+        inMemory(initialValue, appending: collection) { items, page in
             for item in page { items.updateOrAppend(item) }
         }
     }
@@ -213,11 +195,9 @@ public struct PaginatedLocalSource<Snapshot: Sendable>: Sendable {
     private static func inMemory<Items>(
         _ initialValue: Availability<Snapshot>,
         appending collection: WritableKeyPath<Snapshot, Items> & Sendable,
-        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)?,
         append: @escaping @Sendable (inout Items, Items) -> Void
     ) -> Self {
-        let signal = invalidationSignal.map(InvalidationSignal.init)
-        let local = LocalSource(initialValue: initialValue, invalidationSignal: signal) { current, page in
+        let local = LocalSource(initialValue: initialValue) { current, page in
             var result = current
             append(&result[keyPath: collection], page[keyPath: collection])
             return result
@@ -253,16 +233,14 @@ public struct LocalPageSource<Snapshot: Sendable>: Sendable {
     /// Appends all elements, including duplicates.
     ///
     /// - Parameters:
-    ///   - invalidationSignal: Each event discards the loaded pages and cursor.
     ///   - firstPage: Reads the first page on an initial load or explicit local reload.
     ///   - next: Reads a page using the last committed cursor.
     public static func initial<Cursor: Sendable, Element: Sendable>(
-        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil,
         _ firstPage: @escaping @Sendable @concurrent () async throws -> Page<Snapshot, Cursor>,
         next: @escaping @Sendable @concurrent (Cursor) async throws -> Page<Snapshot, Cursor>
     ) -> Self where Snapshot == [Element] {
         Self(
-            storage: .inMemory(invalidationSignal: invalidationSignal),
+            storage: .inMemory(),
             initial: firstPage,
             next: next
         )
@@ -271,16 +249,14 @@ public struct LocalPageSource<Snapshot: Sendable>: Sendable {
     /// Updates existing IDs and appends new IDs.
     ///
     /// - Parameters:
-    ///   - invalidationSignal: Each event discards the loaded pages and cursor.
     ///   - firstPage: Reads the first page on an initial load or explicit local reload.
     ///   - next: Reads a page using the last committed cursor.
     public static func initial<Cursor: Sendable, ID: SendableMetatype, Item>(
-        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil,
         _ firstPage: @escaping @Sendable @concurrent () async throws -> Page<Snapshot, Cursor>,
         next: @escaping @Sendable @concurrent (Cursor) async throws -> Page<Snapshot, Cursor>
     ) -> Self where Snapshot == IdentifiedArray<ID, Item> {
         Self(
-            storage: .inMemory(invalidationSignal: invalidationSignal),
+            storage: .inMemory(),
             initial: firstPage,
             next: next
         )
@@ -290,17 +266,15 @@ public struct LocalPageSource<Snapshot: Sendable>: Sendable {
     ///
     /// - Parameters:
     ///   - collection: The field to extend. Other fields retain their current values.
-    ///   - invalidationSignal: Each event discards the loaded pages and cursor.
     ///   - firstPage: Reads the first page on an initial load or explicit local reload.
     ///   - next: Reads a page using the last committed cursor.
     public static func initial<Cursor: Sendable, Element: Sendable>(
         appending collection: WritableKeyPath<Snapshot, [Element]> & Sendable,
-        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil,
         _ firstPage: @escaping @Sendable @concurrent () async throws -> Page<Snapshot, Cursor>,
         next: @escaping @Sendable @concurrent (Cursor) async throws -> Page<Snapshot, Cursor>
     ) -> Self {
         Self(
-            storage: .inMemory(appending: collection, invalidationSignal: invalidationSignal),
+            storage: .inMemory(appending: collection),
             initial: firstPage,
             next: next
         )
@@ -310,17 +284,15 @@ public struct LocalPageSource<Snapshot: Sendable>: Sendable {
     ///
     /// - Parameters:
     ///   - collection: The field to extend. Other fields retain their current values.
-    ///   - invalidationSignal: Each event discards the loaded pages and cursor.
     ///   - firstPage: Reads the first page on an initial load or explicit local reload.
     ///   - next: Reads a page using the last committed cursor.
     public static func initial<Cursor: Sendable, ID: SendableMetatype, Item>(
         appending collection: WritableKeyPath<Snapshot, IdentifiedArray<ID, Item>> & Sendable,
-        invalidationSignal: (@Sendable () -> any AsyncSequence & Sendable)? = nil,
         _ firstPage: @escaping @Sendable @concurrent () async throws -> Page<Snapshot, Cursor>,
         next: @escaping @Sendable @concurrent (Cursor) async throws -> Page<Snapshot, Cursor>
     ) -> Self {
         Self(
-            storage: .inMemory(appending: collection, invalidationSignal: invalidationSignal),
+            storage: .inMemory(appending: collection),
             initial: firstPage,
             next: next
         )

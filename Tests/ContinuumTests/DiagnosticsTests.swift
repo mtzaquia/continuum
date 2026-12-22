@@ -63,7 +63,7 @@ struct DiagnosticsTests {
                 count: 4,
                 hasNextPage: false
             ),
-            .invalidationReceived(identity),
+            .invalidationKeyChanged(identity),
             .localReadSkipped(identity),
             .localUnavailable(identity),
             .markedStale(identity),
@@ -71,7 +71,6 @@ struct DiagnosticsTests {
             .compositionFinished("A", cancelled: false, available: true, errors: 1),
             .transformFailed("A", error),
             .lookupFinished("A", error: error),
-            .invalidationStreamFailed(identity, error: error),
         ]
         let traceEvents: [ContinuumLogEvent] = [
             .bucketConfigured(

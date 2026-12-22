@@ -59,6 +59,8 @@ private struct InputStatus {
 /// Use `Input(composition)` as an input to another composition. Required
 /// reset transitions propagate even when observation coalesces a reset and its
 /// following result. Optional inputs consume that invalidation as `nil`.
+/// Reading ``value`` or ``error`` checks the invalidation keys of built-in
+/// source inputs before returning cached output, including through nested compositions.
 @MainActor
 @Observable
 public final class Composition<Output: Sendable>: AsyncSequence {
@@ -66,17 +68,28 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     public typealias Element = Update<Output>
 
     /// The current output, unavailable when a required input is missing or the transform fails.
-    public var value: Availability<Output> { current.value }
+    public var value: Availability<Output> {
+        if !checkpoint.isCurrent { recompute() }
+        access(keyPath: \.current)
+        return current.value
+    }
 
     /// The mapped input and transform errors, even when an output is available.
-    public var error: (any Error)? { current.error }
+    public var error: (any Error)? {
+        if !checkpoint.isCurrent { recompute() }
+        access(keyPath: \.current)
+        return current.error
+    }
 
     /// Whether any composition load is still waiting for its sources.
     public var isLoading: Bool { activeLoads > 0 }
 
-    private(set) var inputRevision = InputRevision()
-    private(set) var underlyingErrors: [any Error] = []
-    private var current = Element(value: .unavailable)
+    var invalidationKeys: [InvalidationKey] { checkpoint.keys }
+    @ObservationIgnored private var checkpoint: InvalidationCheckpoint
+    @ObservationIgnored private(set) var inputRevision = InputRevision()
+    @ObservationIgnored private(set) var underlyingErrors: [any Error] = []
+    @ObservationIgnored private var notifying = false
+    @ObservationIgnored private var current = Element(value: .unavailable)
     private var activeLoads = 0
     private let logID = ContinuumLogContext.makeIdentifier()
     @ObservationIgnored private let evaluate: @MainActor (Composition) -> Void
@@ -111,10 +124,15 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     ) {
         let inputs = inputs().inputs
         var sources: [SourceLoad] = []
+        var keys: [InvalidationKey] = []
         for input in repeat each inputs {
             if let source = input.loadSource { sources.append(source) }
+            for key in input.invalidationKeys where !keys.contains(where: { $0 === key }) {
+                keys.append(key)
+            }
         }
         loadSources = sources
+        checkpoint = InvalidationCheckpoint(keys)
 
         evaluate = { composition in
             let states = composition.observation.track {
@@ -123,6 +141,7 @@ public final class Composition<Output: Sendable>: AsyncSequence {
                 composition?.recompute()
             }
 
+            composition.checkpoint.record()
             var statuses: [InputStatus] = []
             var errors: [any Error] = []
             var ready = true
@@ -179,7 +198,7 @@ public final class Composition<Output: Sendable>: AsyncSequence {
                 group.addTask { await context.load(source) }
             }
         }
-        if !observation.change.isCurrent { recompute() }
+        if !observation.change.isCurrent || !checkpoint.isCurrent { recompute() }
         continuumDebug(.compositionFinished(
             logID, cancelled: Task.isCancelled, available: current.value.isAvailable, errors: underlyingErrors.count
         ))
@@ -203,6 +222,12 @@ public final class Composition<Output: Sendable>: AsyncSequence {
         underlyingErrors = errors
         current = update
         subscribers.publish(update, reset: inputRevision.reset)
+        // The checkpoint already reflects the new key. A synchronous
+        // observer must see its matching outcome, even on a nested read.
+        guard !notifying else { return }
+        notifying = true
+        withMutation(keyPath: \.current) {}
+        notifying = false
     }
 
     /// An independent subscription to composed outcomes.

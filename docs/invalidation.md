@@ -1,10 +1,77 @@
 # Invalidate a snapshot
 
-Use `try await bucket.reset()` to discard the loaded state while keeping the same bucket and subscriptions. Call `await bucket.load()` when you want data again.
+Use `invalidationKey:` when a change in app state makes a bucket’s data invalid. Call `try await bucket.reset()` when you need to wait for cleanup or handle a storage error. To keep the current value visible until a later refresh, [mark a remote-backed bucket stale](loading.md#mark-a-bucket-stale).
 
-If the current value should stay visible until a later refresh, [mark a remote-backed bucket stale](loading.md#mark-a-bucket-stale). Use reset when the current value must be discarded.
+The key API is [unreleased](../CHANGELOG.md#unreleased). For 3.0.0-beta.9, see the [event-based API](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.9/docs/invalidation.md).
 
-Every bucket supports `Resetting`. A session owner can take `any Resetting` without knowing the snapshot type. A test fixture can retain `any Source<Profile> & Resetting` and expose the same instance to a screen as `any Source<Profile>`. The screen can observe and load the profile while the fixture controls reset. A composition observes resets of its inputs.
+## Choose an invalidation key
+
+Pass a closure to `Bucket` after the optional `name:` and before `local:` or `remote:`. The first key establishes the starting state. A different key clears the bucket. It never starts a load or reapplies an in-memory seed.
+
+Advance a generation whenever a session ends, even if the same person signs in again. Here a profile name and the first page of messages are both available before the session ends.
+
+```swift
+import Continuum
+import Observation
+
+@MainActor @Observable
+final class Session {
+  var generation = 0
+}
+
+@MainActor
+func demonstrateSessionChange() async {
+  let session = Session()
+  let sessionKey = { @MainActor in session.generation }
+  let profile = Bucket(
+    String.self,
+    invalidationKey: sessionKey,
+    local: .inMemory(initialValue: .available("Alice"))
+  )
+  let messages = Bucket(
+    [String].self,
+    invalidationKey: sessionKey,
+    remote: .initial {
+      Page(value: ["Hello"], next: 2)
+    } next: { page in
+      Page(value: ["Page \(page)"], next: nil)
+    }
+  )
+
+  await messages.load()
+  assert(profile.isLoaded && messages.pagination.hasNextPage)
+
+  session.generation += 1
+  // Both reads check the new key in the same main-actor turn.
+  assert(!profile.isLoaded)
+  assert(!messages.isLoaded && !messages.pagination.hasNextPage)
+}
+```
+
+Each bucket tracks the shared closure independently. The same parameter works with custom stores, named mutations and [partitions](partitioning.md). A mapped bucket uses the original bucket’s key.
+
+- Return a stable `Equatable` value. Read a value property such as `session.accountID`. Returning a mutable session object can leave the old and new keys pointing at the same instance. An optional account ID works when only the current account matters. Equal values preserve the snapshot. A change of concrete key type counts as a change.
+- Use a generation or a stored session UUID if every session transition matters. If an ID changes from A to B and back to A between checks, the bucket can see A both times.
+- Keep the closure cheap, pure and independent of the bucket. It runs synchronously on the main actor and can run several times during one operation. Avoid generating a new UUID on each read.
+- Make every dependency observable for proactive checks while idle. Swift Observation schedules a main-actor check. A plain property can only be checked when the bucket or a derived source accesses it.
+
+The synchronous check sees the value the key returns **at that instant**. A `willSet` callback on the session itself can still see the previous generation. Once the assignment returns, reading the bucket checks the new generation without waiting for Observation. Changing the key does not cancel the caller’s task or retract values the caller already copied.
+
+When migrating from beta.9, remove `invalidationSignal:` from the local source. Read the underlying state in the bucket’s key closure. If the application only receives events, advance an observable generation in its event handler or call `reset()` directly. The bucket can only react once the application updates that state.
+
+## What happens during reset
+
+A detected key change and an explicit reset follow the same ordering. A load that first detects the change is new work. It waits for cleanup and then runs.
+
+1. The bucket clears the snapshot, error, freshness and cursor in the main-actor turn that detects the change. It cancels older reads and fetches and revokes queued mutations. A direct, mapped or indexed read now sees `.unavailable`. Superseded snapshot calls return normally and page calls throw `CancellationError`.
+2. A reserved write finishes without publishing its result. If an interrupted optimistic edit reached storage, the bucket attempts to undo it before sending `.reset` to the store. A running endpoint can still return its output, but its response cannot start a refresh or publish a confirmation.
+3. New loads and mutations wait for cleanup. They follow their normal policies even if cleanup failed. Cancellation is cooperative, so slow storage can delay the next operation. [Operation ordering](operation-ordering.md)
+
+A second reset supersedes the first. The newer reset takes over any pending rollback and waits for reserved writes. An explicit `reset()` always requests cleanup, even when the key is equal. Calling it after a key change has already started a reset can therefore request another write.
+
+A failed reset never restores the old publication or puts the reset failure in `bucket.error`. An explicit reset throws to the caller. A key change has no waiting caller. Use [Debug diagnostics](diagnostics.md) to inspect the failure. The same key does not retry automatically. A later key change or explicit reset can retry.
+
+Cancelling an explicit reset before it starts leaves the bucket untouched. Cancellation after clearing never restores the old publication or undoes a committed reset.
 
 ## Choose what survives a reset
 
@@ -12,74 +79,16 @@ Every bucket supports `Resetting`. A session owner can take `any Resetting` with
 | --- | --- |
 | In memory | Discard the snapshot. A construction seed is never reapplied. |
 | Local page query | Discard the loaded rows and cursor. The database is untouched. |
-| Custom `write:` closure | Handle `.reset` and return `.unavailable`. Retain the rows for the next read or delete them. |
+| Custom snapshot or page store | Handle `.reset` and return `.unavailable`. Retain the rows for the next read or delete them. |
 
-## What happens during reset
+**A key change does not guarantee deletion.** A load queued during reset can read retained rows as soon as cleanup ends. For example, if a profile store fails to delete Alice’s rows, a local or automatic load can read Alice’s profile again. [Write requests](persistence.md#return-the-stored-snapshot)
 
-These [unreleased changes](../CHANGELOG.md#unreleased) apply to this checkout. In 3.0.0-beta.9, reset waits for an active commit before clearing memory and can restore the previous publication on failure.
+For an account switch, [scope each storage address to the account](partitioning.md). Capture the account in the store and endpoint closures so a delayed write still targets the intended account. Stop submitting old-session work. A saved mutation such as `let save = profile.save` uses the queue in effect when called. If cleanup must succeed before a reused bucket can load again, keep new loads paused in the application and await `try await bucket.reset()`. Handle any failure before allowing those loads.
 
-1. When the bucket starts a reset on the main actor, it clears the value, error, freshness and cursor and cancels outstanding reads and fetches in the same turn. A direct or mapped read now sees `.unavailable`. Older requests lose permission to publish.
-2. Any reserved write finishes. If an interrupted optimistic edit reached storage, the bucket first attempts to undo that write so a store that retains rows can keep its committed data. The bucket then sends `.reset` to the store.
-3. New loads and mutations wait for cleanup to finish. They follow their normal policies even if cleanup failed. [Operation ordering](operation-ordering.md)
-
-An explicit `reset()` throws on failure. A signal-triggered reset has no caller to catch the error, and the subscription stays active for the next event. Neither path restores the old snapshot or puts the reset failure in `bucket.error`.
-
-For example, suppose a profile store fails to delete Alice’s rows. The bucket stays empty until another operation publishes a value. A `.local` load queued during reset can read Alice’s profile as soon as cleanup ends. An automatic load can read it too.
-
-A call cancelled before reset starts leaves the bucket untouched. Cancellation after clearing never restores the old publication or undoes a committed reset.
-
-Reset also revokes pending mutations. An endpoint that was already running can still succeed and return its output. Its response cannot start a refresh or publish a confirmation into the new session.
-
-A reset alone cannot guarantee deletion from a custom store. An explicit `.replace(.unavailable)` requests removal. [Write requests](persistence.md#return-the-stored-snapshot)
-
-## Observe application events
-
-Delivery is asynchronous. Posting a notification or yielding an event can return while the old value is still visible. Each bucket [clears its state](#what-happens-during-reset) when it handles the event on the main actor.
-
-For an account switch, [scope storage by account](partitioning.md) and stop submitting old-session work. If you reuse a bucket, call `try await bucket.reset()` and wait for success before allowing new loads. If it throws, handle the storage failure first.
-
-Pass a sendable event-sequence factory to the local source. Each bucket calls the factory once and handles one event at a time.
-
-| Local source | Where to pass the signal | Effect |
-| --- | --- | --- |
-| In-memory snapshot or feed | `.inMemory(invalidationSignal: sessionChanges)` | Clear the snapshot and any cursor. |
-| [Custom snapshot or page store](persistence.md) | `.read(invalidationSignal: sessionChanges) { … } write: { … }` | Clear the snapshot and any cursor, then send `.reset` to the store. |
-| [Local page query](pagination.md#read-pages-from-a-database) | `.initial(invalidationSignal: sessionChanges) { … } next: { … }` | Discard the loaded rows and cursor. The database stays intact. |
-
-For example, use the same event factory for a custom profile store and a local message query. Each subscription needs its own stream of events.
-
-```swift
-import Continuum
-import Foundation
-
-let sessionChanges = { @Sendable in
-  NotificationCenter.default.notifications(named: Notification.Name("accountDidChange"))
-}
-
-let profile = Bucket(
-  Profile.self,
-  local: .read(invalidationSignal: sessionChanges) {
-    try await store.read()
-  } write: { request in
-    try await store.write(request)
-  }
-)
-
-let messages = Bucket(
-  local: .initial(invalidationSignal: sessionChanges) {
-    try await database.messages(limit: 50)
-  } next: { cursor in
-    try await database.messages(before: cursor, limit: 50)
-  }
-)
-```
-
-When the server supplies pages with `remote: .initial { … } next: { … }`, pass the signal to the [local page store](pagination.md#store-pages-yourself). Its `write:` closure decides whether to keep or delete rows on `.reset`. Return `.unavailable` in either case.
-
-Sequence completion or an iteration error ends the subscription. To see reset and iteration failures in a Debug build, enable [diagnostics](diagnostics.md) with `Continuum.debug = .normal` or `.trace`.
-
-Use `load(using: .local)` to read updated local data on any bucket. A plain `load()` reuses a fresh publication.
+Every bucket supports `Resetting`. A session owner can take `any Resetting` without knowing the snapshot type. A screen can use the same instance as `any Source<Profile>` to observe and load the profile.
 
 ## Understand observable resets
 
-If an active iterator already received a value or error, it receives a clearing update before a replacement, even when Swift Observation coalesces the changes. The clearing update carries `.unavailable` and no error. Updates buffered before reset remain in an existing iterator. A new iterator starts from current state. Required inputs propagate resets through compositions. Optional inputs supply `nil` while unavailable. [Composition outcomes](composition.md#observe-outcomes-and-resets)
+An active iterator that already received an outcome receives a clearing update before a replacement, even when Swift Observation coalesces the changes. The update carries `.unavailable` and no error. Updates already buffered remain in the iterator. End the old subscription at an account boundary if those values must never reach the next screen. A new iterator starts from current state.
+
+[Compositions](composition.md#observe-outcomes-and-resets) check keys from built-in `Input(source)` dependencies before returning cached values or errors. Required inputs propagate resets. Optional inputs supply `nil` while unavailable.

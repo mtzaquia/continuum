@@ -18,7 +18,9 @@ The first subscript for a key runs the factory synchronously on the main actor. 
 
 Create a fresh bucket inside the factory for independent snapshots, errors, freshness, mutations and pagination. If you use custom persistence, include the partition key in the storage address. Resetting a bucket preserves its identity and active subscriptions. Each selected bucket can participate in a [composition](composition.md).
 
-Keys must be hashable. The container retains every selected object for its lifetime. For unbounded keys such as search text, scope the container to a session. [Resource lifetime](resource-lifetime.md)
+The partition key selects an instance. An [invalidation key](invalidation.md#choose-an-invalidation-key) clears the state of that instance. For example, put `invalidationKey: { session.generation }` on each bucket in the factory to invalidate previously selected accounts together. Each bucket observes the generation independently and runs its own cleanup. Selecting another account alone leaves existing buckets intact.
+
+Partition keys must be hashable. The container retains every selected object for its lifetime. For unbounded keys such as search text, scope the container to a session. [Resource lifetime](resource-lifetime.md)
 
 To [map an existing partition](mapping.md#map-partitions-and-pages), keep its concrete bucket type until you call `Mapped`. Each selected key gets an independent cache.
 
