@@ -4,6 +4,7 @@
 
 - **Breaking change.** Choose [when an input forwards loads](docs/composition.md#choose-when-to-forward-loads) with `Input(source, loadForwarding:)`. Replace `loads: false` with `loadForwarding: .skip`. Replace `loads: true` with `loadForwarding: .always` or omit the argument.
 - Use `.ifUnavailable` to forward the requested composition policy only when the source has no snapshot. All three choices keep observing values and errors.
+- Use [`.optional(ignoringErrors: true)`](docs/composition.md#observe-composition-errors) to omit one input's failures from a composition while keeping its available value. Plain `.optional()` still forwards errors.
 
 ## 3.0.0-beta.10
 

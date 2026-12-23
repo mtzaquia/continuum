@@ -74,19 +74,20 @@ struct CompositionTests {
         #expect(success(await late.next()) == 9)
     }
 
-    @Test("Input errors precede a transform failure, then recover together")
-    func inputAndTransformFailures() async throws {
+    @Test("Forwarded input errors precede a transform failure, then recover together", arguments: [false, true])
+    func inputAndTransformFailures(ignoringErrors: Bool) async throws {
         let source = External<Int>(.init(value: .available(1), error: NumberedError(number: 1)))
         let secondary = External<Int>(.init(value: .unavailable, error: NumberedError(number: 2)))
         let composition = Composition {
             Input(update: { source.update })
-            Input(update: { secondary.update }).optional()
+            Input(update: { secondary.update }).optional(ignoringErrors: ignoringErrors)
         } transform: { value, extra in
             guard let extra else { throw NumberedError(number: 3) }
             return value + extra
         }
         let failures = try #require(composition.error as? CompositionError)
-        #expect(failures.errors.compactMap { ($0 as? NumberedError)?.number } == [1, 2, 3])
+        let expected = ignoringErrors ? [1, 3] : [1, 2, 3]
+        #expect(failures.errors.compactMap { ($0 as? NumberedError)?.number } == expected)
         #expect(!composition.value.isAvailable)
 
         source.error = nil
@@ -730,7 +731,7 @@ struct CompositionTests {
         #expect(success(await iterator.next()) == -1)
     }
 
-    @Test("Required optional values gate output and fail; relaxed optional values do neither")
+    @Test("An optional input supplies a fallback and forwards failures by default")
     func optionalRequirement() async {
         let source = External<Int?>()
         let required = Composition { Input(update: { source.update }) } transform: { $0 ?? -1 }
@@ -745,23 +746,80 @@ struct CompositionTests {
         #expect(isFailure(await iterator.next()))
         var optionalUpdates = relaxed.makeAsyncIterator()
         #expect(success(await optionalUpdates.next()) == -1)
+        #expect((relaxed.error as? CompositionError)?.errors.first is TestError)
     }
 
-    @Test("Flattened optional inputs retain loading actions and suppress their errors")
-    func flattenedLoading() async {
+    @Test("Flattened optional inputs retain loading and can omit errors", arguments: [false, true])
+    func flattenedLoading(ignoringErrors: Bool) async {
         var calls = 0
         let source = QuerySource<String?>(initial: .init(value: .available("en"))) { policy in
             if case .remoteWhenAvailable = policy { calls += 1 }
             throw TestError.failed
         }
         let input = source.input
-        let optionalInput = input.optional()
+        let optionalInput = input.optional(ignoringErrors: ignoringErrors)
         let _: Input<String?> = optionalInput
         let composition = Composition { optionalInput } transform: { $0 ?? "missing" }
         #expect(composition.value == .available("en"))
         await composition.load(using: .remoteWhenAvailable)
         #expect(calls == 1)
         #expect(composition.value == .available("missing"))
+        #expect(source.error is TestError)
+        #expect((composition.error == nil) == ignoringErrors)
+    }
+
+    @Test("Ignoring a missing snapshot's error preserves conditional retries and invalidation",
+          arguments: BucketForm.allCases)
+    func ignoredLoadError(form: BucketForm) async throws {
+        let session = TestSession()
+        let calls = LocalLoadCalls()
+        let bucket = Bucket(Int.self, invalidationKey: { session.generation }, remote: .snapshot {
+            await calls.record("fetch")
+            if await calls.count(for: "fetch") == 1 { throw TestError.failed }
+            return 7
+        }).tested(as: form)
+        let composition = Composition {
+            Input(bucket, loadForwarding: .ifUnavailable).optional(ignoringErrors: true)
+        } mapFailures: { errors in
+            Issue.record("Ignored errors reached the mapper")
+            return CompositionError(errors)
+        } transform: { $0 ?? -1 }
+
+        await composition.load()
+        #expect(bucket.error is TestError)
+        #expect(composition.error == nil)
+        var updates = composition.makeAsyncIterator()
+        let update = try #require(await updates.next())
+        #expect(update.value == .available(-1))
+        #expect(update.error == nil)
+
+        await composition.load()
+        #expect(composition.value == .available(7))
+        #expect(bucket.error == nil)
+        await composition.load(using: .remoteWhenAvailable)
+        #expect(await calls.count(for: "fetch") == 2)
+        session.generation += 1
+        #expect(composition.value == .available(-1))
+    }
+
+    @Test("A failed refresh keeps its snapshot and only the selected input omits the error",
+          arguments: BucketForm.allCases)
+    func ignoredRefreshError(form: BucketForm) async {
+        let bucket = Bucket(Int.self, local: .inMemory(initialValue: .available(7)), remote: .snapshot {
+            throw TestError.failed
+        }).tested(as: form)
+        let quiet = Composition { Input(bucket).optional(ignoringErrors: true) } transform: { $0 ?? -1 }
+        let parent = Composition {
+            Input(quiet)
+            Input(bucket).optional()
+        } transform: { $0 + ($1 ?? 0) }
+
+        await parent.load(using: .remoteWhenAvailable)
+        #expect(bucket.error is TestError)
+        #expect(quiet.value == .available(7))
+        #expect(quiet.error == nil)
+        #expect(parent.value == .available(14))
+        #expect((parent.error as? CompositionError)?.errors.count == 1)
     }
 
     @Test("Nested compositions preserve reset before failure through multiple levels")
@@ -1322,8 +1380,8 @@ struct CompositionTests {
         }
     }
 
-    @Test("The default aggregate flattens nested input errors in declaration order")
-    func nestedFailureMapping() {
+    @Test("The default aggregate flattens only forwarded errors in declaration order", arguments: [false, true])
+    func nestedFailureMapping(ignoringErrors: Bool) {
         let first = External<Int>(.init(value: .unavailable, error: NumberedError(number: 1)))
         let second = External<Int>(.init(value: .unavailable, error: NumberedError(number: 2)))
         let third = External<Int>(.init(value: .unavailable, error: NumberedError(number: 3)))
@@ -1332,13 +1390,15 @@ struct CompositionTests {
             Input(update: { second.update }).optional()
         } mapFailures: { _ in TestError.failed } transform: { $0 + ($1 ?? 0) }
         let parent = Composition {
-            Input(child).optional()
+            Input(child).optional(ignoringErrors: ignoringErrors)
             Input(update: { third.update }).optional()
         } transform: { ($0 ?? 0) + ($1 ?? 0) }
 
+        #expect(child.error is TestError)
         #expect(parent.value == .available(0))
         let aggregate = parent.error as? CompositionError
-        #expect(aggregate?.errors.compactMap { ($0 as? NumberedError)?.number } == [1, 2, 3])
+        let expected = ignoringErrors ? [3] : [1, 2, 3]
+        #expect(aggregate?.errors.compactMap { ($0 as? NumberedError)?.number } == expected)
     }
 
     @Test("An error-only change reruns each transform in a nested composition", arguments: [

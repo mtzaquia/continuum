@@ -266,9 +266,15 @@ struct RelationshipInputTests {
         }
         await waitUntil { screen.error != nil }
         #expect(screen.value == .available(0))
-        await screen.load(using: .remoteWhenAvailable)
+        let quiet = Composition {
+            relationship.optional(ignoringErrors: true)
+        } transform: { $0?.related[1] ?? 0 }
+        #expect(quiet.value == .available(0))
+        #expect(quiet.error == nil)
+        await quiet.load(using: .remoteWhenAvailable)
         #expect(await roots.count == 1)
-        #expect(screen.value == .available(1))
+        #expect(quiet.value == .available(1))
+        await waitUntil { screen.value == .available(1) }
         #expect(screen.error == nil)
     }
 

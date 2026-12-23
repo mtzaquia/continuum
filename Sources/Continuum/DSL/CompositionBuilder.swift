@@ -97,18 +97,25 @@ public struct Input<Value: Sendable> {
         self.loadSource = loadSource
     }
 
-    /// Supplies the available value or `nil` if unavailable, and retains input errors.
+    /// Supplies the available value or `nil` if the source is unavailable.
+    ///
+    /// - Parameter ignoringErrors: Pass `true` to omit this input's errors from
+    ///   the composition. The source keeps its errors and any retained value.
     @_disfavoredOverload
-    public func optional() -> Input<Value?> {
-        optional { $0 }
+    public func optional(ignoringErrors: Bool = false) -> Input<Value?> {
+        optional(ignoringErrors: ignoringErrors) { $0 }
     }
 
-    /// Relaxes an optional snapshot while keeping a single optional layer and retaining input errors.
-    public func optional<Wrapped: Sendable>() -> Input<Wrapped?> where Value == Wrapped? {
-        optional { $0 }
+    /// Supplies `nil` for an unavailable optional snapshot without adding another optional layer.
+    ///
+    /// - Parameter ignoringErrors: Pass `true` to omit this input's errors from
+    ///   the composition. The source keeps its errors and any retained value.
+    public func optional<Wrapped: Sendable>(ignoringErrors: Bool = false) -> Input<Wrapped?> where Value == Wrapped? {
+        optional(ignoringErrors: ignoringErrors) { $0 }
     }
 
     private func optional<Wrapped: Sendable>(
+        ignoringErrors: Bool,
         _ wrap: @escaping @MainActor (Value) -> Wrapped?
     ) -> Input<Wrapped?> {
         Input<Wrapped?>(read: {
@@ -117,7 +124,7 @@ public struct Input<Value: Sendable> {
             case .available(let value): wrap(value)
             case .unavailable: nil
             }
-            return (.available(value), .init(), state.errors)
+            return (.available(value), .init(), ignoringErrors ? [] : state.errors)
         }, loadSource: loadSource, invalidationKeys: invalidationKeys)
     }
 }

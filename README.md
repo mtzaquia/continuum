@@ -95,7 +95,7 @@ The guides assume `import Continuum` and main-actor access. Examples use app-spe
 - [Partition a bucket](docs/partitioning.md) by account, filter, or another identity.
 - [Map a shared bucket to a domain model](docs/mapping.md) and adapt individual mutation calls.
 - [Compose live values](docs/composition.md), [resolve related entries](docs/composition.md#resolve-related-entries), or [observe an external source](docs/composition.md#observe-an-external-source).
-- [Choose when each input forwards loads](docs/composition.md#choose-when-to-forward-loads) (unreleased).
+- [Choose when each input forwards loads](docs/composition.md#choose-when-to-forward-loads) and [which optional inputs report errors](docs/composition.md#observe-composition-errors) (unreleased).
 - Paginate a [database query](docs/pagination.md#read-pages-from-a-database) or [remote feed](docs/pagination.md#append-pages-to-a-list) and retry a failed page.
 - [Persist snapshots](docs/persistence.md), [choose remote or optimistic mutations](docs/remote-mutations.md), or [reset invalid data](docs/invalidation.md).
 - [Understand ordering and cancellation](docs/operation-ordering.md), [manage lifetime](docs/resource-lifetime.md), and [inspect diagnostics](docs/diagnostics.md).

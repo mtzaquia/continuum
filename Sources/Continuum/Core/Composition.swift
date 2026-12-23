@@ -101,15 +101,16 @@ public final class Composition<Output: Sendable>: AsyncSequence {
     /// Creates a live, observable and asynchronously iterable snapshot composition.
     ///
     /// Required unavailability or a thrown transform leaves the output unavailable.
-    /// Optional unavailable inputs supply `nil` and still contribute their errors.
+    /// Unavailable optional inputs supply `nil`. Optional inputs contribute
+    /// their errors unless declared with `.optional(ignoringErrors: true)`.
     ///
     /// Construction selects conditional inputs and starts observing their
     /// current values. Call ``Composition/load(using:)`` to load sources.
     ///
     /// - Parameters:
     ///   - inputs: The snapshot and observable dependencies in transform order.
-    ///   - mapFailures: Combines the full list of errors in declaration order,
-    ///     followed by any thrown transform error. The default creates a
+    ///   - mapFailures: Combines the input errors in declaration order, excluding
+    ///     ignored errors, followed by any thrown transform error. The default creates a
     ///     ``CompositionError``. Each evaluation maps the list once and shares
     ///     the result between ``error`` and the emitted update. Keep the
     ///     closure free of side effects.
