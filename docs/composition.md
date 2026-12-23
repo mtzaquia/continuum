@@ -22,7 +22,7 @@ let overview = Composition {
 | `Input(source, loadForwarding: …)` | [Choose when to forward loads](#choose-when-to-forward-loads) and keep observing the source. |
 | `Input { expression }` | Read an always-available value and track the observable properties it reads. |
 | `.optional()` | Supply the available value, or `nil` when the input is unavailable. Forward the input's errors to the composition. |
-| `.optional(ignoringErrors: true)` (unreleased) | Supply the same value as `.optional()` and [omit this input's errors](#observe-composition-errors). |
+| `.optional(ignoringErrors: true)` | Supply the same value as `.optional()` and [omit this input's errors](#observe-composition-errors). |
 
 An available required input supplies its value, including an empty collection or a domain `nil`. An unavailable required input makes the output unavailable. The input's error can be reported with either availability state. `.optional()` keeps a single optional layer when the value is already optional.
 
@@ -32,7 +32,7 @@ The builder selects conditional branches at construction. Both sides of `if/else
 
 ## Choose when to forward loads
 
-The [unreleased API](../CHANGELOG.md#unreleased) replaces `loads:`. In [beta.10](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.10/docs/composition.md), use `loads: false` for observation only. The default `Input(source)` works in both versions.
+[Beta.11](../CHANGELOG.md#300-beta11) replaces `loads:` with `loadForwarding:`. In [beta.10](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.10/docs/composition.md), use `loads: false` for observation only. The default `Input(source)` works in both versions.
 
 Suppose a dashboard refresh should fetch new posts, load a missing profile and leave preferences under another screen’s control.
 
@@ -110,7 +110,7 @@ When a required Continuum source resets, active iterators with a prior outcome r
 
 By default, `Composition.error` includes errors from required and optional inputs in declaration order. Nested compositions contribute their underlying errors in place, followed by any error thrown by the current transform.
 
-If a feed can show posts without avatars and should only report post failures, use `.optional(ignoringErrors: true)` in the [unreleased API](../CHANGELOG.md#unreleased).
+If a feed can show posts without avatars and should only report post failures, use `.optional(ignoringErrors: true)`.
 
 ```swift
 let feed = Composition {
@@ -154,10 +154,10 @@ The input observes `posts` and owns one lookup per distinct author ID. Lookups c
 
 The resolver keeps results in this input. Reading `authors` inside the closure neither subscribes to changes nor writes fetched authors back. If edits to `authors` should update the rows immediately, declare `Input(authors)` separately and use its current values in the transform.
 
-- **Load.** `rows.load()` loads the root and waits for its relationships to settle. Policies apply to the root. Even `.local` can call the API through this closure. In the unreleased API, `loadForwarding` applies to the root. Both `.skip` and `.ifUnavailable` can still resolve published IDs and retry failed lookups. To keep this input offline, provide a resolver that only reads local data.
+- **Load.** `rows.load()` loads the root and waits for its relationships to settle. Policies apply to the root. Even `.local` can call the API through this closure. `loadForwarding` applies to the root. Both `.skip` and `.ifUnavailable` can still resolve published IDs and retry failed lookups. To keep this input offline, provide a resolver that only reads local data.
 - **Paginate or edit.** Call `posts.loadNext()` to advance the cursor. The page can finish before its authors arrive. Pages, local edits and optimistic confirmations reuse existing results and pending work for IDs still present. An ID that leaves the root is discarded.
 - **Refresh.** A successful full remote load or local page restart resolves every ID again, even if the same posts return. This includes the refresh after a [remote mutation](remote-mutations.md#run-an-endpoint-and-refresh). The mutation waits for the root load. Related lookups can still be running when it returns. A local cache hit reuses existing results. A complete cached pair can appear while a refresh runs.
-- **Failure.** While lookups are pending or if one fails, the last complete pair stays visible. If several authors fail, the input reports the first failure in post order, regardless of which request finished first. In the unreleased API, adding `.optional(ignoringErrors: true)` after `resolving` omits both root and lookup errors from the composition. Failed lookups remain eligible for retry.
+- **Failure.** While lookups are pending or if one fails, the last complete pair stays visible. If several authors fail, the input reports the first failure in post order, regardless of which request finished first. Adding `.optional(ignoringErrors: true)` after `resolving` omits both root and lookup errors from the composition. Failed lookups remain eligible for retry.
 - **Retry.** Call `rows.load()` to retry failed lookups. The root applies its own freshness policy first. Only attempts that had already failed when the call began and are still current get retried. Overlapping calls share a retry. Retry a failed page request on `posts`.
 - **Reset.** Resetting `posts` clears the pair and cancels outstanding lookups. The input checks the root’s invalidation key before starting a lookup and before accepting its result. A new key discards cached results even if an optional input immediately supplies the same IDs. Resetting `authors` alone leaves the pair intact.
 

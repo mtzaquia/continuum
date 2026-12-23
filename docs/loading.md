@@ -53,7 +53,7 @@ When the caller also needs to display the result, add `Source`. For example, a f
 
 Each bucket conforms to one loading protocol. A remote bucket handles local reads through `RemoteLoading`. Both loading protocols let callers request a load without observing it. Include `Source` to inspect `error`.
 
-A composition exposes `Source` and has its own [policies for loading inputs](composition.md#load-the-composition). Each source input can [choose when to forward loads](composition.md#choose-when-to-forward-loads) in the unreleased API. To select a composition policy directly, keep its concrete type.
+A composition exposes `Source` and has its own [policies for loading inputs](composition.md#load-the-composition). Each source input can [choose when to forward loads](composition.md#choose-when-to-forward-loads). To select a composition policy directly, keep its concrete type.
 
 ## Refresh sources concurrently
 

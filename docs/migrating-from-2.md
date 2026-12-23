@@ -1,6 +1,6 @@
-# Migrate from 2.1.0 to 3.0.0-beta.10
+# Migrate from 2.1.0 to 3.0.0-beta.11
 
-Pin `3.0.0-beta.10` in [Swift Package Manager](../README.md#install). Keep `import Continuum` and the `Continuum` product. Swift tools 6.3, iOS 17 and macOS 14 remain the minimums. For the original examples, see the [2.1.0 guides](https://github.com/mtzaquia/continuum/tree/v2.1.0/docs).
+Pin `3.0.0-beta.11` in [Swift Package Manager](../README.md#install). Keep `import Continuum` and the `Continuum` product. Swift tools 6.3, iOS 17 and macOS 14 remain the minimums. For the original examples, see the [2.1.0 guides](https://github.com/mtzaquia/continuum/tree/v2.1.0/docs).
 
 Start with the bucket declaration, then update the screens that load it, the storage closures and the operations that change it.
 
@@ -61,7 +61,7 @@ Keep `@Sendable @concurrent` on [callbacks you forward](loading.md#run-source-ca
 
 The example keeps the bucket for one call. In an app, retain it in a repository so observers share its snapshot and queue. If the service can return duplicate IDs, choose a duplicate-handling policy before constructing `IdentifiedArrayOf`, or use an array when duplicates are meaningful.
 
-| In 2.1.0 | In 3.0.0-beta.10 |
+| In 2.1.0 | In 3.0.0-beta.11 |
 | --- | --- |
 | `Key<Profile>` | `Bucket(Profile.self, …)` |
 | `IndexedKey<Post.ID, Post>` | `Bucket(IdentifiedArrayOf<Post>.self, …)` for ID lookup or `Bucket([Post].self, …)` for an ordinary list |
@@ -75,7 +75,7 @@ If a shared module owns the bucket and the app owns the domain model, [map the b
 
 Replace `let posts = try await bucket.load()` with `await bucket.load()`. Read `bucket.value` for the snapshot and `bucket.error` for the load failure. The example above chooses to throw on a load error. A screen can instead keep showing cached data and offer a retry.
 
-| In 2.1.0 | In 3.0.0-beta.10 |
+| In 2.1.0 | In 3.0.0-beta.11 |
 | --- | --- |
 | `latest` and `loadError` | `value` and `error`. During iteration, read both from the same `Update`. |
 | `.cached` | `.automatic`, also the default for `load()` |
@@ -101,6 +101,7 @@ Replace `RemoteSource { … } nextPage: { … }` with `remote: .initial { … } 
 - Read `pagination.hasNextPage` and `pagination.isLoadingNextPage`. Catch `try await bucket.loadNext()` failures at the call site. Retry with the retained cursor.
 - Move nested accumulation to `local: .inMemory(appending: \.posts)`. Later pages extend that collection and preserve the first page’s other fields. Use [custom storage](pagination.md#store-pages-yourself) to merge other fields.
 - Replace `loadEntry:` and `load(id:using:)` with a published lookup such as `posts[id]` and a service call when needed. Replace `.resolving(\.authorID, from: authors)` with [a resolver closure](composition.md#resolve-related-entries). To observe changes in `authors`, declare it as a separate input.
+- Replace `Input(source, loads: false)` with `Input(source, loadForwarding: .skip)`. Omit `loads: true` to keep the default. Choose [`.ifUnavailable`](composition.md#choose-when-to-forward-loads) when a refresh should load only missing data. Plain `.optional()` forwards errors. Use [`.optional(ignoringErrors: true)`](composition.md#observe-composition-errors) to omit one input's failures.
 - For an external `UpdateSource`, use [`Input(id:update:load:)`](composition.md#forward-a-policy-to-a-custom-source) to forward the requested policy. A custom `Source` passed to `Input(source)` receives `load()`.
 
 ## Handle mutation results
