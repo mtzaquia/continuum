@@ -46,6 +46,22 @@ public enum LoadPolicy: Sendable {
     case remote
 }
 
+/// Controls when an input forwards a composition's load request to its source.
+///
+/// Every case keeps observing the source. Use ``CompositionLoadPolicy`` to
+/// choose how participating sources load.
+public enum LoadForwarding: Sendable {
+    /// Forward every request. An automatic load can still reuse a fresh snapshot.
+    case always
+
+    /// Forward the requested policy only while the source has no snapshot.
+    /// A stale value, an empty collection and an available `nil` all count as loaded.
+    case ifUnavailable
+
+    /// Observe the source without requesting a load through this input.
+    case skip
+}
+
 /// Selects how a composition loads its participating inputs.
 ///
 /// Buckets, nested compositions and explicit input load closures receive

@@ -169,7 +169,8 @@ public final class Composition<Output: Sendable>: AsyncSequence {
 
     /// Loads participating sources and processes pending input observations.
     ///
-    /// Each source loads once per call, including across nested compositions.
+    /// Each participating source loads once per call, including across nested
+    /// compositions. Each input applies its own ``LoadForwarding`` rule.
     /// Independent sources load concurrently. Cancellation propagates to
     /// participating sources. Bucket waits end promptly while shared fetches
     /// continue. Custom input closures must cooperate with cancellation.
@@ -247,10 +248,16 @@ extension Composition: Source, CompositionSource {}
 final class SourceLoad {
     private let owner: AnyObject?
     var id: ObjectIdentifier { ObjectIdentifier(owner ?? self) }
+    let shouldLoad: @MainActor () -> Bool
     let perform: @MainActor (SourceLoadContext) async -> Void
 
-    init(_ source: AnyObject?, perform: @escaping @MainActor (SourceLoadContext) async -> Void) {
+    init(
+        _ source: AnyObject?,
+        shouldLoad: @escaping @MainActor () -> Bool = { true },
+        perform: @escaping @MainActor (SourceLoadContext) async -> Void
+    ) {
         owner = source
+        self.shouldLoad = shouldLoad
         self.perform = perform
     }
 }
@@ -265,8 +272,9 @@ final class SourceLoadContext {
     init(policy: CompositionLoadPolicy) { self.policy = policy }
 
     func load(_ source: SourceLoad) async {
+        // A skipped input must leave the identity free for a sibling that forwards.
+        guard !Task.isCancelled, source.shouldLoad() else { return }
         let id = source.id
-        guard !Task.isCancelled else { return }
         if let completion = completions[id] {
             try? await completion.waitUnlessCancelled()
             return

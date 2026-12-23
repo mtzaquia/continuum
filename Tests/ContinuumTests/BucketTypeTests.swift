@@ -221,6 +221,19 @@ struct BucketTypeTests {
         #expect(adapted.value == .available(policy == .remoteWhenAvailable ? 2 : 1))
     }
 
+    @Test("Load forwarding applies to a custom source through the public source protocol",
+          arguments: [LoadForwarding.always, .ifUnavailable, .skip])
+    func customSourceForwarding(forwarding: LoadForwarding) async {
+        let source = CustomSource()
+        let input: any Source<Int> = source
+        let screen = Composition {
+            Input(input, loadForwarding: forwarding)
+        } transform: { $0 }
+        await screen.load(using: .remoteWhenAvailable)
+        #expect(source.automaticCalls == (forwarding == .always ? 1 : 0))
+        #expect(screen.value == .available(1))
+    }
+
     @Test("Getting an available nil succeeds, while getting an unavailable value throws")
     func availabilityGet() throws {
         #expect(try Availability.available(1).get() == 1)

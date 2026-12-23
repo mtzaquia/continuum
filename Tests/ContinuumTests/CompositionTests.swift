@@ -360,6 +360,101 @@ struct CompositionTests {
         #expect(composition.error == nil)
     }
 
+    @Test("Conditional inputs forward the requested policy only while the source is unavailable",
+          arguments: BucketForm.allCases, [CompositionLoadPolicy.automatic, .local, .remoteWhenAvailable])
+    func conditionalLoading(form: BucketForm, policy: CompositionLoadPolicy) async throws {
+        let calls = LocalLoadCalls()
+        let session = TestSession()
+        let bucket = Bucket(
+            Int.self,
+            invalidationKey: { session.generation },
+            local: .read {
+                await calls.record("local")
+                return .available(1)
+            } write: { $0.cacheValue },
+            remote: .snapshot {
+                await calls.record("remote")
+                return 2
+            }
+        ).tested(as: form)
+        let composition = Composition {
+            Input(bucket, loadForwarding: .ifUnavailable).optional()
+        } transform: { $0 ?? -1 }
+        #expect(composition.value == .available(-1))
+
+        await composition.load(using: policy)
+        let remote = policy == .remoteWhenAvailable
+        #expect(composition.value == .available(remote ? 2 : 1))
+        bucket.markStale()
+        await composition.load()
+        await composition.load(using: .local)
+        await composition.load(using: .remoteWhenAvailable)
+        #expect(await calls.count(for: "local") == (remote ? 0 : 1))
+        #expect(await calls.count(for: "remote") == (remote ? 1 : 0))
+
+        try await bucket.reset()
+        await composition.load(using: .remoteWhenAvailable)
+        #expect(composition.value == .available(2))
+        session.generation += 1
+        await composition.load(using: .local)
+        #expect(composition.value == .available(1))
+        #expect(await calls.count(for: "local") == (remote ? 1 : 2))
+        #expect(await calls.count(for: "remote") == (remote ? 2 : 1))
+    }
+
+    @Test("Conditional loads retry missing data and keep available nil or empty snapshots",
+          arguments: BucketForm.allCases)
+    func conditionalAvailability(form: BucketForm) async {
+        let calls = LocalLoadCalls()
+        let profile = Bucket(Int?.self, remote: .snapshot {
+            await calls.record("profile")
+            if await calls.count(for: "profile") == 1 { throw TestError.failed }
+            return nil
+        }).tested(as: form)
+        let items = Bucket([Int].self, local: .read {
+            await calls.record("items")
+            return .available([])
+        } write: { $0.cacheValue }).tested(as: form)
+        let composition = Composition {
+            Input(profile, loadForwarding: .ifUnavailable)
+            Input(items, loadForwarding: .ifUnavailable)
+        } transform: { ($0 ?? 0) + $1.count }
+
+        await composition.load(using: .remoteWhenAvailable)
+        #expect(!composition.isLoaded)
+        #expect(composition.error != nil)
+        await composition.load(using: .remoteWhenAvailable)
+        #expect(composition.value == .available(0))
+        #expect(composition.error == nil)
+        await composition.load(using: .remoteWhenAvailable)
+        #expect(await calls.count(for: "profile") == 2)
+        #expect(await calls.count(for: "items") == 1)
+    }
+
+    @Test("Skipping a loaded input leaves a shared source available for a nested refresh",
+          arguments: BucketForm.allCases)
+    func mixedForwarding(form: BucketForm) async {
+        let calls = LocalLoadCalls()
+        let bucket = Bucket(
+            Int.self,
+            local: .inMemory(initialValue: .available(1)),
+            remote: .snapshot {
+                await calls.record("fetch")
+                return 2
+            }
+        ).tested(as: form)
+        let child = Composition { Input(bucket, loadForwarding: .always) } transform: { $0 }
+        let parent = Composition {
+            Input(bucket, loadForwarding: .ifUnavailable)
+            Input(child)
+            Input(bucket, loadForwarding: .skip)
+        } transform: { $0 + $1 + $2 }
+        #expect(parent.value == .available(3))
+        await parent.load(using: .remoteWhenAvailable)
+        #expect(parent.value == .available(6))
+        #expect(await calls.count(for: "fetch") == 1)
+    }
+
     @Test("Remote-when-available loads local-only inputs and leaves local misses unavailable",
           arguments: BucketForm.allCases)
     func mixedInputsLoadUsingAvailableSources(form: BucketForm) async {
@@ -489,7 +584,7 @@ struct CompositionTests {
         await sibling.load()
         let composition = Composition {
             Input(partition)
-            Input(sibling, loads: false)
+            Input(sibling, loadForwarding: .skip)
         } transform: { $0 + $1 }
         var current = composition.makeAsyncIterator()
         #expect(success(await current.next()) == 11)
@@ -721,7 +816,7 @@ struct CompositionTests {
             return 4
         }
         let inner = Composition { source.input } transform: { $0 * 2 }
-        let passive = Composition { Input(inner, loads: false) } transform: { $0 + 1 }
+        let passive = Composition { Input(inner, loadForwarding: .skip) } transform: { $0 + 1 }
         await passive.load(using: policy)
         #expect(policies.isEmpty)
         #expect(!passive.value.isAvailable)
@@ -741,6 +836,25 @@ struct CompositionTests {
         #expect(passive.value == .available(9))
         #expect(policies == [policy])
 
+    }
+
+    @Test("A nested composition with a retained value and a refresh error is still available")
+    func conditionalChild() async {
+        let calls = LocalLoadCalls()
+        let source = Bucket(Int.self, remote: .snapshot {
+            await calls.record("fetch")
+            if await calls.count(for: "fetch") > 1 { throw TestError.failed }
+            return 5
+        })
+        let child = Composition { Input(source) } transform: { $0 * 2 }
+        let parent = Composition { Input(child, loadForwarding: .ifUnavailable) } transform: { $0 }
+        await parent.load()
+        #expect(parent.value == .available(10))
+        await child.load(using: .remoteWhenAvailable)
+        await parent.load(using: .remoteWhenAvailable)
+        #expect(parent.value == .available(10))
+        #expect(parent.error != nil)
+        #expect(await calls.count(for: "fetch") == 2)
     }
 
     @Test("A child shared across branches loads once for each overlapping or subsequent call")

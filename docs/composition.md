@@ -19,15 +19,43 @@ let overview = Composition {
 | Input | Behavior |
 | --- | --- |
 | `Input(source)` | Observe a `Source` and ask it to load. [Policy forwarding](#load-the-composition) depends on the source. |
-| `Input(source, loads: false)` | Observe a source without loading it through this input. |
+| `Input(source, loadForwarding: …)` | [Choose when to forward loads](#choose-when-to-forward-loads) and keep observing the source. |
 | `Input { expression }` | Read an always-available value and track the observable properties it reads. |
-| `.optional()` | Supply the available value, or `nil` when the input is unavailable. Any input error still contributes to `Composition.error`. |
+| `.optional()` | Supply the available value, or `nil` when the input is unavailable. Forward the input's errors to the composition. |
 
 An available required input supplies its value, including an empty collection or a domain `nil`. An unavailable required input makes the output unavailable. The input's error can be reported with either availability state. `.optional()` keeps a single optional layer when the value is already optional.
 
 Only the declared inputs establish dependencies. For example, `Input { preferences.currencyCode }` makes currency changes update the overview. Reading the currency inside `transform` or `mapFailures` alone leaves it unchanged until a declared input changes.
 
 The builder selects conditional branches at construction. Both sides of `if/else` supply the same types in order. An `if` without `else` makes each input in that branch optional.
+
+## Choose when to forward loads
+
+The [unreleased API](../CHANGELOG.md#unreleased) replaces `loads:`. In [beta.10](https://github.com/mtzaquia/continuum/blob/v3.0.0-beta.10/docs/composition.md), use `loads: false` for observation only. The default `Input(source)` works in both versions.
+
+Suppose a dashboard refresh should fetch new posts, load a missing profile and leave preferences under another screen’s control.
+
+```swift
+let dashboard = Composition {
+  Input(posts)
+  Input(profile, loadForwarding: .ifUnavailable).optional()
+  Input(preferences, loadForwarding: .skip)
+} transform: { posts, profile, preferences in
+  Dashboard(posts: posts, profile: profile, preferences: preferences)
+}
+
+await dashboard.load(using: .remoteWhenAvailable)
+```
+
+| `loadForwarding` | When this input requests a load |
+| --- | --- |
+| `.always` (default) | On every composition load. An automatic load can still reuse a fresh snapshot. |
+| `.ifUnavailable` | Only when the source has no snapshot. A missing profile receives the same requested policy as the posts. |
+| `.skip` | Never through this input. The source can still load independently or through another input. |
+
+All three keep observing values and errors. A skipped required input still blocks the transform until a value is available. In the example, `.optional()` lets the dashboard show posts before the profile arrives. The forwarding check uses the profile’s own availability before that conversion.
+
+A stale snapshot, an empty collection, an available `nil` and a value retained after a refresh failure all count as available. With `.ifUnavailable`, even a forced remote refresh skips them. After a failed first load, reset or invalidation, the next composition load can try again. A nested composition participates based on its own output.
 
 ## Load the composition
 
@@ -45,11 +73,11 @@ The policy travels through nested compositions to their bucket inputs, even when
 
 A [mapped bucket](mapping.md) forwards the policy to its original bucket. If both appear in the same composition, they share one load. For a relationship input such as `Input(posts).resolving(\.authorID)`, the key path reads the mapped post. Refreshing or resetting the original bucket also updates the relationship input.
 
-**Custom sources receive `load()` for every policy.** If `Input(source)` wraps your own `Source` conformance, `.remoteWhenAvailable` can reuse cached data and `.local` can still make a network request. This also applies to custom sources that conform to `LocalLoading` or `RemoteLoading`. [Pass a load closure](#forward-a-policy-to-a-custom-source) to make the choice explicit.
+**Participating custom sources receive `load()` for every policy.** If `Input(source)` wraps your own `Source` conformance, `.remoteWhenAvailable` can reuse cached data and `.local` can still make a network request. This also applies to custom sources that conform to `LocalLoading` or `RemoteLoading`. [Pass a load closure](#forward-a-policy-to-a-custom-source) to make the choice explicit.
 
 For a [local page query](pagination.md#read-pages-from-a-database), `.automatic` keeps the loaded rows. Both `.local` and `.remoteWhenAvailable` restart at page one.
 
-`load(using:)` loads independent sources concurrently. Each top-level call asks each participating source to load once, even across nested compositions. For example, if two sections use the same profile bucket, both wait for its refresh. If the second section reaches the bucket after the refresh succeeds or fails, it uses that outcome. A new call can retry the source.
+`load(using:)` loads independent sources concurrently. Each top-level call asks each participating source to load once, even across nested compositions. A skipped input leaves other inputs free to request that same source. For example, if two sections use the same profile bucket, both wait for its refresh. If the second section reaches the bucket after the refresh succeeds or fails, it uses that outcome. A new call can retry the source.
 
 `composition.isLoading` tracks calls to load the composition. An independent bucket refresh can change the output while this flag stays false. Before returning, `load` processes pending observations of the composition's inputs. A cache hit that leaves all inputs untouched skips the transform.
 
@@ -110,7 +138,7 @@ The input observes `posts` and owns one lookup per distinct author ID. Lookups c
 
 The resolver keeps results in this input. Reading `authors` inside the closure neither subscribes to changes nor writes fetched authors back. If edits to `authors` should update the rows immediately, declare `Input(authors)` separately and use its current values in the transform.
 
-- **Load.** `rows.load()` loads the root and waits for its relationships to settle. Policies apply to the root. Even `.local` can call the API through this closure. Use `Input(posts, loads: false)` to manage root loads yourself while still resolving published posts. To keep this input offline, provide a resolver that only reads local data.
+- **Load.** `rows.load()` loads the root and waits for its relationships to settle. Policies apply to the root. Even `.local` can call the API through this closure. In the unreleased API, `loadForwarding` applies to the root. Both `.skip` and `.ifUnavailable` can still resolve published IDs and retry failed lookups. To keep this input offline, provide a resolver that only reads local data.
 - **Paginate or edit.** Call `posts.loadNext()` to advance the cursor. The page can finish before its authors arrive. Pages, local edits and optimistic confirmations reuse existing results and pending work for IDs still present. An ID that leaves the root is discarded.
 - **Refresh.** A successful full remote load or local page restart resolves every ID again, even if the same posts return. This includes the refresh after a [remote mutation](remote-mutations.md#run-an-endpoint-and-refresh). The mutation waits for the root load. Related lookups can still be running when it returns. A local cache hit reuses existing results. A complete cached pair can appear while a refresh runs.
 - **Failure.** While lookups are pending or if one fails, the last complete pair stays visible. If several authors fail, the input reports the first failure in post order, regardless of which request finished first.
@@ -165,4 +193,4 @@ let profile = Composition {
 await profile.load(using: .remoteWhenAvailable)
 ```
 
-The closure receives the requested policy. Your implementation decides how to honour it. Use the same adapter everywhere that shares this identity in a composition. Mixing `Input(profiles)` and the adapter under the same ID lets whichever branch loads first decide how to load. To observe without requesting a load, use `Input(profiles, loads: false)`.
+The closure receives the requested policy. Your implementation decides how to honour it. Use the same adapter everywhere that shares this identity in a composition. Mixing `Input(profiles)` and the adapter under the same ID lets whichever branch loads first decide how to load. To observe without requesting a load, use [`Input(profiles, loadForwarding: .skip)`](#choose-when-to-forward-loads).

@@ -203,7 +203,7 @@ struct RelationshipInputTests {
             .tested(as: form)
         let calls = LookupLog()
         let screen = Composition {
-            Input(posts, loads: false).resolving(\.self) { id in
+            Input(posts, loadForwarding: .skip).resolving(\.self) { id in
                 await calls.record(id)
                 return id
             }
@@ -241,26 +241,29 @@ struct RelationshipInputTests {
         #expect(await lookups.calls == [1])
     }
 
-    @Test("An optional relationship observes the root without loading it and retries a failed resolver",
-          arguments: BucketForm.allCases)
-    func observationOnly(form: BucketForm) async throws {
+    @Test("An optional relationship retries a failed resolver without reloading the root",
+          arguments: BucketForm.allCases, [LoadForwarding.skip, .ifUnavailable])
+    func observationOnly(form: BucketForm, forwarding: LoadForwarding) async throws {
         let roots = RootLoads()
         let posts = Bucket([Int].self, remote: .snapshot {
             await roots.record()
             return [1]
         }).tested(as: form)
         let calls = LookupLog()
-        let screen = Composition {
-            Input(posts, loads: false).resolving(\.self) { id in
-                if await calls.record(id) == 1 { throw LookupFailure.offline }
-                return id
-            }.optional()
-        } transform: { pair in pair?.related[1] ?? 0 }
+        let relationship = Input(posts, loadForwarding: forwarding).resolving(\.self) { id in
+            if await calls.record(id) == 1 { throw LookupFailure.offline }
+            return id
+        }
+        let screen = Composition { relationship.optional() } transform: { $0?.related[1] ?? 0 }
 
         await screen.load(using: .remoteWhenAvailable)
-        #expect(await roots.count == 0)
-        #expect(screen.value == .available(0))
-        await posts.load()
+        if forwarding == .skip {
+            #expect(await roots.count == 0)
+            #expect(screen.value == .available(0))
+            await posts.load()
+        } else {
+            #expect(await roots.count == 1)
+        }
         await waitUntil { screen.error != nil }
         #expect(screen.value == .available(0))
         await screen.load(using: .remoteWhenAvailable)

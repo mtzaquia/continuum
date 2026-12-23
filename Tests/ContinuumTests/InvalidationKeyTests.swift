@@ -321,7 +321,7 @@ struct InvalidationKeyTests {
             invalidationKey: { session.generation },
             local: .inMemory(initialValue: .available(5))
         ).tested(as: form)
-        let child = Composition { Input(bucket, loads: false) } transform: { $0 * 2 }
+        let child = Composition { Input(bucket, loadForwarding: .skip) } transform: { $0 * 2 }
         let parent = Composition { Input(child).optional() } transform: { $0 ?? -1 }
         #expect(parent.value == .available(10))
         session.generation += 1

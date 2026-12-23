@@ -231,7 +231,8 @@ public extension Input where Value: Collection {
     /// A failed lookup preserves the last complete pair. The first failure in
     /// root order contributes to the composition's errors. Loading the composition
     /// retries failed attempts that are still current after the root loads.
-    /// Load policies and `loads: false` only control loading the root.
+    /// ``LoadForwarding`` controls the root load. Even `.skip` lets the
+    /// resolver run for observed IDs and retry failures on a composition load.
     ///
     /// - Parameters:
     ///   - key: The related ID on each root element.

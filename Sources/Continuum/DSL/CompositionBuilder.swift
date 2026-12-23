@@ -30,11 +30,16 @@ public struct Input<Value: Sendable> {
 
     /// Observes a bucket, composition or other loadable source.
     ///
-    /// Set `loads` to `false` to observe without forwarding loads. Built-in
-    /// sources share the composition policy and deduplicate work by identity.
+    /// Built-in sources share the composition policy and deduplicate work by identity.
     /// Other conformers receive `load()`. To handle the requested policy in
     /// an external dependency, use `Input(id:update:load:)`.
-    public init(_ source: any Source<Value>, loads: Bool = true) {
+    ///
+    /// - Parameters:
+    ///   - source: The source to observe, even when loading is skipped.
+    ///   - loadForwarding: When to forward a load request. `.ifUnavailable`
+    ///     checks the source on each load, before any `.optional()` conversion.
+    ///     Other inputs can independently request a load of the same source.
+    public init(_ source: any Source<Value>, loadForwarding: LoadForwarding = .always) {
         let builtIn = source as? any CompositionSource
         let child = source as? Composition<Value>
         invalidationKeys = builtIn?.invalidationKeys ?? []
@@ -44,10 +49,16 @@ public struct Input<Value: Sendable> {
             let errors = child?.underlyingErrors ?? source.error.map { [$0] } ?? []
             return (value, builtIn?.inputRevision ?? .init(), errors)
         }
-        loadSource = loads ? SourceLoad(source) { context in
+        guard loadForwarding != .skip else {
+            loadSource = nil
+            return
+        }
+        loadSource = SourceLoad(source, shouldLoad: {
+            loadForwarding == .always || !source.isLoaded
+        }) { context in
             if let builtIn { await builtIn.load(in: context) }
             else { await source.load() }
-        } : nil
+        }
     }
 
     /// Observes external availability and failures without requiring a source conformance.
